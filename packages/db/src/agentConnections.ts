@@ -50,7 +50,8 @@ import {
  * id order, then the connection's rows. The workspace's switch takes all its
  * member rows `FOR UPDATE`, then the `workspaces` row `FOR NO KEY UPDATE`,
  * so it waits for the approvals before it, marks what they wrote, and holds
- * up those after it.
+ * up those after it. What an agent writes as the person takes its connection
+ * last ({@link lockAgentWorkspace}).
  */
 
 /** The connection has ended, or was never this person's. */
@@ -64,6 +65,12 @@ export class AgentWorkspaceNotAllowed extends Schema.TaggedError<
   AgentWorkspaceNotAllowed,
   { readonly brand: unique symbol }
 >()("AgentWorkspaceNotAllowed", {}) {}
+
+/** The person does not let this connection do that, or not any more. */
+export class AgentMayNot extends Schema.TaggedError<
+  AgentMayNot,
+  { readonly brand: unique symbol }
+>()("AgentMayNot", {}) {}
 
 /** What the person was shown when they chose is not so any more. */
 export class AgentAccessChanged extends Schema.TaggedError<
@@ -515,6 +522,32 @@ export const findAgentWorkspace = (
   Effect.gen(function* () {
     return yield* readAgentWorkspace(drizzleOf(yield* Database), connection, workspaceId);
   }).pipe(Effect.withSpan("findAgentWorkspace"));
+
+/**
+ * {@link findAgentWorkspace} again, inside a write the agent makes as the
+ * person, and whether it may `canSend` or `canEdit`. What it finds stays so
+ * until the transaction ends: the connection's row is locked here, and the
+ * admin's switch waits for the person's member row, which the caller must
+ * have locked `FOR UPDATE`. `index.ts` does not export it.
+ */
+export const lockAgentWorkspace = (
+  tx: Transaction,
+  { connection, member }: AgentWorkspace,
+  need: "canSend" | "canEdit",
+) =>
+  Effect.gen(function* () {
+    // A statement of its own: the next one then reads what this one waited for.
+    yield* tx
+      .select({ id: agentConnections.id })
+      .from(agentConnections)
+      .where(
+        and(eq(agentConnections.id, connection.id), eq(agentConnections.userId, connection.userId)),
+      )
+      .for("share")
+      .pipe(Effect.mapError(toDatabaseError));
+    const present = yield* readAgentWorkspace(tx, connection, member.workspaceId);
+    yield* present.connection[need] ? Effect.void : Effect.fail(new AgentMayNot());
+  });
 
 /** What a person chose on the approval page. */
 export interface AgentChoice {

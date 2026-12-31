@@ -298,7 +298,10 @@ export const findWorkspaceMember = (input: {
  * Sending a message (`messages.ts`) takes steps 2 and 3 for the sender
  * alone, then reads and inserts `messages` rows of that channel only. Its
  * insert takes a share lock on the channel row it already holds and on the
- * author's `users` row, which no write in this package locks.
+ * author's `users` row, which no write in this package locks. A connected
+ * agent's send then locks its connection and the conversation opened to it
+ * (`agentMessages.ts`); what changes those holds no member or channel row
+ * that a send could be waiting for.
  *
  * Doc writes (`docs.ts`) lock member rows (step 2), then one `docs` row.
  * Space writes (`spaces.ts`) lock member rows (step 2), then their `spaces`

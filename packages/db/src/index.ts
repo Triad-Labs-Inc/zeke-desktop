@@ -159,6 +159,7 @@ export {
   type AgentChoice,
   AgentAccessChanged,
   agentAccessSeen,
+  AgentMayNot,
   agentPlacesSeen,
   type AgentConnection,
   type AgentWorkspace,
@@ -185,6 +186,7 @@ export {
   undoNewAgentConnection,
   type WorkspaceForAgent,
 } from "./agentConnections.ts";
+export { sendMessageAsAgent } from "./agentMessages.ts";
 export {
   type AgentChannel,
   type AgentConversation,

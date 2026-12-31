@@ -1,15 +1,32 @@
 import { Database } from "@zeke/db";
 import { readOAuthClientForTests } from "@zeke/db/testing";
 import { localServerOrigin } from "@zeke/shared";
-import { Effect } from "effect";
+import { Context, Effect } from "effect";
 import { createHash, randomBytes } from "node:crypto";
 import { agentsAuthPaths } from "../src/connectedAgents/agentAddresses.ts";
 import {
   type ConnectedAgentsDeps,
   makeConnectedAgents,
 } from "../src/connectedAgents/connectedAgentsService.ts";
-import { makeSignInServer, makeTestHandler, testSecrets } from "./testBetterAuth.ts";
+import { Channels } from "../src/Channels.ts";
+import type { AgentSendingDeps } from "../src/connectedAgents/agentSending.ts";
+import { LinkPreviews } from "../src/LinkPreviews.ts";
+import { Messages } from "../src/Messages.ts";
+import { makeSendAsAgent } from "../src/messageSending.ts";
+import { Push } from "../src/Push.ts";
+import { Rooms } from "../src/Rooms.ts";
+import { RoutingNotes } from "../src/RoutingNotes.ts";
+import { Slack } from "../src/Slack.ts";
+import { Workspaces } from "../src/Workspaces.ts";
+import { makeMemoryFileStore } from "./memoryFileStore.ts";
+import {
+  makeRecordingPushWork,
+  makeSignInServer,
+  makeTestHandler,
+  testSecrets,
+} from "./testBetterAuth.ts";
 import { makeRecordingDocRooms } from "./testDocRooms.ts";
+import { makeRecordingRooms } from "./testRooms.ts";
 
 /**
  * Apps signing in, through the Worker's own handler and the real local
@@ -33,6 +50,44 @@ export const makeAgentsServer = (
     const server = yield* makeSignInServer;
     const recorded = makeRecordingDocRooms();
     const fetched: Array<{ readonly url: string; readonly init: RequestInit | undefined }> = [];
+    // What the app's own send and an agent's both use, and what they told.
+    const live = makeRecordingRooms();
+    const pushes = makeRecordingPushWork();
+    const pagesRead: Array<string> = [];
+    const services = {
+      messages: Messages.fromDatabase(server.database),
+      channels: Channels.fromDatabase(server.database),
+      workspaces: Workspaces.fromDatabase(server.database, makeMemoryFileStore().store),
+      routingNotes: RoutingNotes.fromDatabase(server.database),
+      rooms: live.rooms,
+      push: Push.make(pushes.work, live.rooms.inBackground, () => Effect.succeed(true)),
+      slack: Slack.unavailable,
+      linkPreviews: LinkPreviews.of({
+        ...LinkPreviews.none,
+        readPages: () => Effect.sync(() => void pagesRead.push("read")),
+      }),
+    };
+    const sendAsAgentWith = (messages: Messages["Service"]) =>
+      makeSendAsAgent(
+        Context.make(Messages, messages).pipe(
+          Context.add(Rooms, services.rooms),
+          Context.add(Push, services.push),
+          Context.add(Slack, services.slack),
+          Context.add(LinkPreviews, services.linkPreviews),
+          Context.add(RoutingNotes, services.routingNotes),
+          Context.add(Workspaces, services.workspaces),
+        ),
+      );
+    /** Whether the limit of sends lets one through, and whose it was asked for. */
+    const sends = { allowed: true, askedFor: new Array<string>() };
+    const sending: AgentSendingDeps = {
+      allowsSend: (connectionId) =>
+        Effect.sync(() => {
+          sends.askedFor.push(connectionId);
+          return sends.allowed;
+        }),
+      sendAsAgent: sendAsAgentWith(services.messages),
+    };
     const connectedAgents = makeConnectedAgents({
       authDatabase: server.authDatabase,
       database: server.database,
@@ -51,12 +106,13 @@ export const makeAgentsServer = (
       allowsRegistration: () => Effect.succeed(true),
       allowsRequest: () => Effect.succeed(true),
       allowsCall: () => Effect.succeed(true),
+      sending,
       readSnapshot: recorded.docRooms.readSnapshot,
       allowsLookup: () => Effect.succeed(true),
       ...deps,
     });
     const logLines: Array<string> = [];
-    const handler = makeTestHandler(server.auth, { connectedAgents }, logLines);
+    const handler = makeTestHandler(server.auth, { connectedAgents, ...services }, logLines);
     const fetch = (path: string, init?: RequestInit) => Effect.promise(() => handler(path, init));
     const register = (body: unknown, headers: Record<string, string> = {}) =>
       fetch(agentsAuthPaths.register, {
@@ -69,6 +125,13 @@ export const makeAgentsServer = (
     return {
       ...server,
       rooms: recorded,
+      messages: services.messages,
+      sendAsAgentWith,
+      sending,
+      sends,
+      live,
+      pushes,
+      pagesRead,
       fetch,
       register,
       fetched,

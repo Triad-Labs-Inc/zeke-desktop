@@ -17,7 +17,8 @@ import {
   refuseCall,
 } from "../agentTool.ts";
 
-const channelOf = (channel: Channel) => {
+/** A channel as an answer shows it, with who else reads it. */
+export const channelOf = (channel: Channel) => {
   // Its link opens only in Zeke's own windows.
   const { markdownLink: _markdownLink, ...row } = channelRow(channel);
   const slack = channel.slack ?? null;
@@ -28,7 +29,7 @@ const channelOf = (channel: Channel) => {
   };
 };
 
-const dmOf = (conversation: AgentConversation, viewerId: string) => {
+export const dmOf = (conversation: AgentConversation, viewerId: string) => {
   const companies = conversationCompanyOf(conversation.slackPeople);
   const hasOutsiders =
     conversation.slack?.external === true ||

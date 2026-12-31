@@ -45,6 +45,7 @@ import { MessageDrafts } from "./MessageDrafts.ts";
 import { MessageFiles } from "./MessageFiles.ts";
 import { makeRetentionSweep, noRetentionSweep } from "./messageRetentionSweep.ts";
 import { Messages } from "./Messages.ts";
+import { makeSendAsAgent } from "./messageSending.ts";
 import { NotificationSettings } from "./NotificationSettings.ts";
 import type { PictureCache } from "./pictureCache.ts";
 import { Pins } from "./Pins.ts";
@@ -103,11 +104,12 @@ export interface RateLimiter {
   }) => Effect.Effect<{ readonly success: boolean }, unknown, RuntimeContext>;
 }
 
-/** The limits of connected agents: by network address, and `call` by connection. */
+/** The limits of connected agents: by network address, and `call` and `send` by connection. */
 export interface AgentsRateLimits {
   readonly registration: RateLimiter;
   readonly request: RateLimiter;
   readonly call: RateLimiter;
+  readonly send: RateLimiter;
   readonly lookup: RateLimiter;
 }
 
@@ -204,6 +206,33 @@ const makeDatabaseServices = (
       secret: secrets.betterAuthSecret,
       publicOrigin,
     });
+    const linkPreviews = LinkPreviews.fromDatabase(database, {
+      // Called as a plain function, never as a method of another object.
+      fetch: (input, init) => fetch(input, init),
+      resolve: dnsOverHttpsResolver((input, init) => fetch(input, init)),
+      cache: cloudflarePictureCache,
+      publicOrigin,
+    });
+    const messages = Messages.fromDatabase(database, { slackBot: slackSetUp?.botOn === true });
+    const push = Push.make(
+      pushWork,
+      rooms.inBackground,
+      PushDevices.fromDatabase(database).hasDevice,
+    );
+    const routingNotes = RoutingNotes.fromDatabase(database);
+    const workspaces = Workspaces.fromDatabase(database, fileStore);
+    const slack = Slack.fromDatabase(database, {
+      publicOrigin,
+      setUp: slackSetUp,
+      // Called as a plain function, never as a method of another object.
+      fetch: (input, init) => fetch(input, init),
+      rooms,
+      work: slackWork,
+      push: pushWork,
+      fileStore,
+      iconCache: cloudflarePictureCache,
+      linkPreviews,
+    });
     const connectedAgents =
       connectedAgentsOn && agentsRateLimits !== undefined
         ? (yield* Effect.promise(
@@ -220,17 +249,23 @@ const makeDatabaseServices = (
             allowsRegistration: allowedBy(agentsRateLimits.registration),
             allowsRequest: allowedBy(agentsRateLimits.request),
             allowsCall: allowedBy(agentsRateLimits.call),
+            sending: {
+              allowsSend: allowedBy(agentsRateLimits.send),
+              sendAsAgent: makeSendAsAgent(
+                Context.make(Messages, messages).pipe(
+                  Context.add(Rooms, rooms),
+                  Context.add(Push, push),
+                  Context.add(Slack, slack),
+                  Context.add(LinkPreviews, linkPreviews),
+                  Context.add(RoutingNotes, routingNotes),
+                  Context.add(Workspaces, workspaces),
+                ),
+              ),
+            },
             readSnapshot: docRooms.readSnapshot,
             allowsLookup: allowedBy(agentsRateLimits.lookup),
           })
         : ConnectedAgents.none;
-    const linkPreviews = LinkPreviews.fromDatabase(database, {
-      // Called as a plain function, never as a method of another object.
-      fetch: (input, init) => fetch(input, init),
-      resolve: dnsOverHttpsResolver((input, init) => fetch(input, init)),
-      cache: cloudflarePictureCache,
-      publicOrigin,
-    });
     return {
       analytics,
       analyticsPreferences,
@@ -251,7 +286,7 @@ const makeDatabaseServices = (
       retentionSweep: makeRetentionSweep(database),
       linkPreviews,
       auth,
-      workspaces: Workspaces.fromDatabase(database, fileStore),
+      workspaces,
       members: Members.fromDatabase(database),
       invites: Invites.fromDatabase(database, publicOrigin, email),
       channels: Channels.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
@@ -259,12 +294,12 @@ const makeDatabaseServices = (
       docs: Docs.fromDatabase(database, publicOrigin),
       spaces: Spaces.fromDatabase(database),
       docMedia: DocMedia.fromDatabase(database, fileStore),
-      messages: Messages.fromDatabase(database, { slackBot: slackSetUp?.botOn === true }),
+      messages,
       messageFiles: MessageFiles.fromDatabase(database),
       customEmoji: CustomEmoji.fromDatabase(database, fileStore),
       notificationSettings: NotificationSettings.fromDatabase(database),
       pushDevices: PushDevices.fromDatabase(database),
-      push: Push.make(pushWork, rooms.inBackground, PushDevices.fromDatabase(database).hasDevice),
+      push,
       projectDoc: makeDocProjection({
         readSnapshot: docRooms.readSnapshot,
         docDeleted: docRooms.wipeDeletedDoc,
@@ -293,19 +328,8 @@ const makeDatabaseServices = (
       pins: Pins.fromDatabase(database),
       savedItems: SavedItems.fromDatabase(database),
       messageDrafts: MessageDrafts.fromDatabase(database),
-      routingNotes: RoutingNotes.fromDatabase(database),
-      slack: Slack.fromDatabase(database, {
-        publicOrigin,
-        setUp: slackSetUp,
-        // Called as a plain function, never as a method of another object.
-        fetch: (input, init) => fetch(input, init),
-        rooms,
-        work: slackWork,
-        push: pushWork,
-        fileStore,
-        iconCache: cloudflarePictureCache,
-        linkPreviews,
-      }),
+      routingNotes,
+      slack,
     };
   });
 

@@ -320,23 +320,31 @@ export const checkConversationPerson = (
  */
 export const sendMessage = (
   access: ChannelAccess,
-  input: {
-    readonly clientMessageId: string;
-    readonly text: string;
-    readonly reply: ReplyTo | null;
-    /** Read only for a text with `<!here>`; none when left out. */
-    readonly onlineUserIds?: ReadonlyArray<string>;
-    /** The person's completed uploads to send with it, in order; none when left out. */
-    readonly fileIds?: ReadonlyArray<string>;
-    /** `SLACK_BOT=on`: Zeke Sync may post for a sender without an account. */
-    readonly slackBot?: boolean;
-    /** The draft it was written as, a uuid; none when left out. */
-    readonly draftId?: string | undefined;
-    /** The agent that sends it as the person, by name; none when they do. */
-    readonly sentByAgent?: string | undefined;
-  },
-): Effect.Effect<
-  SentMessage,
+  input: MessageToSend,
+): Effect.Effect<SentMessage, SendMessageError, Database> =>
+  sendMessageChecked(access, input, (_, locking) => locking);
+
+/** What {@link sendMessage} is given. */
+export interface MessageToSend {
+  readonly clientMessageId: string;
+  readonly text: string;
+  readonly reply: ReplyTo | null;
+  /** Read only for a text with `<!here>`; none when left out. */
+  readonly onlineUserIds?: ReadonlyArray<string>;
+  /** The person's completed uploads to send with it, in order; none when left out. */
+  readonly fileIds?: ReadonlyArray<string>;
+  /** `SLACK_BOT=on`: Zeke Sync may post for a sender without an account. */
+  readonly slackBot?: boolean;
+  /** The draft it was written as, a uuid; none when left out. */
+  readonly draftId?: string | undefined;
+  /** The agent that sends it as the person, by name; none when they do. */
+  readonly sentByAgent?: string | undefined;
+}
+
+type ChannelLocking = ReturnType<typeof lockChannel>;
+type LockedChannel = Effect.Success<ChannelLocking>;
+
+type SendMessageError =
   | TooManyMentions
   | NotAWorkspaceMember
   | NoChannelAccess
@@ -349,9 +357,20 @@ export const sendMessage = (
   | MessageFileNotReady
   | SlackAccountNeeded
   | SlackTextTooLong
-  | DatabaseError,
-  Database
-> =>
+  | DatabaseError;
+
+/**
+ * {@link sendMessage} with a say in how it takes its locks, those of the
+ * sender's member row and the channel: when `lock` fails, nothing is sent.
+ * `index.ts` does not export it.
+ *
+ * Whoever stops waiting stops the send only while it waits for those locks.
+ */
+export const sendMessageChecked = <E>(
+  access: ChannelAccess,
+  input: MessageToSend,
+  lock: (tx: Transaction, locking: ChannelLocking) => Effect.Effect<LockedChannel, E>,
+): Effect.Effect<SentMessage, SendMessageError | E, Database> =>
   Effect.gen(function* () {
     if (!uuidShape.test(input.clientMessageId)) {
       return yield* Effect.die(new Error("A clientMessageId must be a uuid."));
@@ -362,7 +381,9 @@ export const sendMessage = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const { actor, channel } = yield* lockChannel(tx, access, []);
+        const { actor, channel } = yield* Effect.interruptible(
+          lock(tx, lockChannel(tx, access, [])),
+        );
         if (channel.kind === "conversation" && channel.peopleKey === null) {
           // The `channels_kind_shape_check` constraint gives every conversation a key.
           return yield* Effect.die(new Error("A conversation has no people key."));

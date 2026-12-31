@@ -13,6 +13,12 @@ export interface KnownApp {
   readonly clientId: string;
   readonly name: string;
   readonly redirectUris: ReadonlyArray<string>;
+  /**
+   * The user agents of the app that answer a 403 `insufficient_scope` by
+   * offering its person the browser. Any other app would only show an error
+   * that does not say what to do.
+   */
+  readonly asksForMore?: RegExp;
 }
 
 const apps: ReadonlyArray<KnownApp> = [
@@ -20,6 +26,8 @@ const apps: ReadonlyArray<KnownApp> = [
     clientId: "https://claude.ai/oauth/claude-code-client-metadata",
     name: "Claude Code",
     redirectUris: ["http://localhost/callback", "http://127.0.0.1/callback"],
+    // In a terminal. Run by a script (`sdk-cli`) it has nobody to ask. Seen in 2.1.358.
+    asksForMore: /^claude-code\/\S+ \(cli\b/,
   },
   {
     clientId: "https://claude.ai/oauth/mcp-oauth-client-metadata",

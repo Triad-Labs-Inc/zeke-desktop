@@ -9,6 +9,7 @@ describe("@zeke/db exports", () => {
   it("exports exactly the intended operations and nothing else", () => {
     assert.deepStrictEqual(Object.keys(publicApi).toSorted(), [
       "AgentAccessChanged",
+      "AgentMayNot",
       "AgentWorkspaceNotAllowed",
       "ChannelArchived",
       "ChannelMemberNotFound",
@@ -569,6 +570,7 @@ describe("@zeke/db exports", () => {
       "searchMessagesForAgent",
       "searchWorkspace",
       "sendMessage",
+      "sendMessageAsAgent",
       "sendSlackMessage",
       "setAgentConnectionAccess",
       "setAgentConnectionWorkspaces",
@@ -714,6 +716,7 @@ describe("@zeke/db exports", () => {
       "hasLinkPreviewUserReadsForTests",
       "hasSlackDepartureForTests",
       "hasSlackPausesForTests",
+      "holdMessageForTests",
       "holdSlackLockForTests",
       "holdSlackPersonMatchForTests",
       "insertMessagesForTests",

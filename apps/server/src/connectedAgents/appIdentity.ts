@@ -1,4 +1,5 @@
-import { knownApps } from "./knownApps.ts";
+import { agentNameMaxLength, isAgentName } from "@zeke/shared/sentByAgent";
+import { type KnownApp, knownApps } from "./knownApps.ts";
 import { isOnSiteOf, namedApps, returnsToNamedApp } from "./namedApps.ts";
 
 /**
@@ -133,10 +134,14 @@ const namedAppIn = (name: string) => {
   });
 };
 
+/** The app of our own list this is, if any. */
+export const knownAppOf = (row: AppRow): KnownApp | undefined =>
+  typeof row.clientDiscoveryId === "string" ? knownApps.get(row.clientId) : undefined;
+
 /** Who an app is, for the person asked to approve it. */
 export const appIdentityOf = (row: AppRow): AppIdentity => {
   const publishes = typeof row.clientDiscoveryId === "string";
-  const known = publishes ? knownApps.get(row.clientId) : undefined;
+  const known = knownAppOf(row);
   if (known !== undefined) {
     return { name: known.name, verified: { kind: "known" } };
   }
@@ -154,4 +159,28 @@ export const appIdentityOf = (row: AppRow): AppIdentity => {
         ? { kind: "published", host: new URL(row.clientId).hostname }
         : { kind: "self-registered" },
   };
+};
+
+const notVerified = " (not verified)";
+
+/**
+ * The name a message carries as its `sentByAgent`. Everyone in the channel
+ * reads it, also in apps from before connected agents, which can say nothing
+ * more of the app: so the name itself says that it is not verified.
+ */
+export const agentLabelOf = (row: AppRow): string => {
+  const { name, verified } = appIdentityOf(row);
+  if (verified.kind === "known" || name === unverifiedAppName) {
+    return name;
+  }
+  let short = "";
+  for (const character of name) {
+    if (short.length + character.length + notVerified.length > agentNameMaxLength) {
+      break;
+    }
+    short += character;
+  }
+  short = short.trim();
+  // Of the name alone: the words after it could be seen whatever it is.
+  return isAgentName(short) ? `${short}${notVerified}` : unverifiedAppName;
 };
