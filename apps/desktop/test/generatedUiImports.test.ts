@@ -25,6 +25,8 @@ const outside = [
   "packages/db/src/probe.ts",
   "scripts/probe.ts",
 ];
+// Tools of the MCP server may import next to nothing, the two ways in included.
+const tools = "apps/server/src/connectedAgents/tools/probe.ts";
 const places = [
   ...outside,
   itsTests.replace("*", "Probe.test.ts"),
@@ -93,6 +95,7 @@ describe("json-render and zod", () => {
       [`${folder}/zodWithoutEval.ts`]: 2,
       // Better Auth's OAuth plugins and the MCP SDK speak zod; json-render stays out.
       "apps/server/src/connectedAgents/probe.ts": 2,
+      [tools]: 2,
     });
   });
 
@@ -107,7 +110,8 @@ describe("json-render and zod", () => {
       ].join("\n"),
     );
     expect(outside.map((place) => [place, found.get(place)])).toEqual(
-      outside.map((place) => [place, 5]),
+      // The four that leave the tools' folder break its own rule as well.
+      outside.map((place) => [place, place === tools ? 9 : 5]),
     );
   });
 
@@ -133,7 +137,7 @@ describe("json-render and zod", () => {
         'export { generatedUiGuide } from "@zeke/shared/generatedUiGuide";',
       ].join("\n"),
     );
-    expect(new Set(found.values())).toEqual(new Set([0]));
+    expect([...found].filter(([, count]) => count > 0)).toEqual([[tools, 3]]);
     // And the way in hands on nothing but the component.
     const door = readFileSync(join(repo, folder, "generated-question.tsx"), "utf8");
     expect(door.match(/^export .*$/gm)).toEqual([
