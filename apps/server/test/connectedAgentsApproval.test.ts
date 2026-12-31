@@ -69,6 +69,7 @@ describe("an approval", () => {
         const html = yield* text(page);
         assert.include(html, "Let Notes use Zeke as you?");
         assert.include(html, callback);
+        assert.include(html, `Signed in as ${t.ada.user.email}`);
         // Two workspaces: neither is picked for her.
         assert.isFalse(ticked(html, t.fernhill) || ticked(html, t.marlow));
 
@@ -619,6 +620,7 @@ describe("asking for more", () => {
         const html = yield* text(yield* t.show(sendOnly));
         assert.include(html, "Let Notes send messages?");
         assert.include(html, "In Fernhill Labs, the workspace you picked.");
+        assert.include(html, `Signed in as ${t.ada.user.email}`);
         const both = yield* text(yield* t.show(yield* t.ask(clientId, { scope: more })));
         assert.include(both, "Let Notes send messages and edit Spaces and your Personal items?");
 

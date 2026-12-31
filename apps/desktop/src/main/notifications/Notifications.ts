@@ -449,6 +449,7 @@ const makeNotifications = Effect.gen(function* () {
             (message.slackAuthor === undefined || message.slackAuthor === null
               ? null
               : slackAuthorNameOf(message.slackAuthor)),
+          sentByAgent: message.sentByAgent ?? null,
           text: message.text,
           mentions: message.mentions,
           showMessage,

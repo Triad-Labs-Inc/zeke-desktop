@@ -6,6 +6,7 @@ import {
   defaultNotificationSettings,
   type NotifyAbout,
 } from "./notifySettings.ts";
+import { sentByAgentLine } from "./sentByAgent.ts";
 
 /**
  * Whether a message or a reaction notifies someone, and what the
@@ -203,6 +204,8 @@ export interface ContentFacts {
   readonly workspaceName: string;
   /** `null` for an account that no longer exists. */
   readonly authorName: string | null;
+  /** The agent that sent it as its author; `null` for none. */
+  readonly sentByAgent: string | null;
   readonly text: string;
   readonly mentions: NotificationMentions | null;
 }
@@ -274,17 +277,22 @@ const hiddenBodyOf = (facts: ContentFacts) => {
  * not name, "@unknown"), cut to {@link bodyMaxLength}. With "Show the
  * message" off, the text is never read: the body says only "Mentioned
  * you" for a mention, "Sent you a message" for a direct message, and "New
- * message" for anything else; the title and subtitle stay as they are.
+ * message" for anything else; the title and subtitle stay as they are. One
+ * an agent sent ends with "Sent by Claude Code" on a line of its own, as the
+ * message does in Zeke, for which a long text is cut shorter.
  */
 export const notificationContent = (facts: ContentFacts): NotificationContent => {
   const title = titleIn(plainName(facts.authorName ?? "", "Deleted account"), facts.place);
-  if (!facts.showMessage) {
-    return { title, subtitle: facts.workspaceName, body: hiddenBodyOf(facts) };
-  }
+  const agentLine =
+    facts.sentByAgent === null ? "" : sentByAgentLine(plainName(facts.sentByAgent, "an agent"));
+  const room = bodyMaxLength - (agentLine === "" ? 0 : Array.from(agentLine).length + 1);
+  const said = facts.showMessage
+    ? cut(plainTextOf(facts.text, facts.mentions), room)
+    : hiddenBodyOf(facts);
   return {
     title,
     subtitle: facts.workspaceName,
-    body: cut(plainTextOf(facts.text, facts.mentions), bodyMaxLength),
+    body: [said, agentLine].filter((line) => line !== "").join("\n"),
   };
 };
 

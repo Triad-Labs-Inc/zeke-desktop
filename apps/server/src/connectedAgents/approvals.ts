@@ -241,7 +241,7 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
       if (session === undefined) {
         return problemAnswer("signedOut", deps.startAgainAt(query));
       }
-      const userId = session.user.id;
+      const { id: userId, email } = session.user;
       const [app, connection] = yield* Effect.all([
         askingApp(clientId, returnsTo),
         findAgentConnectionToApp({ userId, clientId }),
@@ -256,9 +256,17 @@ export const makeApprovals = (deps: ApprovalsDeps) => {
         status: 200,
         html:
           more !== undefined && connection !== undefined
-            ? allowMorePage({ app, workspaces, all: connection.allWorkspaces, seen, ...more })
+            ? allowMorePage({
+                app,
+                email,
+                workspaces,
+                all: connection.allWorkspaces,
+                seen,
+                ...more,
+              })
             : approvePage({
                 app,
+                email,
                 workspaces,
                 seen,
                 ...(connection === undefined ? {} : { connected: connection }),

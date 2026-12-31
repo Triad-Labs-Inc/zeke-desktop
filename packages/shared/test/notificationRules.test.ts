@@ -189,6 +189,7 @@ describe("notificationContent", () => {
     place: channel,
     workspaceName: "Acme",
     authorName: "Grace",
+    sentByAgent: null,
     text: "**Ship** it, <@ada>",
     mentions: { people: [{ userId: "ada", name: "Ada" }], channel: false, here: false },
   };
@@ -223,6 +224,20 @@ describe("notificationContent", () => {
     assert.strictEqual(
       notificationContent({ ...hidden, place: direct }).body,
       "Sent you a message",
+    );
+  });
+
+  it("ends with the agent that sent it, however long the text, and with the text left out", () => {
+    const sent = { ...facts, sentByAgent: "Claude Code" };
+    assert.strictEqual(notificationContent(sent).body, "Ship it, @Ada\nSent by Claude Code");
+    const long = notificationContent({ ...sent, text: "a".repeat(bodyMaxLength + 50) }).body;
+    assert.strictEqual(Array.from(long).length, bodyMaxLength);
+    assert.isTrue(long.endsWith("a…\nSent by Claude Code"));
+    // Only files: there is no text to say.
+    assert.strictEqual(notificationContent({ ...sent, text: "" }).body, "Sent by Claude Code");
+    assert.strictEqual(
+      notificationContent({ ...sent, showMessage: false }).body,
+      "New message\nSent by Claude Code",
     );
   });
 

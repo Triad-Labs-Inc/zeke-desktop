@@ -268,6 +268,7 @@ export const makePushDelivery = (deps: PushDeliveryDeps) => {
               place,
               workspaceName: message.workspaceName,
               authorName: message.authorName,
+              sentByAgent: message.sentByAgent,
               text: message.text,
               mentions: message.mentions,
             }),

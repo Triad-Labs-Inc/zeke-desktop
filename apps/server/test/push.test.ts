@@ -353,11 +353,13 @@ describe("the jobs the writes queue, and what the consumer sends", () => {
               return (yield* startConversation(member, [team.grace.user.id])).conversation.id;
             }),
           );
-          const direct = yield* send(team, team.ada, pair, "lunch?");
+          const direct = yield* send(team, team.ada, pair, "lunch?", {
+            sentByAgent: "Claude Code",
+          });
           yield* consumer.deliverQueued;
           assert.deepStrictEqual(
             consumer.requests.map((request) => [request.token, request.body.aps.alert]),
-            [[graceToken, { title: "Ada", subtitle: "Team", body: "lunch?" }]],
+            [[graceToken, { title: "Ada", subtitle: "Team", body: "lunch?\nSent by Claude Code" }]],
           );
           assert.strictEqual(consumer.requests[0]?.body.messageId, direct);
           // Grace's badge counts the direct message; Ada's mention of Linus is not hers.
