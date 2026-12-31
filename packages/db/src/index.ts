@@ -171,6 +171,7 @@ export {
   findAgentWorkspace,
   listOpenAgentConversations,
   listWorkspacesForAgent,
+  listWorkspacesOfAgent,
   NoAgentConnection,
   noteAgentConnectionUsed,
   saveAgentConnection,
@@ -180,6 +181,16 @@ export {
   undoNewAgentConnection,
   type WorkspaceForAgent,
 } from "./agentConnections.ts";
+export {
+  type AgentChannel,
+  type AgentConversation,
+  type AgentMessageSearch,
+  findAgentChannel,
+  listAgentConversations,
+  listPeopleForAgent,
+  readNamesForAgent,
+  searchMessagesForAgent,
+} from "./agentReach.ts";
 export {
   findOAuthClient,
   type OAuthClientRow,

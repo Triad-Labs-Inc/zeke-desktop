@@ -1,4 +1,5 @@
 import { defaultExtensionForDocumentKind, type StudioScope } from "@zeke/shared";
+import { cleanThreadLabel } from "@zeke/shared/agentText";
 import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import {
   sanitizeDocumentFileStem,
@@ -18,7 +19,6 @@ import type { StudioFileOperationsService } from "./studioFileOperations.ts";
 import { pickFreeRelativePath } from "./studioFreePath.ts";
 import { readMarkdownAsDoc } from "./studioMarkdownDoc.ts";
 import { titleIsOnlyAName } from "./studioMentionNote.ts";
-import { cleanThreadLabel } from "./studioThreadReading.ts";
 
 /**
  * Edit on a Markdown file: a Zeke doc with the same words, for the person to

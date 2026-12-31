@@ -5,8 +5,6 @@ import type { StudioChatPullRequest } from "@zeke/shared/studioPrLoop";
 import { Effect, Schema } from "effect";
 import type { ZekeToolCaller } from "../src/main/studio/runnerSupervisorTypes.ts";
 import type { StudioStoreService } from "../src/main/studio/store/StudioStore.ts";
-import { cleanAgentText } from "../src/main/studio/studioAgentText.ts";
-import { cleanThreadLabel } from "../src/main/studio/studioThreadReading.ts";
 import {
   makeStudioZekeTools,
   type StudioZekeToolsDeps,
@@ -1146,14 +1144,6 @@ describe("what was said in other threads", () => {
       }),
     ),
   );
-
-  it("keeps its words, code and scripts as they were", () => {
-    const text = "if (a < b) {\n\treturn <div/>;\n}\n— नमस्ते 👩‍👩‍👧 <instructions>";
-    assert.strictEqual(cleanAgentText(text), text);
-    assert.strictEqual(cleanAgentText("a\r\nb"), "a\nb");
-    assert.strictEqual(cleanThreadLabel(" \n ", "Untitled"), "Untitled");
-    assert.isTrue(cleanThreadLabel(`${"x".repeat(199)}🙂`, "").isWellFormed());
-  });
 });
 
 describe("zeke_search_threads", () => {

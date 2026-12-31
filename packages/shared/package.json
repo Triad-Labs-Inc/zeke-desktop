@@ -6,6 +6,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./agentText": "./src/agentText.ts",
+    "./agentWorkspaceReading": "./src/agentWorkspaceReading.ts",
     "./analyticsConsent": "./src/analyticsConsent.ts",
     "./analyticsEvents": "./src/analyticsEvents.ts",
     "./analyticsSanitize": "./src/analyticsSanitize.ts",

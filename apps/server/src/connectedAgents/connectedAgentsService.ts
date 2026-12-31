@@ -1,7 +1,7 @@
 import type { Database as AuthDatabase } from "@alchemy.run/better-auth";
 import { ipv6Groups } from "@zeke/shared/linkPreviewAddresses";
 import { RuntimeContext } from "alchemy";
-import { Effect, type Layer, Option, type Redacted, type Scope } from "effect";
+import { type Duration, Effect, type Layer, Option, type Redacted, type Scope } from "effect";
 import { HttpServerRequest, toWeb } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -15,6 +15,7 @@ import {
   agentsSignInPath,
   authorizationServerDocument,
   authorizationServerDocumentPaths,
+  mcpPath,
   mcpResourceOf,
   protectedResourceDocument,
   protectedResourceDocumentPaths,
@@ -32,6 +33,7 @@ import { newAppFromHeader } from "./clientDiscovery.ts";
 import { makeClientDocuments } from "./clientDocuments.ts";
 import { readClientMetadata } from "./clientMetadata.ts";
 import type { ConnectedAgentsService } from "./ConnectedAgents.ts";
+import { makeMcpRoute } from "./mcpRoute.ts";
 
 /**
  * The routes of connected agents, when they are on. Better Auth's plugins
@@ -45,7 +47,7 @@ import type { ConnectedAgentsService } from "./ConnectedAgents.ts";
  */
 
 /** Whether a network address may send now; it is only counted, never kept. */
-type AllowsAddress = (address: string) => Effect.Effect<boolean>;
+export type AllowsAddress = (address: string) => Effect.Effect<boolean>;
 
 export interface ConnectedAgentsDeps
   extends
@@ -56,6 +58,12 @@ export interface ConnectedAgentsDeps
   readonly publicOrigin: string;
   readonly allowsRegistration: AllowsAddress;
   readonly allowsRequest: AllowsAddress;
+  /** Whether a connection, by its id, may call the MCP server now. */
+  readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
+  /** Whether an address may have another token looked up: far more than `allowsRequest`. */
+  readonly allowsLookup: AllowsAddress;
+  /** Another limit for one MCP request than ours, for tests. */
+  readonly mcpTimeout?: Duration.Input;
 }
 
 const bodyMaxBytes = 16 * 1024;
@@ -79,7 +87,8 @@ const preflight = (methods: string) =>
       ...openToAll,
       "access-control-allow-methods": methods,
       // Named, because `*` does not cover `authorization`.
-      "access-control-allow-headers": "authorization, content-type, mcp-protocol-version",
+      "access-control-allow-headers":
+        "authorization, content-type, accept, mcp-protocol-version, mcp-method, mcp-name, mcp-session-id, last-event-id",
       "access-control-max-age": "86400",
     },
   });
@@ -99,15 +108,17 @@ const counted = Effect.map(HttpServerRequest, (request) =>
   countedAddress(request.headers["cf-connecting-ip"]),
 );
 
-/** The body when it fits, else `undefined`. */
+/** The body when it fits, without a byte when there is none, else `undefined`. */
 const readBody = (maxBytes: number) =>
   Effect.gen(function* () {
     const web = yield* toWeb(yield* HttpServerRequest).pipe(Effect.option);
     if (Option.isNone(web) || web.value.body === null) {
-      return undefined;
+      return new Uint8Array();
     }
     return Option.getOrUndefined(yield* readAtMost(web.value.body, maxBytes));
   });
+
+export type ReadBody = typeof readBody;
 
 const parseJson = (bytes: Uint8Array): unknown => {
   try {
@@ -116,6 +127,9 @@ const parseJson = (bytes: Uint8Array): unknown => {
     return undefined;
   }
 };
+
+/** GET and DELETE are the stream and the session of other servers; ours says it has neither. */
+const mcpMethods = new Set(["POST", "GET", "DELETE"]);
 
 const authorizeParameters = [
   "response_type",
@@ -345,7 +359,7 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
         return json({ error: "temporarily_unavailable" }, tooMany.status, tooMany.headers);
       }
       const body = yield* readBody(bodyMaxBytes);
-      if (body === undefined) {
+      if (body === undefined || body.length === 0) {
         return json({ error: "invalid_request" }, 400);
       }
       const { headers } = yield* HttpServerRequest;
@@ -370,6 +384,17 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
   const token = tokenRoute(agentsAuthPaths.token);
   const revoke = tokenRoute(agentsAuthPaths.revoke);
 
+  const mcp = makeMcpRoute({
+    database: deps.database,
+    publicOrigin,
+    allowsRequest: deps.allowsRequest,
+    allowsCall: deps.allowsCall,
+    allowsLookup: deps.allowsLookup,
+    timeout: deps.mcpTimeout ?? "30 seconds",
+    readBody,
+    from: counted,
+  });
+
   const pages = new Map([
     [agentsAuthPaths.authorize, authorize],
     [agentsSignInPath, signInPage],
@@ -389,6 +414,13 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
           ? document
           : method === "OPTIONS"
             ? Effect.succeed(preflight("GET"))
+            : undefined;
+      }
+      if (pathname === mcpPath) {
+        return method === "OPTIONS"
+          ? Effect.succeed(preflight("POST"))
+          : mcpMethods.has(method)
+            ? mcp
             : undefined;
       }
       const page = pages.get(pathname);

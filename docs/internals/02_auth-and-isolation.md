@@ -278,6 +278,22 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
 - **A token proves only whose connection it is.** What an agent may do depends on the membership, the
   person's saved choice and the admin's switch at the moment of the call. Never decide from a token's
   scopes, and never keep the answer for a later call.
+- **A tool of `/mcp` never gets an id to look up**, only what `agentTool.ts` has checked for that
+  call. Even a careful check inside a tool would be one more place to forget the agent's own limits,
+  so lint keeps tool files away from everything that takes an id. A read may answer from what was
+  checked a moment ago; a write must check again in its own transaction, since the person or an admin
+  can take the permission away in between.
+- **An agent reaches less than its person.** A public channel they never joined and a DM they did not
+  open to that connection are closed to it, though the person can read both, so the person's own
+  access checks are not enough (`agentReach.ts` in `packages/db`). Decide it inside the SQL: filtering
+  afterwards leaves gaps that tell of what was left out. A guest's agent must not learn of people only
+  a closed DM shows, by a list or by a name in a search. A message it may read names whom it
+  mentions, as it does to the guest.
+- **What can't be opened and what doesn't exist get the same answer**, word for word. Only what the
+  person can change has its own, and it names nothing they did not pick for that agent.
+- **`/mcp` keeps nothing between requests**, so any Worker instance can answer, and ending a
+  connection takes effect on the next one. Apps in use still speak the protocol's older form: keep
+  both. Work must stop with its request, or a write could land after the agent was told it failed.
 - **An admin's switch forgets.** Turning connected agents off in a workspace takes it out of every
   member's connections there, "All my workspaces" included, and closes their opened DMs. Turning it on
   gives nothing back: each person allows the workspace again.

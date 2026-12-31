@@ -191,7 +191,7 @@ describe("Worker static startup graph", () => {
     }
   });
 
-  it("loads the OAuth plugins of connected agents behind an import of their own", () => {
+  it("loads the OAuth plugins and the MCP server of connected agents behind imports of their own", () => {
     for (const entry of ["serverRuntime.ts", "handleRequest.ts", "betterAuth.ts"]) {
       const { internalFiles, externalImports } = walkStartupGraph(path.join(serverSrcDir, entry));
       expect([entry, internalFiles.has("connectedAgents/agentsBetterAuth.ts")]).toEqual([
@@ -206,6 +206,8 @@ describe("Worker static startup graph", () => {
     const service = walkStartupGraph(
       path.join(serverSrcDir, "connectedAgents/connectedAgentsService.ts"),
     );
-    expect(service.internalFiles.has("connectedAgents/agentsBetterAuth.ts")).toBe(false);
+    for (const file of ["agentsBetterAuth.ts", "agentMcpServer.ts"]) {
+      expect([file, service.internalFiles.has(`connectedAgents/${file}`)]).toEqual([file, false]);
+    }
   });
 });

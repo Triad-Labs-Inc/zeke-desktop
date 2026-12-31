@@ -1,9 +1,9 @@
 import type { StudioThreadMessage, StudioThreadMessageKind } from "@zeke/shared";
+import { cleanAgentText } from "@zeke/shared/agentText";
 import { readStudioAnswer } from "@zeke/shared/studioQuestions";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import { readStudioAskedFor, type StudioSentPayload } from "@zeke/shared/studioThreadTalks";
 import type { ClaimThreadMessagesLimit } from "./store/StudioStore.ts";
-import { cleanAgentText } from "./studioAgentText.ts";
 import { quoteSlashCommands } from "./studioHandoffFormat.ts";
 import {
   moreWorkRule,
