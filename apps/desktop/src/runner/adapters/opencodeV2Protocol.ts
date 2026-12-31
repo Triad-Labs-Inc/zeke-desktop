@@ -25,7 +25,6 @@ import {
   isRecord,
 } from "./adapterUtils.ts";
 import { openCode2LimitOf, openCode2RetryLimitOf } from "./agentLimits.ts";
-import { studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   finalizeModels,
   normalizeDiscoveredEffort,
@@ -40,7 +39,7 @@ import {
   type OpenCodePermissionRequestPayload,
   parseLoopbackOpenCodeServerUrl,
 } from "./opencodeProtocol.ts";
-import type { StudioDocumentMcpHttpServerHandle } from "./studioDocumentMcpHttp.ts";
+import type { AcpHttpMcpServerConfig } from "./studioDocumentMcpHttp.ts";
 
 /**
  * OpenCode 2.x Effect SDK client, schema-validated SSE stream parser,
@@ -652,50 +651,57 @@ export const probeOpenCode2Inventory = async (options: {
   }
 };
 
+/** What takes a run's MCP server from a shared OpenCode again; `false` when it may still be there. */
+export type RemoveOpenCode2Mcp = () => Promise<boolean>;
+
 /**
- * Registers and connects Studio's ephemeral loopback Document MCP server for a
- * directory on an OpenCode 2.x server via `mcp.add` + `mcp.connect` (`oauth: false`).
- * Cleans up the registration and throws a clear error if connecting fails or is aborted.
- * Returns a best-effort cleanup callback (`mcp.remove`).
+ * Registers and connects one of the run's loopback MCP servers for a directory on an
+ * OpenCode 2.x server via `mcp.add` + `mcp.connect` (`oauth: false`). Throws when it can't be
+ * connected or the run is aborted, after removing it again.
  */
-export const attachOpenCode2DocumentMcp = async (options: {
+export const attachOpenCode2Mcp = async (options: {
   readonly client: OpenCodeClient;
   readonly directory: string;
-  readonly docMcpServer: StudioDocumentMcpHttpServerHandle;
+  readonly server: AcpHttpMcpServerConfig;
+  /** What it is, for the error. */
+  readonly label: string;
+  /** Hears how to remove it before it is added, as OpenCode may add it and the answer get lost. */
+  readonly onAdding: (remove: RemoveOpenCode2Mcp) => void;
+  readonly executionTimeoutMillis?: number;
   readonly signal: AbortSignal;
   readonly timeoutMillis: number;
-}): Promise<() => Promise<void>> => {
+}): Promise<void> => {
   const location = { directory: path.resolve(options.directory) };
-  const server = studioDocumentMcpServerName;
+  const server = options.server.name;
   const config = new Mcp.RemoteConfig({
     type: "remote",
-    url: options.docMcpServer.url,
-    headers: { Authorization: `Bearer ${options.docMcpServer.token}` },
+    url: options.server.url,
+    headers: Object.fromEntries(options.server.headers.map(({ name, value }) => [name, value])),
     oauth: false,
     disabled: true,
+    ...(options.executionTimeoutMillis === undefined
+      ? {}
+      : { timeout: new Mcp.TimeoutConfig({ execution: options.executionTimeoutMillis }) }),
   });
 
-  const remove = async () => {
-    await runOpenCode2Effect(options.client.mcp.remove({ server, location }), {
+  let removed: Promise<boolean> | undefined;
+  const remove: RemoveOpenCode2Mcp = () =>
+    (removed ??= runOpenCode2Effect(options.client.mcp.remove({ server, location }), {
       timeoutMillis: 3_000,
-    }).catch(() => undefined);
-  };
+    }).then(
+      () => true,
+      () => false,
+    ));
 
   const deadline = Date.now() + options.timeoutMillis;
   const remaining = () => Math.max(250, deadline - Date.now());
 
-  try {
-    await runOpenCode2Effect(options.client.mcp.add({ server, location, config }), {
-      signal: options.signal,
-      timeoutMillis: remaining(),
-    });
-  } catch (error) {
-    // If aborted while `mcp.add` was already accepted by the server, clean up best-effort.
-    if (options.signal.aborted) {
-      await remove();
-    }
-    throw error;
-  }
+  if (options.signal.aborted) throw new Error("opencode_aborted");
+  options.onAdding(remove);
+  await runOpenCode2Effect(options.client.mcp.add({ server, location, config }), {
+    signal: options.signal,
+    timeoutMillis: remaining(),
+  });
 
   let lastConnectError: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -708,7 +714,7 @@ export const attachOpenCode2DocumentMcp = async (options: {
         signal: options.signal,
         timeoutMillis: Math.min(10_000, remaining()),
       });
-      return remove;
+      return;
     } catch (error) {
       lastConnectError = error;
       if (options.signal.aborted || attempt === 1 || Date.now() + 250 >= deadline) {
@@ -718,13 +724,13 @@ export const attachOpenCode2DocumentMcp = async (options: {
     }
   }
 
-  // Never leave a disabled/stale `studio_documents` registration behind on connect failure.
+  // Never leave a disabled/stale registration behind on connect failure.
   await remove();
   if (options.signal.aborted) {
     throw new Error("opencode_aborted", { cause: lastConnectError });
   }
   throw new Error(
-    `OpenCode 2.x could not connect Studio Document MCP: ${formatOpenCode2Error(lastConnectError)}`,
+    `OpenCode 2.x could not connect ${options.label}: ${formatOpenCode2Error(lastConnectError)}`,
     { cause: lastConnectError },
   );
 };

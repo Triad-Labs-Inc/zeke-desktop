@@ -662,6 +662,16 @@
 - **A call that may have left for an app is never repeated by Zeke, nor called failed.** The app may
   have done it, so without an answer its outcome is unknown. Agents repeat calls they lost patience
   with, and such a repeat must not become a second change.
+- **In Antigravity and OpenCode that server has a new name each run, without a `_`**
+  ([runGateway.ts](../../apps/desktop/src/runner/adapters/runGateway.ts)). Both write a tool as
+  `<server>_<tool>`, and there a server of the person's called `zeke` could spell `zeke_gateway_…`.
+  Nobody can spell a name they can't know, so here even Antigravity's flat form counts. The name must
+  stay short: `zeke_gateway` with a random ending would take the longest tools past 64 characters.
+  The cost is that OpenCode's tool list, and so its prompt cache, starts anew each run.
+- **OpenCode 1 gets it over its API, not in `OPENCODE_CONFIG_CONTENT`,** since the commands it runs
+  inherit that variable, token and all.
+- **Pi can't use connected apps yet** (`canPiUseConnectedApps`): it finds tools with its own
+  `tool_search`, and no real model has been seen to do so.
 - **Isolated IronCalc WASM worker (`studioSheetsEngine.ts`):** Both Studio workbooks and Space
   workbooks evaluate formulas in a stateless worker (`utilityProcess.fork` in Electron,
   `node:worker_threads` in Node) with a 15-second hard timeout that recycles wedged workers, a

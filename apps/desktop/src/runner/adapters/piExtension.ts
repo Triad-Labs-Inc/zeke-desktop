@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { connectionGatewayServerName } from "../connections/connectionGateway.ts";
 import { piGateTitlePrefix } from "./piProtocol.ts";
 
 /**
@@ -12,17 +13,25 @@ import { piGateTitlePrefix } from "./piProtocol.ts";
  * - Zero third-party package imports (only `node:path` + global `fetch`), so it
  *   loads identically across `@mariozechner/pi-coding-agent`,
  *   `@earendil-works/pi-coding-agent`, and future Pi forks.
- * - Reads `ZEKE_PI_GATE_NONCE`, `ZEKE_STUDIO_MCP_URL`, and `ZEKE_STUDIO_MCP_TOKEN`
+ * - Reads the gate nonce and the addresses and tokens of the run's loopback MCP servers
  *   once on load and immediately deletes them from `process.env` so child `bash`
- *   commands spawned by Pi cannot inspect the loopback MCP token or gate nonce.
+ *   commands spawned by Pi cannot inspect them.
  * - Routes every non-Studio-document `tool_call` through `ctx.ui.confirm` tagged
  *   with the per-run `ZEKE_TOOL_GATE:<nonce>` title so Zeke's runner answers
  *   by the permission mode.
+ * - Registers connected apps' tools as Pi's own `deferred` ones, which the model finds with
+ *   Pi's `tool_search`: 500 tools in full would be most of a megabyte in every request. Main
+ *   asks about their calls itself, so those pass the gate.
  */
 
 export const zekePiGateNonceEnv = "ZEKE_PI_GATE_NONCE";
 export const zekeStudioMcpUrlEnv = "ZEKE_STUDIO_MCP_URL";
 export const zekeStudioMcpTokenEnv = "ZEKE_STUDIO_MCP_TOKEN";
+export const zekeGatewayUrlEnv = "ZEKE_GATEWAY_URL";
+export const zekeGatewayTokenEnv = "ZEKE_GATEWAY_TOKEN";
+
+/** The first Pi whose `deferred` tools were checked. An older one may register them in full. */
+export const piMinimumVersionForApps = "1.12.0";
 
 export const buildZekePiExtensionSource = (): string => `\
 import * as NodePath from "node:path";
@@ -31,19 +40,44 @@ const GATE_PREFIX = ${JSON.stringify(piGateTitlePrefix)};
 const NONCE_ENV = ${JSON.stringify(zekePiGateNonceEnv)};
 const MCP_URL_ENV = ${JSON.stringify(zekeStudioMcpUrlEnv)};
 const MCP_TOKEN_ENV = ${JSON.stringify(zekeStudioMcpTokenEnv)};
+const GATEWAY_URL_ENV = ${JSON.stringify(zekeGatewayUrlEnv)};
+const GATEWAY_TOKEN_ENV = ${JSON.stringify(zekeGatewayTokenEnv)};
+const GATEWAY_NAME = ${JSON.stringify(connectionGatewayServerName)};
 const MCP_PROTOCOL_VERSION = "2025-03-26";
 
 const gateNonce = process.env[NONCE_ENV] ?? "";
 const mcpUrl = process.env[MCP_URL_ENV] ?? "";
 const mcpToken = process.env[MCP_TOKEN_ENV] ?? "";
+const gatewayUrl = process.env[GATEWAY_URL_ENV] ?? "";
+const gatewayToken = process.env[GATEWAY_TOKEN_ENV] ?? "";
 delete process.env[NONCE_ENV];
 delete process.env[MCP_URL_ENV];
 delete process.env[MCP_TOKEN_ENV];
+delete process.env[GATEWAY_URL_ENV];
+delete process.env[GATEWAY_TOKEN_ENV];
 
-const createStudioMcpClient = (endpoint, token) => {
+// The answer among the events of a call that may take as long as the person does.
+const readEvents = async (response, id, onListChanged) => {
+  const decoder = new TextDecoder();
+  let rest = "";
+  for await (const chunk of response.body) {
+    rest += decoder.decode(chunk, { stream: true });
+    for (let end = rest.indexOf("\\n\\n"); end !== -1; end = rest.indexOf("\\n\\n")) {
+      const line = rest.slice(0, end).split("\\n").find((each) => each.startsWith("data:"));
+      rest = rest.slice(end + 2);
+      if (line === undefined) continue;
+      const message = JSON.parse(line.slice("data:".length));
+      if (message.id === id) return message;
+      if (message.method === "notifications/tools/list_changed") onListChanged();
+    }
+  }
+  throw new Error("The call ended without an answer.");
+};
+
+const createMcpClient = (endpoint, token, onListChanged) => {
   let nextId = 1;
   const headers = () => ({
-    accept: "application/json",
+    accept: onListChanged ? "application/json, text/event-stream" : "application/json",
     authorization: token.startsWith("Bearer ") ? token : "Bearer " + token,
     "content-type": "application/json",
     "mcp-protocol-version": MCP_PROTOCOL_VERSION,
@@ -57,12 +91,14 @@ const createStudioMcpClient = (endpoint, token) => {
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
       signal,
     });
-    const text = await response.text();
+    const isEvents =
+      response.ok && (response.headers.get("content-type") ?? "").startsWith("text/event-stream");
+    const text = isEvents ? "" : await response.text();
     if (!response.ok) {
       throw new Error("Studio MCP " + method + " failed (" + response.status + ")");
     }
-    if (text.length === 0) return undefined;
-    const parsed = JSON.parse(text);
+    if (!isEvents && text.length === 0) return undefined;
+    const parsed = isEvents ? await readEvents(response, id, onListChanged) : JSON.parse(text);
     if (parsed.error) {
       throw new Error(parsed.error.message || "Studio MCP " + method + " error");
     }
@@ -112,8 +148,18 @@ const normalizeSchema = (schema) => {
   return { type: "object", properties: {} };
 };
 
+const toToolResult = (result, server, tool) => ({
+  content: Array.isArray(result?.content)
+    ? result.content
+    : [{ type: "text", text: JSON.stringify(result ?? {}) }],
+  details: { server, tool },
+  ...(result?.isError === true ? { isError: true } : {}),
+});
+
 export default async function zekeStudioPiExtension(pi) {
   const registeredDocTools = new Set();
+  // By the name Pi has them under, with what was last registered.
+  const appTools = new Map();
   const selfPath = import.meta.url.startsWith("file://")
     ? NodePath.resolve(new URL(import.meta.url).pathname)
     : null;
@@ -134,7 +180,7 @@ export default async function zekeStudioPiExtension(pi) {
   };
 
   if (mcpUrl.length > 0 && mcpToken.length > 0) {
-    const client = createStudioMcpClient(mcpUrl, mcpToken);
+    const client = createMcpClient(mcpUrl, mcpToken);
     let connected = false;
     const ensureConnected = async () => {
       if (connected) return;
@@ -151,14 +197,7 @@ export default async function zekeStudioPiExtension(pi) {
           parameters: normalizeSchema(tool.inputSchema),
           async execute(_toolCallId, params, signal) {
             const result = await client.callTool(tool.name, params ?? {}, signal);
-            const content = Array.isArray(result?.content)
-              ? result.content
-              : [{ type: "text", text: JSON.stringify(result ?? {}) }];
-            return {
-              content,
-              details: { server: "studio_documents", tool: tool.name },
-              ...(result?.isError === true ? { isError: true } : {}),
-            };
+            return toToolResult(result, "studio_documents", tool.name);
           },
         });
       }
@@ -183,8 +222,70 @@ export default async function zekeStudioPiExtension(pi) {
     });
   }
 
+  const registeredTool = (name) =>
+    typeof pi.getAllTools === "function"
+      ? pi.getAllTools().find((tool) => tool.name === name)
+      : undefined;
+  const isAppTool = (name) => {
+    const from = appTools.has(name) ? registeredTool(name)?.sourceInfo?.path : undefined;
+    return typeof from === "string" && selfPath !== null && NodePath.resolve(from) === selfPath;
+  };
+  // Pi's own, which only shows the model more of the tools the run has.
+  const isPisToolSearch = (name) =>
+    name === "tool_search" && registeredTool(name)?.sourceInfo?.path === "builtin:tool-search";
+
+  if (gatewayUrl.length > 0 && gatewayToken.length > 0) {
+    const onListChanged = () => void offerAppTools().catch(() => undefined);
+    const client = createMcpClient(gatewayUrl, gatewayToken, onListChanged);
+    const offerAppTools = async () => {
+      const listed = await client.listTools(AbortSignal.timeout(20_000));
+      const offered = new Map(
+        listed.map((tool) => [GATEWAY_NAME + "_" + tool.name, { tool, said: JSON.stringify(tool) }]),
+      );
+      for (const [name, { definition }] of appTools) {
+        if (offered.has(name)) continue;
+        appTools.delete(name);
+        pi.registerTool({ ...definition, exposure: "hidden" });
+      }
+      for (const [name, { tool, said }] of offered) {
+        if (appTools.get(name)?.said === said) continue;
+        const definition = {
+          name,
+          label: name,
+          description: typeof tool.description === "string" ? tool.description : name,
+          parameters: normalizeSchema(tool.inputSchema),
+          exposure: "deferred",
+          namespace: { name: GATEWAY_NAME, description: "The person's connected apps" },
+          async execute(_toolCallId, params, signal) {
+            return toToolResult(
+              await client.callTool(tool.name, params ?? {}, signal),
+              GATEWAY_NAME,
+              tool.name,
+            );
+          },
+        };
+        appTools.set(name, { said, definition });
+        pi.registerTool(definition);
+      }
+    };
+    await client
+      .connect(AbortSignal.timeout(8_000))
+      .then(offerAppTools)
+      .catch(() => undefined);
+    pi.on("session_start", async () => {
+      const active = pi.getActiveTools();
+      if (appTools.size > 0 && isPisToolSearch("tool_search") && !active.includes("tool_search")) {
+        pi.setActiveTools([...active, "tool_search"]);
+      }
+    });
+  }
+
   pi.on("tool_call", async (event, ctx) => {
-    if (isOwnRegisteredDocTool(event.toolName)) {
+    if (
+      isOwnRegisteredDocTool(event.toolName) ||
+      isAppTool(event.toolName) ||
+      (appTools.size > 0 && isPisToolSearch(event.toolName))
+    ) {
       return undefined;
     }
     if (gateNonce.length === 0 || !ctx?.ui?.confirm) {

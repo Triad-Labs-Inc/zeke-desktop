@@ -78,6 +78,14 @@ import {
   uniqueMcpServerName,
 } from "./studioDocumentMcpHttp.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
+import {
+  longestTimerMillis,
+  makeTurnClock,
+  newGatewayName,
+  type RunGateway,
+  startRunGateway,
+  withPlainGateway,
+} from "./runGateway.ts";
 import { unsupportedSetupStep } from "./vendorCliInstall.ts";
 
 /**
@@ -594,7 +602,14 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
       }
     },
 
-    startRun: async (input: AdapterRunInput): Promise<AdapterRunHandle> => {
+    startRun: async (givenInput: AdapterRunInput): Promise<AdapterRunHandle> => {
+      let gateway: RunGateway | undefined;
+      const gatewayName = newGatewayName();
+      const turnClock = makeTurnClock(promptTimeoutMillis);
+      const input: AdapterRunInput = {
+        ...givenInput,
+        emitter: withPlainGateway(givenInput.emitter, gatewayName, () => gateway?.token),
+      };
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
@@ -761,6 +776,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         sendSessionCancelOnce();
         transport?.close(reason);
         void docMcpServer?.close().catch(() => undefined);
+        void gateway?.close().catch(() => undefined);
         await terminateProc?.(graceMillis).catch(() => undefined);
       };
 
@@ -900,6 +916,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                   {
                     studioMcpActive: docMcpServer !== undefined,
                     registeredMcpServerName: docMcpServer?.mcpServerConfig.name ?? null,
+                    ...(gateway === undefined ? {} : { gateway }),
                   },
                 ).finally(() => {
                   unansweredRequests -= 1;
@@ -948,20 +965,25 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             return;
           }
 
-          if (hasStudioTools(input) && !agentDisallowsHttpMcp(initResp)) {
-            docMcpServer = await startStudioDocumentMcpHttpServer(
-              input,
-              cancelController.signal,
-              undefined,
-              docMcpServerName,
-            );
+          if (!agentDisallowsHttpMcp(initResp)) {
+            if (hasStudioTools(input)) {
+              docMcpServer = await startStudioDocumentMcpHttpServer(
+                input,
+                cancelController.signal,
+                undefined,
+                docMcpServerName,
+              );
+            }
+            gateway = await startRunGateway(input, gatewayName, turnClock, cancelController.signal);
           }
           const opened = await openOrResumeAcpSession({
             rpc,
             input,
             signal: cancelController.signal,
             rpcTimeoutMillis,
-            mcpServers: docMcpServer !== undefined ? [docMcpServer.mcpServerConfig] : [],
+            mcpServers: [docMcpServer, gateway].flatMap((server) =>
+              server === undefined ? [] : [server.mcpServerConfig],
+            ),
           });
           if (opened === null) {
             emitAbortedTerminal("Antigravity credentials changed before the session could open.");
@@ -1061,18 +1083,24 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           try {
             input.emitter.emitPromptHandedOver();
             racedPrompt = await raceWithAbort(
-              rpc.request(
-                "session/prompt",
-                {
-                  sessionId: boundSessionId,
-                  prompt: [{ type: "text", text: effectivePrompt }],
-                  ...(input.target.model.length > 0 ? { model: input.target.model } : {}),
-                },
-                promptTimeoutMillis,
-              ),
+              Promise.race([
+                rpc.request(
+                  "session/prompt",
+                  {
+                    sessionId: boundSessionId,
+                    prompt: [{ type: "text", text: effectivePrompt }],
+                    ...(input.target.model.length > 0 ? { model: input.target.model } : {}),
+                  },
+                  longestTimerMillis,
+                ),
+                turnClock.start().then(() => {
+                  throw new Error("JSON-RPC request timed out: session/prompt");
+                }),
+              ]),
               cancelController.signal,
             );
           } finally {
+            turnClock.stop();
             acceptingTurnUpdates = false;
           }
 
@@ -1138,12 +1166,14 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           }
           transport?.close("run_finished");
           await docMcpServer?.close().catch(() => undefined);
+          await gateway?.close().catch(() => undefined);
           await terminateProc?.(disposeGraceMillis).catch(() => undefined);
-          if (docMcpServer !== undefined) {
-            // `agy` never removes these, and no other run will use this name.
-            const serversDir =
-              options.toolServersDir ?? path.join(homedir(), ".gemini", "antigravity-cli", "mcp");
-            await rm(path.join(serversDir, docMcpServerName), {
+          // `agy` never removes these, and no other run will use these names.
+          const serversDir =
+            options.toolServersDir ?? path.join(homedir(), ".gemini", "antigravity-cli", "mcp");
+          for (const server of [docMcpServer, gateway]) {
+            if (server === undefined) continue;
+            await rm(path.join(serversDir, server.mcpServerConfig.name), {
               recursive: true,
               force: true,
             }).catch(() => undefined);
