@@ -1,5 +1,7 @@
 import {
   type CliUpdateOffer,
+  type ConnectionCatalog,
+  type ConnectionToolResponse,
   defaultRunnerLimits,
   type MainToRunnerMessage,
   type ProviderSetupResult,
@@ -35,6 +37,7 @@ export interface ActiveRunTrack {
   readonly runId: string;
   readonly chatId: string;
   readonly epoch: number;
+  readonly isReadOnly: boolean;
 }
 
 /** The run a call came from, as Main's own active-run record has it. */
@@ -56,6 +59,41 @@ export type ZekeToolCallHandler = (
   tool: string,
   args: Readonly<Record<string, unknown>>,
 ) => Effect.Effect<ZekeToolResponse>;
+
+/** What the person is asked about a call that main itself holds back, not the agent's harness. */
+export interface MainQuestion {
+  readonly approvalId: string;
+  readonly title: string;
+  readonly plainSummary: string;
+  readonly technicalDetails: Readonly<Record<string, unknown>>;
+}
+
+/** `ended` when the question closed without an answer, as when the run stopped. */
+export type MainQuestionAnswer = StudioApprovalDecision | "ended";
+
+export interface ConnectionCaller extends VerifiedRunCaller {
+  /** The run was started to read only. */
+  readonly isReadOnly: boolean;
+  /**
+   * Asks the person, as one more approval of this run, and waits for as long as it takes.
+   * Interrupting it takes the question back; a yes that comes later does nothing.
+   */
+  readonly ask: (question: MainQuestion) => Effect.Effect<MainQuestionAnswer>;
+  /** Ends a question as `ended`, at once. One that has its answer keeps it. */
+  readonly takeBack: (approvalId: string) => void;
+}
+
+/** Answers for the person's connected apps (`connectionCalls.ts`). */
+export interface ConnectionCallHandler {
+  readonly catalog: (caller: ConnectionCaller) => Effect.Effect<ConnectionCatalog>;
+  /** Interrupted when the agent stops waiting. `args` are as the agent wrote them. */
+  readonly call: (
+    caller: ConnectionCaller,
+    tool: string,
+    args: unknown,
+  ) => Effect.Effect<ConnectionToolResponse>;
+  readonly runEnded: (runId: string) => void;
+}
 
 export interface RunnerProcessHandle {
   readonly send: (message: unknown) => void;
@@ -206,6 +244,10 @@ export interface RunnerSupervisorService {
   ) => void;
   /** Answers the Zeke tools a run calls; without it every call is refused. */
   readonly setZekeToolHandler?: (handler: ZekeToolCallHandler | undefined) => void;
+  /** Answers for connected apps; without it a run has none, and every call is refused. */
+  readonly setConnectionHandler?: (handler: ConnectionCallHandler | undefined) => void;
+  /** Has every agent at work for this account ask for its apps' tools again. */
+  readonly tellConnectionCatalogChanged?: (accountId: string) => void;
   readonly onSuspend: Effect.Effect<void>;
   readonly onResume: Effect.Effect<void>;
   readonly resetCircuitBreaker: Effect.Effect<void>;

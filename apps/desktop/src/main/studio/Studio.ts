@@ -60,6 +60,8 @@ import type {
   StudioStopThreadResult,
 } from "../../studioIpc.ts";
 import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
+import { type AllowedForThread, makeConnectionCalls } from "../connections/connectionCalls.ts";
+import type { ConnectionPorts } from "../connections/connectionPorts.ts";
 import { Clipboard } from "../members/Members.ts";
 import { ConnectionStore } from "../connections/ConnectionStore.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
@@ -206,6 +208,8 @@ export class StudioConfig extends Context.Service<
     readonly fetchText?: FetchText;
     /** Tests wait less before a message wakes its thread. */
     readonly mailboxDelays?: StudioMailboxDelays;
+    /** The person's connected apps; missing, no agent has any. */
+    readonly connections?: ConnectionPorts;
   }
 >()("@zeke/desktop/StudioConfig") {}
 
@@ -302,6 +306,15 @@ export interface StudioService
   readonly decideApproval: (
     request: StudioDecideApprovalRequest,
   ) => Effect.Effect<StudioAnswer<StudioApproval>>;
+  /** "Allow this for the thread", for an open question about a connected app's tool. */
+  readonly allowConnectionToolForThread: (
+    request: Pick<StudioDecideApprovalRequest, "runId" | "approvalId" | "expectedScope">,
+  ) => Effect.Effect<StudioAnswer<AllowedForThread>>;
+  /**
+   * To be called after a change to what a workspace keeps about connected apps: their projects,
+   * the choices in a thread, the consent for Full access. It counts at once.
+   */
+  readonly connectionsChanged: (accountId: string) => Effect.Effect<void>;
   readonly recoverRun: (
     request: StudioRecoverRunRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
@@ -937,6 +950,7 @@ const makeStudio = Effect.gen(function* () {
       yield* recovery.stop(sKey);
       yield* lowerRunningLimitWithout(scope);
       yield* dispatcher.cancelMatchingRuns((entry) => entry.scopeKey === sKey, reason, false);
+      if (connectionCalls !== undefined) yield* connectionCalls.closeScope(scope);
       yield* mailbox.dropUnstarted(scope);
       yield* fileOps.closeScopeWatchersAndAwait(sKey);
       yield* fileCapture.cancelScopeAndAwait(sKey);
@@ -1379,6 +1393,27 @@ const makeStudio = Effect.gen(function* () {
     }),
   );
 
+  const connectionCalls =
+    config.connections === undefined
+      ? undefined
+      : yield* makeConnectionCalls({
+          ...config.connections,
+          store,
+          supervisor,
+          isScopeOpen: (scope) => config.enabled && knownOpenScopes.has(scopeKeyOf(scope)),
+          isSignedIn: (accountId) =>
+            accounts.view.pipe(
+              Effect.map(
+                (view) =>
+                  !signingOutAccountIds.has(accountId) &&
+                  view.accounts.some(
+                    ({ id, status }) => id === accountId && status !== "signed-out",
+                  ),
+              ),
+            ),
+        });
+  supervisor.setConnectionHandler?.(connectionCalls);
+
   const titleGenerator = makeStudioTitleGenerator({
     store,
     supervisor,
@@ -1504,6 +1539,8 @@ const makeStudio = Effect.gen(function* () {
       yield* Effect.forEach(Array.from(knownOpenScopes.keys()), recovery.stop, { discard: true });
       supervisor.setDocumentOpHandler?.(undefined);
       supervisor.setZekeToolHandler?.(undefined);
+      supervisor.setConnectionHandler?.(undefined);
+      if (connectionCalls !== undefined) yield* connectionCalls.close;
       unsubscribeSupervisor();
       fileOps.disposeIndexer();
       fileOps.disposeSheetsEngine();
@@ -2044,6 +2081,19 @@ const makeStudio = Effect.gen(function* () {
 
     decideApproval: (request) =>
       withActiveScope(request.expectedScope, (scope) => dispatcher.decideApproval(scope, request)),
+
+    allowConnectionToolForThread: ({ expectedScope, ...input }) =>
+      withActiveScope(expectedScope, (scope) =>
+        connectionCalls === undefined
+          ? Effect.succeed({
+              ok: false as const,
+              error: "not_found" as const,
+              message: "This question is no longer open.",
+            })
+          : runStoreAnswer(scope, connectionCalls.allowForThread(scope, input)),
+      ),
+
+    connectionsChanged: (accountId) => connectionCalls?.changed(accountId) ?? Effect.void,
 
     recoverRun: (request) =>
       withActiveScope(request.expectedScope, (scope) => dispatcher.recoverRun(scope, request)),

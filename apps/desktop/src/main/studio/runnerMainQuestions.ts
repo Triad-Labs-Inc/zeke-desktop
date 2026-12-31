@@ -1,0 +1,178 @@
+import { Deferred, Effect } from "effect";
+import { commitRunPayload } from "./runnerEventCommitter.ts";
+import type {
+  ActiveRunTrack,
+  MainQuestion,
+  MainQuestionAnswer,
+  SupervisedStudioEvent,
+} from "./runnerSupervisorTypes.ts";
+import type { StudioStoreService } from "./store/StudioStore.ts";
+
+/**
+ * Questions that main asks the person for a run, about calls it holds back itself. They are
+ * approvals like the ones a harness asks for, so the run gives up its slot, and Stop, a crash and
+ * quitting treat them alike; but the answer goes to main, and the runner never hears of them.
+ *
+ * Every change to a row goes through the supervisor's commit chain. When a run ends, its
+ * questions are only let go of, as the end of the run closes the rows (`finalizeRunInStore`).
+ */
+export const makeRunnerMainQuestions = (deps: {
+  readonly store: StudioStoreService;
+  readonly runPromise: <A, E>(effect: Effect.Effect<A, E>) => Promise<A>;
+  readonly enqueueCommit: (work: () => Promise<void>) => Promise<void>;
+  readonly notify: (event: SupervisedStudioEvent) => void;
+}) => {
+  const { store, runPromise, enqueueCommit, notify } = deps;
+  const open = new Map<
+    string,
+    { readonly track: ActiveRunTrack; readonly answer: Deferred.Deferred<MainQuestionAnswer> }
+  >();
+
+  const isOpen = (approvalId: string): boolean => {
+    const question = open.get(approvalId);
+    return question !== undefined && !Deferred.isDoneUnsafe(question.answer);
+  };
+
+  const save = async (track: ActiveRunTrack, isActive: () => boolean, question: MainQuestion) => {
+    const { scope, chatId, runId } = track;
+    if (!isOpen(question.approvalId) || !isActive()) return false;
+    const run = await runPromise(store.getRun(scope, runId));
+    if (run === undefined || run.status === "cancelling") return false;
+    const { outcome, detail } = await runPromise(
+      commitRunPayload(store, track, {
+        _tag: "ApprovalRequested",
+        runId,
+        kind: "tool",
+        targetPath: null,
+        requestedAt: new Date().toISOString(),
+        ...question,
+      }),
+    );
+    if (outcome !== "committed" || detail === undefined) return false;
+    notify({ kind: "committed", scope, chatId, runId, detail });
+    return true;
+  };
+
+  /** The run works on, unless it waits for another answer. */
+  const close = (approvalId: string, { scope, chatId, runId }: ActiveRunTrack) =>
+    Effect.gen(function* () {
+      // Gone when its run ended first.
+      if (!open.delete(approvalId)) return;
+      const asked = yield* store.getApproval(scope, approvalId);
+      if (asked === undefined) return;
+      const approval =
+        asked.status === "decided"
+          ? yield* store.settleApproval(scope, approvalId)
+          : asked.status === "pending"
+            ? yield* store.expireApproval(scope, approvalId)
+            : asked;
+      const working = yield* Effect.gen(function* () {
+        const others = yield* store.listApprovals(scope, { runId, pendingOnly: true });
+        const run = yield* store.getRun(scope, runId);
+        return others.length === 0 && run?.status === "waiting_approval"
+          ? yield* store.transitionRun(scope, { runId, to: "running" })
+          : undefined;
+        // A Stop may come first, and the card must leave the screen all the same.
+      }).pipe(Effect.orElseSucceed(() => undefined));
+      notify({
+        kind: "committed",
+        scope,
+        chatId,
+        runId,
+        detail: {
+          kind: "approval_updated",
+          approval,
+          ...(working === undefined ? {} : { run: working }),
+        },
+      });
+    });
+
+  return {
+    ask: (
+      track: ActiveRunTrack,
+      isActive: () => boolean,
+      question: MainQuestion,
+    ): Effect.Effect<MainQuestionAnswer> =>
+      Effect.suspend(() => {
+        if (!isActive()) return Effect.succeed("ended" as const);
+        const { approvalId } = question;
+        const answer = Deferred.makeUnsafe<MainQuestionAnswer>();
+        open.set(approvalId, { track, answer });
+        return Effect.promise(async () => {
+          let isSaved = false;
+          await enqueueCommit(async () => {
+            isSaved = await save(track, isActive, question);
+          });
+          return isSaved;
+        }).pipe(
+          Effect.flatMap((isSaved) =>
+            isSaved ? Deferred.await(answer) : Effect.succeed("ended" as const),
+          ),
+          Effect.onExit(() => {
+            // At once, so that a yes from now on is refused rather than saved for nothing.
+            Deferred.doneUnsafe(answer, Effect.succeed("ended"));
+            return Effect.promise(() => enqueueCommit(() => runPromise(close(approvalId, track))));
+          }),
+        );
+      }),
+
+    isOpen,
+
+    /** Whether the question was still open to take it. */
+    answer: (approvalId: string, answer: MainQuestionAnswer): boolean => {
+      const question = open.get(approvalId);
+      return question !== undefined && Deferred.doneUnsafe(question.answer, Effect.succeed(answer));
+    },
+
+    /** Lets go of a run's questions, or of all, and says which. */
+    end: (runId?: string): ReadonlySet<string> => {
+      const ended = new Set<string>();
+      for (const [approvalId, { track, answer }] of Array.from(open)) {
+        if (runId !== undefined && track.runId !== runId) continue;
+        open.delete(approvalId);
+        ended.add(approvalId);
+        Deferred.doneUnsafe(answer, Effect.succeed("ended"));
+      }
+      return ended;
+    },
+
+    /**
+     * A run that waits for the person can't complete. When it waited only for questions that
+     * just `ended`, its agent has moved on; an approval of the harness still holds it back.
+     */
+    beforeCompletion: async (
+      { scope, runId }: ActiveRunTrack,
+      ended: ReadonlySet<string>,
+    ): Promise<void> => {
+      if (ended.size === 0) return;
+      await runPromise(
+        store.listApprovals(scope, { runId, pendingOnly: true }).pipe(
+          Effect.flatMap((approvals) =>
+            approvals.every(({ approvalId }) => ended.has(approvalId))
+              ? store.transitionRun(scope, { runId, to: "running" })
+              : Effect.void,
+          ),
+          Effect.ignore,
+        ),
+      );
+    },
+
+    /** An approval of the harness that settles sets the run to work, though main may still ask. */
+    afterSettled: async (track: ActiveRunTrack): Promise<void> => {
+      const { scope, chatId, runId } = track;
+      const run = await runPromise(
+        store.listApprovals(scope, { runId, pendingOnly: true }).pipe(
+          Effect.flatMap((approvals) =>
+            approvals.some(({ approvalId }) => open.has(approvalId))
+              ? store.transitionRun(scope, { runId, to: "waiting_approval" })
+              : Effect.succeed(undefined),
+          ),
+          Effect.orElseSucceed(() => undefined),
+        ),
+      );
+      if (run !== undefined) {
+        notify({ kind: "committed", scope, chatId, runId, detail: { kind: "run_updated", run } });
+      }
+    },
+  };
+};
