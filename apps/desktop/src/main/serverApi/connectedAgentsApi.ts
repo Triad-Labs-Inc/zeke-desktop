@@ -97,6 +97,8 @@ const refusals = [
   connectedAgentWorkspaceChanged,
 ];
 
+const read = (token: string): RequestOptions => ({ method: "GET", headers: bearer(token) });
+
 export const makeConnectedAgentsApi = ({ send }: ServerApiTransport): ConnectedAgentsApi => {
   const call = <A>(
     path: string,
@@ -113,7 +115,6 @@ export const makeConnectedAgentsApi = ({ send }: ServerApiTransport): ConnectedA
       }
       return yield* decode(body).pipe(Effect.mapError(() => unexpectedAnswer));
     });
-  const read = (token: string): RequestOptions => ({ method: "GET", headers: bearer(token) });
 
   return {
     listConnectedAgents: (token) => call(connectedAgentsPath, read(token), decodeList),
