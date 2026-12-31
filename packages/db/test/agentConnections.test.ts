@@ -770,7 +770,7 @@ describe("changing where a connection works", () => {
               allowAgain: [],
             }).pipe(Effect.flip),
           );
-          assert.instanceOf(ended, NoAgentConnection);
+          assert.instanceOf(ended, AgentAccessChanged);
           assert.deepStrictEqual(yield* listAgentConnections(bob), []);
           assert.strictEqual(yield* reach(adas, marlow), "not allowed");
         }),

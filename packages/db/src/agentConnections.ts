@@ -732,7 +732,7 @@ export const setAgentConnectionAccess = (
  * not shown it had been taken out, and `all` leaves it out.
  *
  * Fails with {@link AgentAccessChanged}, and changes nothing, unless `seen`
- * ({@link agentAccessSeen}) is still so with the rows locked, and with
+ * ({@link agentAccessSeen}) is still so, and with
  * {@link AgentWorkspaceNotAllowed}, and changes nothing either, when a
  * workspace named is not the person's or has connected agents turned off by
  * now, or none is picked. DMs stay open only in workspaces still chosen.
@@ -745,35 +745,17 @@ export const setAgentConnectionWorkspaces = (
     /** What the person was shown when they chose. */
     readonly seen: string;
   },
-): Effect.Effect<
-  void,
-  NoAgentConnection | AgentAccessChanged | AgentWorkspaceNotAllowed | DatabaseError,
-  Database
-> =>
+): Effect.Effect<void, AgentAccessChanged | AgentWorkspaceNotAllowed | DatabaseError, Database> =>
   Effect.gen(function* () {
     const { id: connectionId, userId } = connection;
     const drizzle = drizzleOf(yield* Database);
     yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        const enabled = yield* lockWorkspacesForAgents(tx, userId);
-        const theirs = and(
-          eq(agentConnections.id, connectionId),
-          eq(agentConnections.userId, userId),
-        );
-        const [live] = yield* tx
-          .select({ id: agentConnections.id })
-          .from(agentConnections)
-          .where(theirs)
-          .for("update")
-          .pipe(Effect.mapError(toDatabaseError));
-        if (live === undefined) {
-          return yield* new NoAgentConnection();
-        }
-        const before = yield* readConnection(tx, theirs);
-        const present = yield* readWorkspacesForAgent(tx, { userId, connection: before });
-        if (agentAccessSeen(before, present) !== choice.seen) {
-          return yield* new AgentAccessChanged();
-        }
+        const { enabled } = yield* lockAccessAsSeen(tx, {
+          userId,
+          clientId: connection.app.clientId,
+          seen: choice.seen,
+        });
         const { workspaces: chosen, allowAgain } = choice;
         const picked = chosen === undefined || chosen === "all" ? undefined : [...new Set(chosen)];
         if (
@@ -795,7 +777,7 @@ export const setAgentConnectionWorkspaces = (
         yield* tx
           .update(agentConnections)
           .set({ allWorkspaces: picked === undefined })
-          .where(theirs)
+          .where(and(eq(agentConnections.id, connectionId), eq(agentConnections.userId, userId)))
           .pipe(Effect.mapError(toDatabaseError));
         yield* tx
           .delete(agentConnectionWorkspaces)
