@@ -3,7 +3,13 @@ import type {
   ConnectedAgentEncoded,
   WorkspaceConnectedAgentsEncoded,
 } from "../../../connectedAgentsIpc.ts";
-import { turnOffWords, waitingWorkspaces } from "../../lib/connectedAgentWords.ts";
+import {
+  abilityWords,
+  connectedWords,
+  notVerifiedWords,
+  turnOffWords,
+  waitingWorkspaces,
+} from "../../lib/connectedAgentWords.ts";
 import type { ConnectedAgentsController } from "../../lib/useConnectedAgents.ts";
 import { useMounted } from "../../lib/useMounted.ts";
 import { useShownRefresh } from "../../lib/useShownRefresh.ts";
@@ -39,6 +45,8 @@ export default function WorkspaceConnectedAgents({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [readAt, setReadAt] = useState(() => Date.now());
+  const [notAllowed, setNotAllowed] = useState<string | null>(null);
   // Counts reads and changes: only the latest one's answer is shown.
   const latest = useRef(0);
 
@@ -51,7 +59,10 @@ export default function WorkspaceConnectedAgents({
       }
       if (answer.status === "done") {
         setSetting(answer.value);
-      } else if (answer.status === "off") {
+        setReadAt(Date.now());
+      }
+      // Which of their own wait for them follows the switch; `off` ends all of this.
+      if (answer.status === "off" || (answer.status === "done" && answer.value.enabled)) {
         void reload();
       }
       setError("message" in answer ? answer.message : null);
@@ -63,9 +74,8 @@ export default function WorkspaceConnectedAgents({
   const read = useCallback(() => {
     if (!changing.current) {
       void show(() => window.zeke.readWorkspaceConnectedAgents(accountId, workspaceId));
-      void reload();
     }
-  }, [accountId, workspaceId, show, reload]);
+  }, [accountId, workspaceId, show]);
   useEffect(() => {
     read();
     return () => {
@@ -79,6 +89,7 @@ export default function WorkspaceConnectedAgents({
     change: Parameters<typeof window.zeke.setWorkspaceConnectedAgents>[2],
   ): Promise<string | null> => {
     changing.current = true;
+    setNotAllowed(null);
     setSaving(change.enabled);
     const answer = await show(() =>
       window.zeke.setWorkspaceConnectedAgents(accountId, workspaceId, change),
@@ -89,8 +100,6 @@ export default function WorkspaceConnectedAgents({
         : undefined;
     changing.current = false;
     setSaving(null);
-    // Which of their own wait for them follows the switch.
-    void reload();
     if (now?.status === "done") {
       if (now.value.enabled === change.enabled) {
         return null;
@@ -111,7 +120,6 @@ export default function WorkspaceConnectedAgents({
 
   const heading = useRef<HTMLHeadingElement>(null);
   const [allowing, setAllowing] = useState(false);
-  const [notAllowed, setNotAllowed] = useState<string | null>(null);
   const waiting =
     setting?.enabled === true && agents.accountId === accountId
       ? (agents.list?.agents ?? []).filter((agent) =>
@@ -119,6 +127,8 @@ export default function WorkspaceConnectedAgents({
         )
       : [];
   const allow = async (agent: ConnectedAgentEncoded) => {
+    // The button goes off now, and away with its row once this is done.
+    heading.current?.focus();
     setAllowing(true);
     setNotAllowed(null);
     const answer = await window.zeke.setConnectedAgentWorkspaces(accountId, agent.id, {
@@ -133,14 +143,13 @@ export default function WorkspaceConnectedAgents({
       showChanged(answer.value);
     } else if (answer.status === "ended") {
       showEnded(agent.id);
-    } else {
-      void reload();
-    }
-    if ("message" in answer) {
+      setNotAllowed(`${agent.name} is not connected any more.`);
+    } else if ("message" in answer) {
       setNotAllowed(answer.message);
-    } else {
-      // The row that had the focus is gone.
-      heading.current?.focus();
+    }
+    if (answer.status !== "error") {
+      // The switch, how many people use one and who waits may all be others now.
+      read();
     }
   };
 
@@ -179,25 +188,35 @@ export default function WorkspaceConnectedAgents({
             />
           )}
         </SettingsRow>
-        {waiting.map((agent) => (
-          <SettingsRow
-            key={agent.id}
-            title={`${agent.name} is waiting for you`}
-            description="Connected agents were turned off and on again here. Allow it to let it work here as you."
-          >
-            <Button
-              aria-label={`Allow ${agent.name} in ${workspaceName}`}
-              disabled={allowing}
-              onClick={() => void allow(agent)}
+        {waiting.map((agent) => {
+          const notVerified = notVerifiedWords(agent);
+          return (
+            <SettingsRow
+              key={agent.id}
+              descriptionId={`${descriptionId}-${agent.id}`}
+              title={`${agent.name} is waiting for you`}
+              // Two apps may have one name, such as "Unverified app": this tells them apart.
+              description={
+                <>
+                  <p>Connected agents were turned off and on again here.</p>
+                  <p>{`${abilityWords(agent)} · ${connectedWords(agent, readAt)}`}</p>
+                  {notVerified === null ? null : <p>{notVerified}</p>}
+                </>
+              }
             >
-              Allow
-            </Button>
-          </SettingsRow>
-        ))}
+              <Button
+                aria-label={`Allow ${agent.name} in ${workspaceName}`}
+                aria-describedby={`${descriptionId}-${agent.id}`}
+                disabled={allowing}
+                onClick={() => void allow(agent)}
+              >
+                Allow
+              </Button>
+            </SettingsRow>
+          );
+        })}
       </SettingsCard>
-      <Notice
-        text={confirmation !== null ? null : waiting.length === 0 ? error : (notAllowed ?? error)}
-      />
+      <Notice text={confirmation === null ? (notAllowed ?? error) : null} />
       <ConfirmDialog confirmation={confirmation} onClose={() => setConfirmation(null)} />
     </SettingsGroup>
   );
