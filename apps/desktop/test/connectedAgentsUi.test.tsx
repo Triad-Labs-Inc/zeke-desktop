@@ -482,6 +482,15 @@ const turnOnAgain = async (allow: Options["setConnectedAgentWorkspaces"]) => {
   return { ...opened, server, button };
 };
 
+const unverified = (id: string, host: string, canSend: boolean) =>
+  fakeAgent({
+    id,
+    name: "Unverified app",
+    verified: { kind: "published", host },
+    canSend,
+    workspaces: [place(fernhill, { mustAllowAgain: true })],
+  });
+
 describe("The workspace's switch, turned on again", () => {
   it("lets the person allow their own waiting agent right there", async () => {
     const { server, zeke, user, button } = await turnOnAgain(() => {
@@ -519,14 +528,6 @@ describe("The workspace's switch, turned on again", () => {
   });
 
   it("tells two waiting apps of one name apart", async () => {
-    const unverified = (id: string, host: string, canSend: boolean) =>
-      fakeAgent({
-        id,
-        name: "Unverified app",
-        verified: { kind: "published", host },
-        canSend,
-        workspaces: [place(fernhill, { mustAllowAgain: true })],
-      });
     const { zeke, user, sections } = await openSettings({
       listConnectedAgents: () =>
         done(

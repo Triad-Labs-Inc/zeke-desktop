@@ -45,7 +45,7 @@ export default function WorkspaceConnectedAgents({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const [now, setNow] = useState(() => Date.now());
+  const [readAt, setReadAt] = useState(() => Date.now());
   const [notAllowed, setNotAllowed] = useState<string | null>(null);
   // Counts reads and changes: only the latest one's answer is shown.
   const latest = useRef(0);
@@ -59,7 +59,7 @@ export default function WorkspaceConnectedAgents({
       }
       if (answer.status === "done") {
         setSetting(answer.value);
-        setNow(Date.now());
+        setReadAt(Date.now());
       }
       // Which of their own wait for them follows the switch; `off` ends all of this.
       if (answer.status === "off" || (answer.status === "done" && answer.value.enabled)) {
@@ -199,7 +199,7 @@ export default function WorkspaceConnectedAgents({
               description={
                 <>
                   <p>Connected agents were turned off and on again here.</p>
-                  <p>{`${abilityWords(agent)} · ${connectedWords(agent, now)}`}</p>
+                  <p>{`${abilityWords(agent)} · ${connectedWords(agent, readAt)}`}</p>
                   {notVerified === null ? null : <p>{notVerified}</p>}
                 </>
               }
