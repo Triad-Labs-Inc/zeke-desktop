@@ -9,6 +9,7 @@ import {
 import { isConversation, otherOfOneToOne, placeName } from "./conversations.ts";
 import type { DocKind } from "@zeke/shared";
 import { docTitleOf } from "./docsSidebar.ts";
+import { type SettingsSection, settingsSectionOf } from "./settingsSections.ts";
 import type { ChannelEntry } from "./useChannels.ts";
 
 /**
@@ -51,6 +52,8 @@ export interface SwitcherSource {
   readonly recentDocIds: ReadonlyArray<string>;
   /** The doc open in Docs, left out of Recent docs. */
   readonly currentDocId: string | null;
+  /** The pages of Settings there are for the viewer (`listedSettingsSections`). */
+  readonly settingsSections: ReadonlyArray<SettingsSection>;
 }
 
 /** A doc the switcher can open: its kind gives its mark, its Space names where it lives. */
@@ -96,8 +99,20 @@ export interface SwitcherDocItem {
   readonly spaceName: string | null;
 }
 
+/** A page of Settings to open. `name` is its label there. */
+export interface SwitcherSettingsItem {
+  readonly kind: "settings";
+  readonly key: string;
+  readonly section: SettingsSection;
+  readonly name: string;
+}
+
 export type SwitcherItem =
-  SwitcherChannelItem | SwitcherPersonItem | SwitcherRecentSearchItem | SwitcherDocItem;
+  | SwitcherChannelItem
+  | SwitcherPersonItem
+  | SwitcherRecentSearchItem
+  | SwitcherDocItem
+  | SwitcherSettingsItem;
 
 export type SwitcherSectionId =
   | "recent"
@@ -107,7 +122,8 @@ export type SwitcherSectionId =
   | "channels"
   | "dms"
   | "people"
-  | "docs";
+  | "docs"
+  | "settings";
 
 export interface SwitcherSection {
   readonly id: SwitcherSectionId;
@@ -260,6 +276,38 @@ function emptySections(source: SwitcherSource): Array<SwitcherSection> {
   return sections.filter((section) => section.items.length > 0);
 }
 
+/** How much has to be typed before a word a settings row does not show finds it. */
+const hiddenWordsFrom = 3;
+
+/**
+ * The pages of Settings `needle` finds, best match first: by a word of
+ * the label from its start, or by "settings" and the page's
+ * `searchWords`. All of them, so "settings" lists every page there is.
+ */
+function settingsMatches(
+  sections: ReadonlyArray<SettingsSection>,
+  needle: string,
+): Array<SwitcherSettingsItem> {
+  return sections
+    .flatMap((section) => {
+      const { label, searchWords = "" } = settingsSectionOf(section);
+      const byLabel = matchRank(label, needle);
+      const byWords =
+        needle.length >= hiddenWordsFrom &&
+        matchRank(`${label} settings ${searchWords}`, needle) >= 2;
+      return byLabel >= 2 || byWords
+        ? [
+            {
+              rank: byLabel,
+              item: { kind: "settings", key: `settings:${section}`, section, name: label } as const,
+            },
+          ]
+        : [];
+    })
+    .toSorted((a, b) => b.rank - a.rank)
+    .map(({ item }) => item);
+}
+
 interface Ranked<T> {
   readonly item: T;
   readonly rank: number;
@@ -275,7 +323,7 @@ const byRank = <T>(a: Ranked<T>, b: Ranked<T>) =>
   Number(b.badge > 0) - Number(a.badge > 0) ||
   a.name.localeCompare(b.name);
 
-/** The sections for a typed needle: Channels, Direct messages, People, each best match first. */
+/** The sections for a typed needle: Channels, Direct messages, People, Docs, Settings, each best match first. */
 function matchSections(source: SwitcherSource, needle: SwitcherNeedle): Array<SwitcherSection> {
   const recency = new Map(source.recentChannelIds.map((id, index) => [id, index]));
   const channelRows: Array<Ranked<SwitcherChannelItem>> = [];
@@ -360,14 +408,19 @@ function matchSections(source: SwitcherSource, needle: SwitcherNeedle): Array<Sw
     { id: "dms", title: "Direct messages", items: top(conversationRows) },
     { id: "people", title: "People", items: top(peopleRows) },
     { id: "docs", title: "Docs", items: top(docRows) },
+    {
+      id: "settings",
+      title: "Settings",
+      items: needle.scope === "all" ? settingsMatches(source.settingsSections, needle.text) : [],
+    },
   ];
   return sections.filter((section) => section.items.length > 0);
 }
 
 /**
  * The switcher's sections for `query`: Recent and Recent searches while
- * it is empty; the matching channels, direct messages and people while
- * something is typed; none for a query of search operators.
+ * it is empty; the matching channels, direct messages, people, docs and
+ * pages of Settings while something is typed; none for a query of search operators.
  */
 export function switcherSections(
   source: SwitcherSource,

@@ -23,7 +23,7 @@ import { adaAccount, emptyMembers, installDialogShims, stubZeke } from "./fakeZe
  * Browsing and creating Spaces in the window (boards A1 to A4): the Docs
  * sidebar's Spaces section, a Space's home with its tabs,
  * sort, search, New and keyboard, its empty, loading and error states,
- * Create a Space, and a Space's docs in ⌘T with their kind mark.
+ * Create a Space, and a Space's docs in ⌘K with their kind mark.
  */
 
 installDialogShims();
@@ -603,7 +603,7 @@ describe("Leaving the Spaces", () => {
   });
 });
 
-describe("A Space's docs in ⌘T", () => {
+describe("A Space's docs in ⌘K", () => {
   it("offers them in Recent docs and as matches, with their kind mark and Space", async () => {
     window.localStorage.setItem(
       `zeke.quickSwitcher.${adaAccount.id}.${engineId}`,
@@ -612,7 +612,7 @@ describe("A Space's docs in ⌘T", () => {
     launchEngine();
     const user = userEvent.setup();
     await screen.findByRole("button", { name: "Search Analytical Engine" });
-    await user.keyboard("{Control>}t{/Control}");
+    await user.keyboard("{Control>}k{/Control}");
     let dialog = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
     const recent = within(dialog).getByRole("group", { name: "Recent docs" });
     const row = within(recent).getByRole("option", { name: /^Q4 business review/ });
@@ -623,7 +623,7 @@ describe("A Space's docs in ⌘T", () => {
       expect(screen.queryByRole("dialog", { name: "Search Analytical Engine" })).toBeNull(),
     );
 
-    await user.keyboard("{Control>}t{/Control}");
+    await user.keyboard("{Control>}k{/Control}");
     dialog = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
     await user.keyboard("offsite");
     const docs = within(dialog).getByRole("group", { name: "Docs" });

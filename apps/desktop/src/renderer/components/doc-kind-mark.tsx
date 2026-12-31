@@ -5,7 +5,7 @@ import { cn } from "../lib/utils.ts";
 /**
  * A document's kind, as the Spaces boards draw it (A1 to A3, F32a): a Doc
  * grey, Slides violet, a Sheet green, a Whiteboard teal, the same colours as Studio's file
- * tiles. `KindIcon` is the bare icon (a sidebar row, the ⌘T list);
+ * tiles. `KindIcon` is the bare icon (a sidebar row, the ⌘K list);
  * `KindTile` puts it on its tint (a Space's home, the New menu).
  */
 

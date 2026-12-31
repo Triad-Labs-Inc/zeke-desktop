@@ -147,6 +147,8 @@ export function AppShell() {
       ? "general"
       : settings.section;
   const settingsOpen = settingsSection !== undefined;
+  const hasConnectedAgents =
+    connectedAgents.status === "on" || settingsSection === "connected-agents";
   const studioScope = useMemo(
     () =>
       selectedEntry !== undefined
@@ -316,6 +318,8 @@ export function AppShell() {
               pages={pages}
               docs={docs}
               closeSettings={settingsOpen ? settings.close : null}
+              onOpenSettings={(section, returnTo) => settings.open(section, undefined, returnTo)}
+              hasConnectedAgents={hasConnectedAgents}
               onSearchWorkspace={pages.openSearch}
               sidebarShown={!sidebarHidden}
               onToggleSidebar={toggleSidebar}
@@ -390,9 +394,7 @@ export function AppShell() {
                       accounts={accounts}
                       workspaces={workspaces}
                       updates={updates}
-                      hasConnectedAgents={
-                        connectedAgents.status === "on" || settingsSection === "connected-agents"
-                      }
+                      hasConnectedAgents={hasConnectedAgents}
                     />
                   ) : null}
                   <SidebarFoot

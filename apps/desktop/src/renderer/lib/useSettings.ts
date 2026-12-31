@@ -24,9 +24,15 @@ export interface SettingsController {
   readonly subpage: SettingsSubpage | undefined;
   /**
    * Opens Settings at `section` (General by default), or moves to it; at
-   * its `subpage` when one is named.
+   * its `subpage` when one is named. Closing gives the focus back to
+   * `returnTo`, for an opener whose own focus is about to go (the quick
+   * switcher's box); else to what has it now.
    */
-  readonly open: (section?: SettingsSection, subpage?: SettingsSubpage) => void;
+  readonly open: (
+    section?: SettingsSection,
+    subpage?: SettingsSubpage,
+    returnTo?: HTMLElement | null,
+  ) => void;
   /** Shows `subpage` of the section on screen, or the section itself for `undefined`. */
   readonly showSubpage: (subpage: SettingsSubpage | undefined) => void;
   /** Closes Settings: the window shows what it showed before. */
@@ -78,6 +84,10 @@ export function isSettingsShortcut(event: KeyboardEvent) {
   const command = onMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   return event.key === "," && command && !event.altKey && !event.shiftKey;
 }
+
+/** The title of the page of Settings on screen, which takes the focus when Settings opens. */
+export const settingsTitle = (): HTMLElement | null =>
+  document.querySelector<HTMLElement>("main[data-settings-page] h1");
 
 /**
  * Window state for Settings, which is a page of the window, not a dialog.
@@ -167,15 +177,22 @@ export function useSettings(
       : opened?.section;
   const isOpen = section !== undefined;
   const returnFocusTo = useRef<Element | null>(null);
+  const openedFrom = useRef<HTMLElement | null>(null);
 
   const open = useCallback(
-    (next: SettingsSection = "general", subpage?: SettingsSubpage) =>
+    (
+      next: SettingsSection = "general",
+      subpage?: SettingsSubpage,
+      returnTo: HTMLElement | null = null,
+    ) => {
+      openedFrom.current = returnTo;
       setOpened((current) => ({
         section: next,
         key: selectedKey,
         subpage,
         staysFor: current?.staysFor,
-      })),
+      }));
+    },
     [selectedKey],
   );
 
@@ -216,7 +233,7 @@ export function useSettings(
   // covered is shown again.
   useLayoutEffect(() => {
     if (isOpen) {
-      returnFocusTo.current = document.activeElement;
+      returnFocusTo.current = openedFrom.current ?? document.activeElement;
       // The main column stays mounted, hidden, under Settings: a video or a
       // sound playing there would go on with no control in sight.
       pausePlayback();
@@ -224,6 +241,7 @@ export function useSettings(
     }
     const stored = returnFocusTo.current;
     returnFocusTo.current = null;
+    openedFrom.current = null;
     const focused = document.activeElement;
     if (stored === null || (focused !== null && focused !== document.body && isInSight(focused))) {
       // Never opened, or the focus is somewhere on purpose (the rail).

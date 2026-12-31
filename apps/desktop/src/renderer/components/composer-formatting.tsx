@@ -78,11 +78,11 @@ const formatGroups: ReadonlyArray<{ label: string; buttons: ReadonlyArray<Format
 ];
 
 /**
- * The shortcuts of the formatting buttons, and Cmd+K for a link too, as
- * components that draw nothing. Each acts only while `textarea` has the
- * focus and the box can be edited; none runs while an input method is
- * composing (`useShortcut`). The box renders them whether the row shows
- * or not.
+ * The shortcuts of the formatting buttons, as components that draw
+ * nothing. Each acts only while `textarea` has the focus and the box can
+ * be edited; none runs while an input method is composing
+ * (`useShortcut`). The box renders them whether the row shows or not.
+ * A link's is ⌘⇧K: ⌘K is Search, from a message box too.
  */
 export function FormattingShortcuts({
   textarea,
@@ -109,7 +109,6 @@ export function FormattingShortcuts({
           />
         )),
       )}
-      <Shortcut keys="mod+k" when={when} onPress={onLink} />
     </>
   );
 }

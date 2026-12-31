@@ -75,7 +75,7 @@ import {
  *   so both read offline.
  * - A Space's documents are not held here: they are the docs list's
  *   (`Docs`), which lists every doc the person can open, a Space's among
- *   them, so its home, the sidebar and ⌘T always agree.
+ *   them, so its home, the sidebar and ⌘K always agree.
  * - On `SpacesChanged`, and on each catch-up after a connection opened (a
  *   notice may have been lost), the list and every home held are read
  *   again, coalesced and a moment later.

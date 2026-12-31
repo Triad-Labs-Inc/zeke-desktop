@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 
 /**
- * Asking the title bar's ⌘T switcher to open from elsewhere in the window
+ * Asking the title bar's ⌘K switcher to open from elsewhere in the window
  * (the Docs sidebar's "Search docs"), without passing its state around:
  * the title bar listens ({@link useQuickSwitcherRequests}), anyone asks.
  */
 
 const listeners = new Set<() => void>();
 
-/** Opens the quick switcher, as ⌘T does. */
+/** Opens the quick switcher, as ⌘K does. */
 export function requestQuickSwitcher() {
   for (const listener of listeners) {
     listener();

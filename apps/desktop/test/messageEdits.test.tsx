@@ -1337,7 +1337,7 @@ describe("In the thread panel", () => {
     expect(callsNamed(zeke, "closeThread")).toEqual([]);
 
     act(() => box.focus());
-    fireEvent.keyDown(box, { key: "k", ctrlKey: true });
+    fireEvent.keyDown(box, { key: "K", code: "KeyK", ctrlKey: true, shiftKey: true });
     const link = await screen.findByRole("dialog", { name: "Add a link" });
     act(() => within(link).getByRole("textbox", { name: "Link address" }).focus());
     await user.keyboard("{Escape}");

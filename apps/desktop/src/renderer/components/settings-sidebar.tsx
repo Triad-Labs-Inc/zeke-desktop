@@ -1,9 +1,8 @@
 import { ChevronLeftIcon } from "lucide-react";
 import { type KeyboardEvent, type RefObject, useId } from "react";
 import {
-  isWorkspaceSectionListed,
+  listedSettingsSections,
   type SettingsSection,
-  settingsSectionIds,
   settingsSectionOf,
 } from "../lib/settingsSections.ts";
 import { updateBadgeOf } from "../lib/updates.ts";
@@ -52,6 +51,7 @@ export function SettingsSidebar({
 }) {
   const selected = findSelectedEntry(workspaces.view);
   const updateBadge = updateBadgeOf(updates.view);
+  const listed = listedSettingsSections(selected?.workspace.role, hasConnectedAgents);
   const appGroupId = useId();
   const workspaceGroupId = useId();
   return (
@@ -78,12 +78,8 @@ export function SettingsSidebar({
           App
         </h3>
         <ul aria-labelledby={appGroupId} className="flex flex-col gap-0.5">
-          {settingsSectionIds
-            .filter(
-              (id) =>
-                settingsSectionOf(id).group === undefined &&
-                (id !== "connected-agents" || hasConnectedAgents),
-            )
+          {listed
+            .filter((id) => settingsSectionOf(id).group === undefined)
             .map((id) => (
               <SectionRow
                 key={id}
@@ -106,12 +102,8 @@ export function SettingsSidebar({
               settings={settings}
             />
             <ul aria-labelledby={workspaceGroupId} className="mt-1.5 flex flex-col gap-0.5">
-              {settingsSectionIds
-                .filter(
-                  (id) =>
-                    settingsSectionOf(id).group === "workspace" &&
-                    isWorkspaceSectionListed(id, selected.workspace.role),
-                )
+              {listed
+                .filter((id) => settingsSectionOf(id).group === "workspace")
                 .map((id) => (
                   <SectionRow
                     key={id}

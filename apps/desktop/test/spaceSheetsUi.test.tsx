@@ -28,7 +28,7 @@ import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
  * New menu's Sheet and Move a document here…, the empty Space's New sheet
  * and its move link, the Docs sidebar's Search docs and Recents, opening
  * a document in its kind's editor from the Space, the sidebar, Recents and
- * ⌘T, the sheet's loading, cached and failed states, and edits written as
+ * ⌘K, the sheet's loading, cached and failed states, and edits written as
  * Yjs updates with the values main calculates shown over them.
  */
 
@@ -203,7 +203,7 @@ describe("Opening a document by its kind", () => {
     expect(screen.queryByRole("grid")).toBeNull();
   }, 20_000);
 
-  it("opens a workbook from the sidebar, from Recents and from ⌘T", async () => {
+  it("opens a workbook from the sidebar, from Recents and from ⌘K", async () => {
     window.localStorage.setItem(
       `zeke.quickSwitcher.${adaAccount.id}.${engineId}`,
       JSON.stringify({ channelIds: [], searches: [], docIds: [fy27.id, notes.id] }),
@@ -226,7 +226,7 @@ describe("Opening a document by its kind", () => {
     await user.click(sheet);
     await sheetOpen("FY27 revenue model");
 
-    // Search docs (A1) opens ⌘T, whose match opens the grid too.
+    // Search docs (A1) opens ⌘K, whose match opens the grid too.
     await user.click(within(nav).getByRole("button", { name: "My notes" }));
     await screen.findByRole("textbox", { name: "Title" });
     await user.click(within(nav).getByRole("button", { name: "Search docs" }));

@@ -4,7 +4,7 @@ import type { DocsController } from "./useDocs.ts";
 
 /**
  * Which editor opens a document, by its kind: wherever it is opened from
- * (a Space's home, the Docs sidebar, the title bar's Recents, ⌘T, search,
+ * (a Space's home, the Docs sidebar, the title bar's Recents, ⌘K, search,
  * the Inbox) it opens through the one place that shows the open doc
  * (`main-area.tsx`), which asks this.
  *
