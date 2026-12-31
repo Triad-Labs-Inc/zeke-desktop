@@ -290,12 +290,6 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
 - **The IDs an agent reads say which version they are of** (`spaceVersions.ts` in `doc-format`), since
   nothing remembers what it read. They only tell that someone changed a part since: they come from the
   agent, so never decide by them what it may open or edit.
-- **A write names its call**, and the same call again answers what the first one did. Answers get lost
-  after the work is done, and agents then try again. The id it is kept by is made from the connection
-  and all it was asked, so nobody else's call, and no other change, is taken for a repeat.
-  That an agent made a document is noted apart from it, for the note must outlive a deletion; and a
-  repeat answers the document only while the agent may still read it, since the person may have made
-  it private.
 - **An agent reaches less than its person.** A public channel they never joined and a DM they did not
   open to that connection are closed to it, though the person can read both, so the person's own
   access checks are not enough (`agentReach.ts` in `packages/db`). Decide it inside the SQL: filtering
@@ -320,6 +314,10 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
 - **A write whose answer was lost must be safe to repeat.** An agent tries again by itself, so its tool
   takes an id for the call, and every answer that cannot say what happened gives that id back. Once a
   write is saved, whoever has to hear of it does, even when the call that made it has ended.
+  An edit is kept by an id made from the connection and all it was asked, so nobody else's call, and no
+  other change, is taken for a repeat. That an agent made a document is noted apart from it, for the
+  note must outlive a deletion; and a repeat answers the document only while the agent may still read
+  it, since the person may have made it private.
 - **Only an app known to handle it is sent to the browser for more** (`asksForMore` in `knownApps.ts`);
   the others get words that name the setting. The token an app comes back with has every scope it asked
   for, "Not now" included: scopes allow nothing, a missing one would ask the person again on every try,
