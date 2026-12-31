@@ -31,6 +31,7 @@ const workspace = (id: string, name: string, more: object = {}) => ({
   name,
   turnedOff: false,
   allowed: false,
+  mustAllowAgain: false,
   ...more,
 });
 

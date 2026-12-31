@@ -7,6 +7,7 @@ import {
 } from "@zeke/shared/workspacePermissions";
 import {
   BellIcon,
+  BotIcon,
   Building2Icon,
   CircleArrowUpIcon,
   FileTextIcon,
@@ -71,6 +72,13 @@ const settingsSections = {
     label: "Accounts",
     icon: UsersIcon,
     description: "The Google accounts signed in to Zeke on this computer.",
+  },
+  // Listed only while the server has them (`useConnectedAgents`).
+  "connected-agents": {
+    label: "Connected agents",
+    icon: BotIcon,
+    description: "Agents outside Zeke that act as you.",
+    width: "wide",
   },
   studio: {
     label: "Studio",

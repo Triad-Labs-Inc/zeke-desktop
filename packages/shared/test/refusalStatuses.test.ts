@@ -5,6 +5,7 @@ import {
   ChannelNotFound,
   ConversationPersonGone,
 } from "../src/Channels.ts";
+import { ConnectedAgentNotFound, ConnectedAgentWorkspaceChanged } from "../src/ConnectedAgents.ts";
 import {
   CustomEmojiImageRefused,
   CustomEmojiLimitReached,
@@ -187,6 +188,8 @@ describe("refusalStatuses", () => {
       new SpaceActionNotAllowed({ message: "" }),
       new SpaceLastEditor({ message: "" }),
       new SpaceMemberNotAddable({ message: "" }),
+      new ConnectedAgentNotFound({ message: "" }),
+      new ConnectedAgentWorkspaceChanged({ message: "" }),
     ].map(({ _tag: tag }) => tag);
     assert.deepStrictEqual(Object.keys(refusalStatuses).toSorted(), tags.toSorted());
   });

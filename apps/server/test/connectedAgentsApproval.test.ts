@@ -14,6 +14,7 @@ import {
   readOAuthTokenHashesForTests,
 } from "@zeke/db/testing";
 import { localServerOrigin } from "@zeke/shared";
+import { connectedAgentPath, connectedAgentsPath } from "@zeke/shared/Server";
 import { makeSignature } from "better-auth/crypto";
 import { Deferred, Effect, Redacted } from "effect";
 import { fromWeb, HttpServerRequest } from "effect/http/HttpServerRequest";
@@ -104,6 +105,20 @@ describe("an approval", () => {
         assert.isFalse(agent.connection.canSend);
         assert.strictEqual(yield* t.reach(other.access, t.fernhill), "works");
         assert.strictEqual(yield* t.reach(other.access, t.marlow), "not allowed");
+        // An agent's token is no session: it cannot give itself more in Settings.
+        for (const [path, init] of [
+          [connectedAgentsPath, {}],
+          [connectedAgentPath(connection.id), { method: "PATCH", body: '{"canSend":true}' }],
+        ] as const) {
+          const refused = yield* t.fetch(path, {
+            ...init,
+            headers: {
+              authorization: `Bearer ${other.access}`,
+              "content-type": "application/json",
+            },
+          });
+          assert.strictEqual(refused.status, 401);
+        }
 
         const renewed = yield* t.tokensOf(yield* t.renew(clientId, other.refresh));
         // The answer got lost: asking again gives the same tokens.

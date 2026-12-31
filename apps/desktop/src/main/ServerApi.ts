@@ -1,5 +1,6 @@
 import { Context, Layer } from "effect";
 import { makeChannelsApi, type ChannelsApi } from "./serverApi/channelsApi.ts";
+import { makeConnectedAgentsApi, type ConnectedAgentsApi } from "./serverApi/connectedAgentsApi.ts";
 import { makeDocMediaApi, type DocMediaApi } from "./serverApi/docMediaApi.ts";
 import { makeDocsApi, type DocsApi } from "./serverApi/docsApi.ts";
 import { makeDraftsApi, type DraftsApi } from "./serverApi/draftsApi.ts";
@@ -54,7 +55,8 @@ export class ServerApi extends Context.Service<
     DocsApi &
     DocMediaApi &
     WhiteboardCardsApi &
-    SpacesApi
+    SpacesApi &
+    ConnectedAgentsApi
 >()("@zeke/desktop/ServerApi") {
   /**
    * Calls the server at `serverAddress`. `scheme` is the app's link scheme:
@@ -83,5 +85,6 @@ const makeServerApi = (options: ServerApiOptions): ServerApi["Service"] => {
     ...makeDocMediaApi(transport),
     ...makeWhiteboardCardsApi(transport),
     ...makeSpacesApi(transport),
+    ...makeConnectedAgentsApi(transport),
   });
 };

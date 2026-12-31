@@ -2,6 +2,8 @@ import {
   archivedChannelRefusal,
   ChannelArchived,
   ChannelNameTaken,
+  ConnectedAgentNotFound,
+  ConnectedAgentWorkspaceChanged,
   CustomEmojiImageRefused,
   CustomEmojiLimitReached,
   CustomEmojiNameTaken,
@@ -293,6 +295,13 @@ export const emailInviteSendFailed = new EmailInviteSendFailed({
   message: emailInviteTryLaterMessage,
 });
 export const noSuchChannel = new ChannelNotFound({ message: "No such channel." });
+
+/** A connection that ended, or is not this person's (`ConnectedAgentNotFound`). */
+export const noSuchConnectedAgent = new ConnectedAgentNotFound({ message: "Not connected." });
+/** A workspace named was turned off, or must be allowed again (`ConnectedAgentWorkspaceChanged`). */
+export const connectedAgentWorkspaceChanged = new ConnectedAgentWorkspaceChanged({
+  message: "This changed in the meantime.",
+});
 
 /** Only a send answers it: the other person of a one-to-one left the workspace. */
 export const personGone = new ConversationPersonGone({ message: "This person left." });
