@@ -290,7 +290,7 @@ export interface SpaceWorkbookPage {
   readonly rowHeights?: Readonly<Record<string, number>> | undefined;
   readonly page: number;
   readonly pageCount: number;
-  /** Row by row. A cell that is not here is blank. */
+  /** Row by row. A cell that is on no page is blank. */
   readonly cells: ReadonlyArray<ShownCell>;
   /** On the first page only, as are the named ranges, unless all is paged. */
   readonly charts: ReadonlyArray<unknown>;
