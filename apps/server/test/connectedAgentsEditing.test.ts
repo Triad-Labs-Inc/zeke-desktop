@@ -92,6 +92,8 @@ const edit = (
     [tools[kind].opsKey]: ops,
   });
 
+const isRefused = <A, E>(sharing: Effect.Effect<A, E>) =>
+  Effect.match(sharing, { onFailure: () => true, onSuccess: () => false });
 const moveFirst = (slide: string | undefined) => ({
   ops: [{ op: "move_slide", slide, after: null }],
 });
@@ -758,7 +760,7 @@ describe("a new item", () => {
         const ada = yield* t.memberOf(t.adaId);
         const words =
           "That very call made it already, and it can't be opened now: it was deleted or moved since. Nothing more was made. To make another, use a new `callId`.";
-        const lose = [
+        const lose: ReadonlyArray<(docId: string) => Effect.Effect<unknown, unknown>> = [
           (docId: string) =>
             Effect.gen(function* () {
               const access = yield* adasDoc(t, docId);
@@ -878,17 +880,8 @@ describe("a write", () => {
           // One of another kind outside a Space is its owner's alone.
           const own = yield* t.db(createDoc(bob, { title: "Closed", kind }));
           const access = yield* bobsDoc(t, own.id);
-          for (const sharing of [
-            Effect.asVoid(t.db(shareDoc(access, { target, role: "edit" }))),
-            Effect.asVoid(t.db(setDocPublicLink(access, true))),
-          ]) {
-            assert.isTrue(
-              yield* sharing.pipe(
-                Effect.as(false),
-                Effect.orElseSucceed(() => true),
-              ),
-            );
-          }
+          assert.isTrue(yield* isRefused(t.db(shareDoc(access, { target, role: "edit" }))), kind);
+          assert.isTrue(yield* isRefused(t.db(setDocPublicLink(access, true))), kind);
           assert.strictEqual(refusedOf(yield* edit(t, kind, own.id, blind)), noSuch, kind);
         }
         for (const { id } of [shared, open]) {
