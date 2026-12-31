@@ -442,6 +442,128 @@ describe("The workspace's switch", () => {
   });
 });
 
+/** The switch turned on where Claude Code worked before; `allow` answers its Allow. */
+const turnOnAgain = async (allow: Options["setConnectedAgentWorkspaces"]) => {
+  const server = { enabled: false, isAllowed: false };
+  const waits = () =>
+    fakeAgent({
+      seen: server.enabled ? "seen-on" : "seen-off",
+      workspaces: [
+        place(fernhill, {
+          turnedOff: !server.enabled,
+          allowed: server.isAllowed,
+          mustAllowAgain: !server.isAllowed,
+        }),
+      ],
+    });
+  const elsewhere = fakeAgent({
+    id: "agent-codex",
+    name: "Codex",
+    workspaces: [place(fernhill), place(marlow, { mustAllowAgain: true })],
+  });
+  const opened = await openSettings({
+    listConnectedAgents: () => done(fakeAgentList([waits(), elsewhere])),
+    readWorkspaceConnectedAgents: () => done(fakeWorkspaceSwitch(server.enabled, 0)),
+    setWorkspaceConnectedAgents: (_account, _workspace, change) => {
+      server.enabled = change.enabled;
+      return done(fakeWorkspaceSwitch(server.enabled, 0));
+    },
+    ...(allow === undefined ? {} : { setConnectedAgentWorkspaces: allow }),
+  });
+  const { user, sections } = opened;
+  await user.click(within(sections).getByRole("button", { name: "Workspace" }));
+  const toggle = await screen.findByRole("switch", { name: "Allow connected agents" });
+  expect(screen.queryByText("Claude Code is waiting for you")).toBeNull();
+  await user.click(toggle);
+  const button = await screen.findByRole("button", {
+    name: "Allow Claude Code in Fernhill Labs",
+  });
+  expect(screen.queryByText("Codex is waiting for you")).toBeNull();
+  return { ...opened, server, button };
+};
+
+const unverified = (id: string, host: string, canSend: boolean) =>
+  fakeAgent({
+    id,
+    name: "Unverified app",
+    verified: { kind: "published", host },
+    canSend,
+    workspaces: [place(fernhill, { mustAllowAgain: true })],
+  });
+
+describe("The workspace's switch, turned on again", () => {
+  it("lets the person allow their own waiting agent right there", async () => {
+    const { server, zeke, user, button } = await turnOnAgain(() => {
+      server.isAllowed = true;
+      return done(fakeAgent({ workspaces: [place(fernhill, { allowed: true })] }));
+    });
+    await user.click(button);
+    await waitFor(() => expect(screen.queryByText("Claude Code is waiting for you")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Connected agents" }));
+    expect(
+      zeke.connectedAgentCalls
+        .filter((call) => call.name === "setConnectedAgentWorkspaces")
+        .map((call) => call.args.slice(1)),
+    ).toEqual([["agent-claude-code", { allowAgain: [fernhill.id], seen: "seen-on" }]]);
+  });
+
+  it("keeps it waiting, and says why, when it was not allowed", async () => {
+    const { user, button } = await turnOnAgain(() => ({ status: "error", message: "No server." }));
+    await user.click(button);
+    expect(await screen.findByText("No server.")).toBeTruthy();
+    expect(screen.getByText("Claude Code is waiting for you")).toBeTruthy();
+  });
+
+  it("never looks allowed when someone turned the switch off meanwhile", async () => {
+    const { server, user, button } = await turnOnAgain(() => {
+      server.enabled = false;
+      return { status: "changed", message: "Something changed." };
+    });
+    await user.click(button);
+    await waitFor(() => expect(screen.queryByText("Claude Code is waiting for you")).toBeNull());
+    expect(screen.getByText("Something changed.")).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "Allow connected agents" }).ariaChecked).toBe(
+      "false",
+    );
+  });
+
+  it("tells two waiting apps of one name apart", async () => {
+    const { zeke, user, sections } = await openSettings({
+      listConnectedAgents: () =>
+        done(
+          fakeAgentList([
+            unverified("agent-one", "one.example.com", true),
+            unverified("agent-two", "two.example.com", false),
+          ]),
+        ),
+      readWorkspaceConnectedAgents: () => done(fakeWorkspaceSwitch(true, 0)),
+      setConnectedAgentWorkspaces: () => ({ status: "error", message: "No server." }),
+    });
+    await user.click(within(sections).getByRole("button", { name: "Workspace" }));
+    const buttons = await screen.findAllByRole("button", {
+      name: "Allow Unverified app in Fernhill Labs",
+    });
+    const described = buttons.map(
+      (button) =>
+        document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent,
+    );
+    expect(described[0]).toContain("Reads, sends and edits");
+    expect(described[0]).toContain("one.example.com");
+    expect(described[1]).toContain("Reads and edits");
+    expect(described[1]).toContain("two.example.com");
+    await user.click(screen.getByRole("button", { description: /two\.example\.com/u }));
+    expect(
+      zeke.connectedAgentCalls.find((call) => call.name === "setConnectedAgentWorkspaces")?.args[1],
+    ).toBe("agent-two");
+  });
+
+  it("says so when the agent was disconnected meanwhile", async () => {
+    const { user, button } = await turnOnAgain(() => ({ status: "ended" }));
+    await user.click(button);
+    expect(await screen.findByText("Claude Code is not connected any more.")).toBeTruthy();
+  });
+});
+
 describe("The workspace's switch, once more people use an agent than it said", () => {
   it("asks first after all, and again when that changed under the question", async () => {
     let shown = 0;

@@ -12,6 +12,7 @@ import {
   clearPendingDocSavesForWorkspace,
 } from "../lib/studioWorkspaceSwitch.ts";
 import type { AccountsController } from "../lib/useAccounts.ts";
+import type { ConnectedAgentsController } from "../lib/useConnectedAgents.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { type AccountWorkspace, entryKey, findSelectedEntry } from "../lib/workspaces.ts";
@@ -56,17 +57,13 @@ export function WorkspaceSettings({
   accounts,
   workspaces,
   settings,
-  connectedAgentsOn,
-  onConnectedAgentsOff,
+  connectedAgents,
   focusWhenGone,
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
   settings: SettingsController;
-  /** Whether the server has connected agents. */
-  connectedAgentsOn: boolean;
-  /** The server turned out not to have them any more. */
-  onConnectedAgentsOff: () => unknown;
+  connectedAgents: ConnectedAgentsController;
   /** Where focus returns if the trigger disappears (e.g. demotion) while the dialog is open. */
   focusWhenGone: () => HTMLElement | null;
 }) {
@@ -158,7 +155,7 @@ export function WorkspaceSettings({
         />
       )}
       {selected !== undefined &&
-      connectedAgentsOn &&
+      connectedAgents.status === "on" &&
       canManageConnectedAgents(selected.workspace.role) ? (
         <Suspense fallback={<div className="h-[126px]" />}>
           <WorkspaceConnectedAgents
@@ -166,7 +163,7 @@ export function WorkspaceSettings({
             accountId={selected.accountId}
             workspaceId={selected.workspace.id}
             workspaceName={selected.workspace.name}
-            onOff={onConnectedAgentsOff}
+            agents={connectedAgents}
           />
         </Suspense>
       ) : null}

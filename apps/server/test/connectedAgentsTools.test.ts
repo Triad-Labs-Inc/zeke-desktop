@@ -154,7 +154,10 @@ describe("a workspace", () => {
         yield* every(t.ids.harbor, "An admin turned off connected agents in that workspace");
         yield* t.db(setConnectedAgentsEnabled(bob, true));
         // On again, it is for each person to allow anew.
-        yield* every(t.ids.harbor, "That is not one of the workspaces picked for this agent.");
+        yield* every(
+          t.ids.harbor,
+          "Connected agents were turned off and on again in that workspace, so the person has to allow you there again. To do that, they go to Settings › Connected agents › Notes in Zeke and press Allow.",
+        );
         yield* t.connect(t.clientId, {
           workspaces: [t.ids.harbor, t.fernhill],
           send: true,

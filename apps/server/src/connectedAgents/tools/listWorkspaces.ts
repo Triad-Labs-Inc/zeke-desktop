@@ -12,7 +12,7 @@ export const listWorkspaces = defineConnectionTool({
       workspaces: usable.map(({ id, name }) => ({ id, name: cleanThreadLabel(name, "Untitled") })),
       ...(hasOthers
         ? {
-            hint: `The person is in other workspaces that you can't use. They choose which you can in ${settingsOf(connection)} in Zeke, unless an admin turned off connected agents there.`,
+            hint: `The person is in other workspaces that you can't use. They choose which you can in ${settingsOf(connection)} in Zeke, unless an admin turned off connected agents there. Where they were turned off and on again, the person has to press Allow there first.`,
           }
         : {}),
     })),

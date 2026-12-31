@@ -666,6 +666,16 @@ describe("changing where a connection works", () => {
           assert.instanceOf(early, AgentWorkspaceNotAllowed);
           yield* setConnectedAgentsEnabled(admin, true);
 
+          for (const [connection, mustAllowAgain] of [
+            [all, true],
+            [picked, true],
+            [never, false],
+          ] as const) {
+            const refused = yield* findAgentWorkspace(connection, fernhill).pipe(Effect.flip);
+            assert.instanceOf(refused, AgentWorkspaceNotAllowed);
+            assert.strictEqual(refused.mustAllowAgain, mustAllowAgain);
+          }
+
           const again = { "Fernhill Labs": "again", "Marlow Studio": "works" };
           assert.deepStrictEqual(yield* shown(all), again);
           assert.deepStrictEqual(yield* shown(picked), again);
