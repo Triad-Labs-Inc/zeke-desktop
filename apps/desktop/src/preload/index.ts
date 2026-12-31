@@ -622,6 +622,28 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.pinMessage, { accountId, workspaceId, channelId, messageId }),
   unpinMessage: (accountId, workspaceId, channelId, messageId) =>
     ipcRenderer.invoke(IpcChannel.unpinMessage, { accountId, workspaceId, channelId, messageId }),
+  listConnectedAgents: (accountId) =>
+    ipcRenderer.invoke(IpcChannel.listConnectedAgents, { accountId }),
+  readConnectedAgent: (accountId, agentId) =>
+    ipcRenderer.invoke(IpcChannel.readConnectedAgent, { accountId, agentId }),
+  setConnectedAgentAccess: (accountId, agentId, access) =>
+    ipcRenderer.invoke(IpcChannel.setConnectedAgentAccess, { accountId, agentId, access }),
+  setConnectedAgentWorkspaces: (accountId, agentId, choice) =>
+    ipcRenderer.invoke(IpcChannel.setConnectedAgentWorkspaces, { accountId, agentId, choice }),
+  setConnectedAgentDm: (accountId, agentId, workspaceId, conversationId, isOpen) =>
+    ipcRenderer.invoke(IpcChannel.setConnectedAgentDm, {
+      accountId,
+      agentId,
+      workspaceId,
+      conversationId,
+      isOpen,
+    }),
+  disconnectConnectedAgent: (accountId, agentId) =>
+    ipcRenderer.invoke(IpcChannel.disconnectConnectedAgent, { accountId, agentId }),
+  readWorkspaceConnectedAgents: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.readWorkspaceConnectedAgents, { accountId, workspaceId }),
+  setWorkspaceConnectedAgents: (accountId, workspaceId, enabled) =>
+    ipcRenderer.invoke(IpcChannel.setWorkspaceConnectedAgents, { accountId, workspaceId, enabled }),
   onPinsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, change: PinsChange) => listener(change);
     ipcRenderer.on(IpcChannel.pinsChanged, handler);

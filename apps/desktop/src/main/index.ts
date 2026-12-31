@@ -20,6 +20,7 @@ import {
   composerChoicesChannels,
   inboxChannels,
   pinsChannels,
+  connectedAgentsChannels,
   draftsChannels,
   savedItemsChannels,
   IpcChannel,
@@ -177,6 +178,10 @@ import {
 import { electronInboxListener } from "./inbox/electronServices.ts";
 import { Inbox } from "./inbox/Inbox.ts";
 import { type InboxIpcHandlers, makeInboxIpcHandlers } from "./inbox/inboxIpc.ts";
+import {
+  ConnectedAgentsCalls,
+  type ConnectedAgentsIpcHandlers,
+} from "./connectedAgents/connectedAgentsIpc.ts";
 import { electronPinsListener } from "./pins/electronServices.ts";
 import { Pins } from "./pins/Pins.ts";
 import { makePinsIpcHandlers, type PinsIpcHandlers } from "./pins/pinsIpc.ts";
@@ -553,6 +558,7 @@ const servicesLayer = (
   );
   const inbox = Inbox.layer.pipe(Layer.provide([server, electronInboxListener(appPageUrl())]));
   const search = Search.layer.pipe(Layer.provide(server));
+  const connectedAgents = ConnectedAgentsCalls.layer.pipe(Layer.provide(server));
   // On top of `Live`, whose `PinsChanged` and `SavedItemsChanged` keep them live.
   const pins = Pins.layer.pipe(Layer.provide([server, electronPinsListener(appPageUrl())]));
   const drafts = Drafts.layer.pipe(Layer.provide([server, electronDraftsListener(appPageUrl())]));
@@ -630,6 +636,7 @@ const servicesLayer = (
     followedThreads,
     inbox,
     search,
+    connectedAgents,
     pins,
     savedItems,
     drafts,
@@ -757,6 +764,7 @@ const runApp = (
     const followedThreadsHandlers = Promise.withResolvers<FollowedThreadsIpcHandlers>();
     const inboxHandlers = Promise.withResolvers<InboxIpcHandlers>();
     const searchHandlers = Promise.withResolvers<SearchIpcHandlers>();
+    const connectedAgentsHandlers = Promise.withResolvers<ConnectedAgentsIpcHandlers>();
     const pinsHandlers = Promise.withResolvers<PinsIpcHandlers>();
     const savedItemsHandlers = Promise.withResolvers<SavedItemsIpcHandlers>();
     const draftsHandlers = Promise.withResolvers<DraftsIpcHandlers>();
@@ -835,6 +843,7 @@ const runApp = (
     answerWindowCalls(threadsChannels, followedThreadsHandlers.promise);
     answerWindowCalls(inboxChannels, inboxHandlers.promise);
     answerWindowCalls(searchChannels, searchHandlers.promise);
+    answerWindowCalls(connectedAgentsChannels, connectedAgentsHandlers.promise);
     answerWindowCalls(pinsChannels, pinsHandlers.promise);
     answerWindowCalls(savedItemsChannels, savedItemsHandlers.promise);
     answerWindowCalls(draftsChannels, draftsHandlers.promise);
@@ -1055,6 +1064,7 @@ const runApp = (
       followedThreadsHandlers.resolve(yield* makeFollowedThreadsIpcHandlers);
       inboxHandlers.resolve(yield* makeInboxIpcHandlers);
       searchHandlers.resolve(yield* makeSearchIpcHandlers);
+      connectedAgentsHandlers.resolve(yield* ConnectedAgentsCalls);
       pinsHandlers.resolve(yield* makePinsIpcHandlers);
       savedItemsHandlers.resolve(yield* makeSavedItemsIpcHandlers);
       draftsHandlers.resolve(yield* makeDraftsIpcHandlers);
