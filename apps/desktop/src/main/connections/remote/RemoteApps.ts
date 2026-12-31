@@ -44,6 +44,8 @@ export class RemoteSignInFailed extends Schema.TaggedError<
     "address_refused",
     /** The app has no sign-in that Zeke can use safely. */
     "not_supported",
+    /** Something answered, and it does not speak MCP. */
+    "not_an_app",
     "registration_refused",
     "wrong_issuer",
     "declined",
@@ -201,6 +203,9 @@ const makeRemoteApps = (settings: RemoteAppsSettings) =>
 
     const signIn: RemoteAppsService["signIn"] = ({ connection, serverUrl }) =>
       Effect.gen(function* () {
+        if (calls.isClosed(connection.connectionId)) {
+          return yield* signInFailed("replaced");
+        }
         const life = calls.lifeOf(connection.connectionId);
         const place = yield* tokens
           .placeFor(connection)
@@ -211,7 +216,7 @@ const makeRemoteApps = (settings: RemoteAppsSettings) =>
         );
         const signedIn: RemoteSignIn = { serverUrl, oauth };
         // What still ran with the old sign-in ends, and the next call uses the new one.
-        yield* place.save(signedIn, life, calls.end(connection.connectionId)).pipe(
+        return yield* place.save(signedIn, life, calls.end(connection.connectionId)).pipe(
           Effect.catchTags({
             SignInReplaced: () => Effect.fail(signInFailed("replaced")),
             SignInKeeperFailed: () => Effect.fail(signInFailed("not_kept")),
@@ -222,12 +227,9 @@ const makeRemoteApps = (settings: RemoteAppsSettings) =>
       }).pipe(Effect.scoped);
 
     const disconnect: RemoteAppsService["disconnect"] = (connection) =>
-      calls.end(connection.connectionId).pipe(
-        Effect.andThen(tokens.clear(connection)),
-        // Anything that began between the stop and the deletion.
-        Effect.ensuring(calls.end(connection.connectionId)),
-        Effect.uninterruptible,
-      );
+      calls
+        .whileClosed(connection.connectionId, tokens.clear(connection))
+        .pipe(Effect.uninterruptible);
 
     return RemoteApps.of({
       signIn,

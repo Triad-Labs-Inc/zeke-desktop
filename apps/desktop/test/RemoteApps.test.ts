@@ -403,6 +403,59 @@ const hold = (world: RemoteAppsWorld, kind: "onSave" | "onClear") => {
   return { isReached: () => isReached, release: () => held.resolve() };
 };
 
+const initialized = {
+  jsonrpc: "2.0",
+  id: 0,
+  result: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    serverInfo: { name: "Fake", version: "1" },
+  },
+};
+const eventOf = (message: unknown) => `id: 1\ndata: ${JSON.stringify(message)}\n\n`;
+
+describe("an app that answers without a sign-in", () => {
+  it.live.each([
+    ["a result", "application/json", JSON.stringify(initialized), "open"],
+    // Left open, as some servers do.
+    ["a result on a stream", "text/event-stream", eventOf(initialized), "open"],
+    ["a page", "text/html", "<!doctype html><p>Hello</p>", "not_an_app"],
+    [
+      "an error",
+      "application/json",
+      JSON.stringify({ jsonrpc: "2.0", id: 0, error: { code: -32_000, message: "No." } }),
+      "not_an_app",
+    ],
+    [
+      "a result of something else",
+      "application/json",
+      JSON.stringify({ ...initialized, result: { ok: true } }),
+      "not_an_app",
+    ],
+    ["other JSON", "application/json", '{"ok":true}', "not_an_app"],
+    ["an answer over the limit", "application/json", " ".repeat(9 * 1024 * 1024), "not_an_app"],
+    ["a stream without an answer", "text/event-stream", ": hello\n\n", "not_an_app"],
+  ] as const)("is judged by what it says: %s", ([, type, body, outcome]) =>
+    run((world) =>
+      Effect.gen(function* () {
+        world.app.state.intercept = (_request, response) => {
+          response.writeHead(200, { "content-type": type });
+          if (type === "text/event-stream" && outcome === "open") response.write(body);
+          else response.end(body);
+          return true;
+        };
+        const ended = yield* signIn(world).pipe(
+          Effect.as("open"),
+          Effect.catch(({ reason }) => Effect.succeed(reason)),
+        );
+        assert.strictEqual(ended, outcome);
+        assert.strictEqual(world.keeper.kept.size, outcome === "open" ? 1 : 0);
+        assert.strictEqual(world.app.state.requests.length, 1);
+      }),
+    ),
+  );
+});
+
 describe("renewing", () => {
   it.live("renews once for four calls at the end of a token, and saves before any uses it", () =>
     run((world) =>
@@ -526,6 +579,30 @@ describe("renewing", () => {
         yield* Fiber.join(before);
         assert.strictEqual(errorOf(yield* call("echo")), "answered");
         assert.strictEqual(world.app.count("POST /token"), 2);
+      }),
+    ),
+  );
+
+  it.live("ends signed out, once, when the app renewed and its answer was lost", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const old = signedInTo(world.app, { refreshAt: 0 });
+        world.keeper.put(id, old);
+        world.app.state.intercept = (request, response) => {
+          if (request.url !== "/token") return false;
+          world.app.state.refreshTokens.delete(old.oauth?.refreshToken ?? "");
+          world.app.state.refreshTokens.add("never-heard-of");
+          response.destroy();
+          return true;
+        };
+        assert.strictEqual(errorOf(yield* call("echo")), "unavailable");
+        assert.strictEqual(world.keeper.kept.get(id), old);
+        world.app.state.intercept = undefined;
+        assert.strictEqual(errorOf(yield* call("echo")), "signed_out");
+        assert.strictEqual(world.keeper.kept.size, 0);
+        assert.strictEqual(errorOf(yield* call("echo")), "signed_out");
+        assert.strictEqual(world.app.count("POST /token"), 2);
+        assert.deepStrictEqual(world.app.state.calls, []);
       }),
     ),
   );
@@ -960,6 +1037,17 @@ it("keeps no session that was closed as its handshake ended", async () => {
   assert.strictEqual(ended, "stopped");
 });
 
+it.live("hears of changed tools with the answer to a call too, once for several", () =>
+  signedInWorld((world) =>
+    Effect.gen(function* () {
+      assert.strictEqual(errorOf(yield* call("rename")), "answered");
+      yield* until(() => world.changed.length > 0);
+      yield* Effect.sleep(400);
+      assert.deepStrictEqual(world.changed, [id]);
+    }),
+  ),
+);
+
 describe("stopping and revoking", () => {
   it.live.each(["stop", "disconnect"] as const)("opens nothing anew on a %s during a list", (how) =>
     signedInWorld((world) =>
@@ -1070,6 +1158,63 @@ describe("stopping and revoking", () => {
 });
 
 describe("disconnecting", () => {
+  it.live("leaves all as it was when the sign-in can't be deleted", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const apps = yield* RemoteApps;
+        world.keeper.put(id, signedInTo(world.app, { refreshAt: 0 }));
+        world.keeper.control.failsToSave = true;
+        assert.strictEqual(errorOf(yield* call("echo")), "unavailable");
+        world.keeper.control.failsToClear = true;
+        assert.strictEqual((yield* Effect.exit(apps.disconnect(connection)))["_tag"], "Failure");
+        yield* Effect.sleep(50);
+        assert.deepStrictEqual(world.app.state.revoked, []);
+        world.keeper.control.failsToSave = false;
+        // With the tokens that waited, as the old refresh token is used up.
+        assert.strictEqual(errorOf(yield* call("echo")), "answered");
+        assert.strictEqual(world.app.count("POST /token"), 1);
+      }),
+    ),
+  );
+
+  it.live("has the app forget tokens that wait, also when the connection is gone already", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const apps = yield* RemoteApps;
+        world.keeper.put(id, signedInTo(world.app, { refreshAt: 0 }));
+        world.keeper.control.failsToSave = true;
+        yield* call("echo");
+        const [waiting] = world.app.state.refreshTokens;
+        world.keeper.remove(id);
+        yield* apps.disconnect(connection);
+        yield* until(() => world.app.state.revoked.length === 1);
+        assert.deepStrictEqual(world.app.state.revoked, [waiting]);
+      }),
+    ),
+  );
+
+  it.live("lets nothing begin on a connection that is being disconnected", () =>
+    signedInWorld((world) =>
+      Effect.gen(function* () {
+        const apps = yield* RemoteApps;
+        const clear = hold(world, "onClear");
+        world.keeper.control.failsToClear = true;
+        const first = yield* Effect.forkChild(Effect.exit(apps.disconnect(connection)));
+        yield* until(clear.isReached);
+        // A second one waits for the first, and both have to be over.
+        const second = yield* Effect.forkChild(Effect.exit(apps.disconnect(connection)));
+        assert.strictEqual(errorOf(yield* call("echo")), "signed_out");
+        assert.strictEqual(yield* reasonOf(apps.listTools(connection)), "signed_out");
+        assert.strictEqual(yield* reasonOf(signIn(world)), "replaced");
+        assert.deepStrictEqual(world.app.state.requests, []);
+        clear.release();
+        yield* Fiber.join(first);
+        yield* Fiber.join(second);
+        assert.strictEqual(errorOf(yield* call("echo")), "answered");
+      }),
+    ),
+  );
+
   it.live("has the app forget tokens that arrive while the sign-in is being deleted", () =>
     run((world) =>
       Effect.gen(function* () {

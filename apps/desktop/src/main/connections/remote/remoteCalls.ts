@@ -245,6 +245,10 @@ export const makeRemoteCalls = (options: {
     return life.signal;
   };
 
+  /** Those being disconnected, and how many times at once. */
+  const closed = new Map<string, number>();
+  const isClosed = (connectionId: string) => closed.has(connectionId);
+
   const forget = (connectionId: string, session: McpSession) => {
     if (sessions.get(connectionId) === session) {
       sessions.delete(connectionId);
@@ -262,6 +266,25 @@ export const makeRemoteCalls = (options: {
         forget(connectionId, session);
       }
     });
+
+  /** Ends a connection as `end` does, and lets nothing begin on it until `work` is over. */
+  const whileClosed = <A, E>(connectionId: string, work: Effect.Effect<A, E>) =>
+    Effect.acquireUseRelease(
+      Effect.suspend(() => {
+        closed.set(connectionId, (closed.get(connectionId) ?? 0) + 1);
+        return end(connectionId);
+      }),
+      () => work,
+      () =>
+        Effect.sync(() => {
+          const others = (closed.get(connectionId) ?? 1) - 1;
+          if (others === 0) {
+            closed.delete(connectionId);
+          } else {
+            closed.set(connectionId, others);
+          }
+        }),
+    );
 
   /** A renewal belongs to everyone, so it would begin, and go on, even for a call already stopped. */
   const tokenFrom = (token: Effect.Effect<string | null, RemoteAppFailed>, signal: AbortSignal) => {
@@ -370,6 +393,9 @@ export const makeRemoteCalls = (options: {
   const listTools = (connection: ConnectionRef): Effect.Effect<RemoteToolList, RemoteAppFailed> => {
     const { connectionId } = connection;
     return Effect.suspend(() => {
+      if (isClosed(connectionId)) {
+        return Effect.fail(appFailed("signed_out"));
+      }
       const life = lifeOf(connectionId);
       const hadSession = sessions.has(connectionId);
       const attempt = Effect.gen(function* () {
@@ -454,6 +480,9 @@ export const makeRemoteCalls = (options: {
       if (Buffer.byteLength(JSON.stringify(call.arguments)) > connectionLimits.maxArgumentsBytes) {
         return failure("limit_exceeded", "Nothing was sent: the arguments are too large.");
       }
+      if (isClosed(call.connection.connectionId)) {
+        return responseOfFailure(appFailed("signed_out"));
+      }
       const life = lifeOf(call.connection.connectionId);
       const stopped = AbortSignal.any([
         life,
@@ -510,7 +539,7 @@ export const makeRemoteCalls = (options: {
     Effect.forEach(new Set([...lives.keys(), ...sessions.keys()]), end, { discard: true }),
   );
 
-  return { listTools, callTool, end, endAll, lifeOf };
+  return { listTools, callTool, end, endAll, whileClosed, isClosed, lifeOf };
 };
 
 export const untilAborted = (signal: AbortSignal): Effect.Effect<void> =>

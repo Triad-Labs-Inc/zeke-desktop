@@ -156,6 +156,17 @@ export const makeFakeApp = async () => {
           );
         }
         return;
+      case "rename":
+        stream();
+        for (const event of [
+          { jsonrpc: "2.0", method: "notifications/tools/list_changed" },
+          { jsonrpc: "2.0", method: "notifications/tools/list_changed" },
+          result("renamed"),
+        ]) {
+          response.write(`data: ${JSON.stringify(event)}\n\n`);
+        }
+        response.end();
+        return;
       case "hang":
         stream();
         response.write(": still here\n\n");
@@ -351,6 +362,7 @@ export const makeFakeKeeper = () => {
   const generations = new Map<string, number>();
   const control = {
     failsToSave: false,
+    failsToClear: false,
     saveDelayMs: 0,
     /** Run with each save and each clear, before it counts, so a test can put something in between. */
     onSave: (): Promise<unknown> | undefined => undefined,
@@ -389,6 +401,9 @@ export const makeFakeKeeper = () => {
       clear: ({ connectionId: id }, expected) =>
         Effect.gen(function* () {
           yield* Effect.promise(async () => control.onClear());
+          if (control.failsToClear) {
+            return yield* new SignInKeeperFailed();
+          }
           if (isStale(id, expected)) {
             return yield* new SignInReplaced();
           }
@@ -396,7 +411,12 @@ export const makeFakeKeeper = () => {
         }),
     }),
   );
-  return { kept, control, layer, put: change };
+  /** As if the connection itself is gone: its generation reads as 0. */
+  const remove = (id: string) => {
+    kept.delete(id);
+    generations.delete(id);
+  };
+  return { kept, control, layer, put: change, remove };
 };
 
 /** A sign-in the fake app knows, as if made earlier. */

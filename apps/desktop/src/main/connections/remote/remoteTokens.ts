@@ -84,7 +84,7 @@ export interface RemoteTokens {
     app: SignedInApp,
     token: string | null,
   ) => Effect.Effect<string | null, RemoteAppFailed>;
-  /** Deletes the sign-in, and has the app forget all that still works there. */
+  /** Deletes the sign-in, and then has the app forget all that still works there. */
   readonly clear: (connection: ConnectionRef) => Effect.Effect<void, SignInKeeperFailed>;
 }
 
@@ -225,11 +225,10 @@ export const makeRemoteTokens = (
     const clear: RemoteTokens["clear"] = (connection) =>
       Effect.gen(function* () {
         const live = yield* liveOf(connection);
+        // While it is still kept, it must go on working.
+        yield* keeper.clear(connection).pipe(Effect.mapError(() => new SignInKeeperFailed()));
         unsaved.delete(connection.connectionId);
-        yield* keeper.clear(connection).pipe(
-          Effect.mapError(() => new SignInKeeperFailed()),
-          Effect.ensuring(Effect.forEach(live, revokeLater, { discard: true })),
-        );
+        yield* Effect.forEach(live, revokeLater, { discard: true });
       }).pipe(Effect.uninterruptible, Semaphore.withPermit(changing));
 
     yield* Effect.addFinalizer(() =>
@@ -297,6 +296,8 @@ export const makeRemoteTokens = (
                   case "too_large":
                     return Effect.fail(appFailed("unreadable"));
                   default:
+                    // The next use sends the same refresh token. If the app did renew and only its
+                    // answer was lost, nobody has the new tokens, so a refusal loses nothing.
                     return Effect.fail(appFailed("unreachable"));
                 }
               },

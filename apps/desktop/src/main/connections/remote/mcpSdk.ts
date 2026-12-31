@@ -8,8 +8,10 @@ import {
   extractWWWAuthenticateParams,
   InsufficientScopeError,
   isJSONRPCErrorResponse,
+  isJSONRPCNotification,
   isJSONRPCRequest,
   isJSONRPCResultResponse,
+  isSpecType,
   IssuerMismatchError,
   type JSONRPCMessage,
   type JSONRPCRequest,
@@ -45,11 +47,13 @@ export type SdkProblem =
   | "wrong_issuer"
   | "registration_refused"
   | "not_supported"
+  | "not_an_app"
   /** The grant or the client is no longer known, so only a new sign-in helps. */
   | "grant_ended"
   | "refused";
 
 class NotSupported extends Error {}
+class NotAnApp extends Error {}
 
 const endedGrants: ReadonlySet<string> = new Set([
   "invalid_grant",
@@ -75,6 +79,9 @@ export const problemOfSdk = (error: unknown): SdkProblem => {
   if (error instanceof NotSupported) {
     return "not_supported";
   }
+  if (error instanceof NotAnApp) {
+    return "not_an_app";
+  }
   if (error instanceof OAuthError) {
     if (endedGrants.has(error.code)) {
       return "grant_ended";
@@ -95,6 +102,13 @@ export interface FoundSignIn {
 
 const oauthTimeoutMs = 20_000;
 
+const noReconnection = {
+  initialReconnectionDelay: 1_000,
+  maxReconnectionDelay: 1_000,
+  reconnectionDelayGrowFactor: 1,
+  maxRetries: 0,
+};
+
 const withTimeout =
   (fetcher: RemoteFetcher, signal: AbortSignal): RemoteFetch =>
   (url, init) =>
@@ -103,27 +117,85 @@ const withTimeout =
       signal: AbortSignal.any([signal, AbortSignal.timeout(oauthTimeoutMs)]),
     });
 
-/** Asks the app without a sign-in, as the protocol says, to hear where one is made. */
-const askForChallenge = async (serverUrl: string, version: string, fetch: RemoteFetch) => {
-  const response = await fetch(serverUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 0,
-      method: "initialize",
-      params: {
-        protocolVersion: LATEST_PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: "Zeke", version },
-      },
-    }),
+const isEventStream = (response: Response) => {
+  const [mediaType = ""] = (response.headers.get("content-type") ?? "").split(";");
+  return response.ok && mediaType.trim().toLowerCase() === "text/event-stream";
+};
+
+/** Whether `response` holds what an MCP app answers to `asked`. Any web page can answer with a 200. */
+const isInitialized = async (response: Response, asked: JSONRPCRequest, signal: AbortSignal) => {
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  // Only reads: the request has gone out already.
+  const transport = new StreamableHTTPClientTransport(new URL("https://app.invalid"), {
+    fetch: () => Promise.resolve(response),
+    reconnectionOptions: noReconnection,
   });
-  await response.body?.cancel();
-  if (response.status >= 500) {
-    throw new RemoteRequestError("unreachable");
+  // A transport has this property and no events.
+  // oxlint-disable-next-line unicorn/prefer-add-event-listener
+  transport.onmessage = (message) => {
+    if (isJSONRPCResultResponse(message) && message.id === asked.id) {
+      resolve(isSpecType.InitializeResult(message.result));
+    } else if (isJSONRPCErrorResponse(message)) {
+      resolve(false);
+    }
+  };
+  const stop = () => resolve(false);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    await transport.start();
+    await transport.send(asked, { onRequestStreamEnd: stop });
+    if (!isEventStream(response)) {
+      stop();
+    }
+    return await promise;
+  } catch {
+    return false;
+  } finally {
+    signal.removeEventListener("abort", stop);
+    await transport.close();
   }
-  return { isOpen: response.ok, ...extractWWWAuthenticateParams(response) };
+};
+
+/** Asks the app without a sign-in, as the protocol says, to hear where one is made. */
+const askForChallenge = async (
+  fetcher: RemoteFetcher,
+  serverUrl: string,
+  version: string,
+  signal: AbortSignal,
+) => {
+  const asked: JSONRPCRequest = {
+    jsonrpc: "2.0",
+    id: 0,
+    method: "initialize",
+    params: {
+      protocolVersion: LATEST_PROTOCOL_VERSION,
+      capabilities: {},
+      clientInfo: { name: "Zeke", version },
+    },
+  };
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(oauthTimeoutMs)]);
+  const done = new AbortController();
+  try {
+    const response = await fetcher.fetch(serverUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify(asked),
+      signal: AbortSignal.any([limit, done.signal]),
+    });
+    if (response.status >= 500) {
+      throw new RemoteRequestError("unreachable");
+    }
+    if (response.ok && !(await isInitialized(response, asked, limit))) {
+      throw limit.aborted ? new RemoteRequestError("stopped") : new NotAnApp();
+    }
+    return { isOpen: response.ok, ...extractWWWAuthenticateParams(response) };
+  } finally {
+    // Whatever is left of the answer is of no use, and a stream may never end.
+    done.abort();
+  }
 };
 
 /** `null` when the app asks for no sign-in. */
@@ -134,7 +206,7 @@ export const findSignIn = async (
   signal: AbortSignal,
 ): Promise<FoundSignIn | null> => {
   const fetch = withTimeout(fetcher, signal);
-  const challenge = await askForChallenge(serverUrl, version, fetch);
+  const challenge = await askForChallenge(fetcher, serverUrl, version, signal);
   if (challenge.isOpen) {
     return null;
   }
@@ -435,6 +507,8 @@ export interface McpSession extends SessionKeys {
     readonly tools: ReadonlyArray<ListedTool>;
     readonly nextCursor: string | undefined;
   }>;
+  /** For a notice that came with the answer to a call, to be taken as one of the session's own. */
+  readonly hear: (notice: JSONRPCMessage) => void;
   readonly close: () => Promise<void>;
 }
 
@@ -511,6 +585,7 @@ export const openMcpSession = async (options: {
         nextCursor: page.nextCursor,
       };
     },
+    hear: (notice) => transport.onmessage?.(notice),
     close: () => client.close(),
   };
 };
@@ -552,17 +627,11 @@ export const sendToolCall = async (options: {
         ? {}
         : { protocolVersion: session.protocolVersion }),
       onInsufficientScope: "throw",
-      reconnectionOptions: {
-        initialReconnectionDelay: 1_000,
-        maxReconnectionDelay: 1_000,
-        reconnectionDelayGrowFactor: 1,
-        maxRetries: 0,
-      },
+      reconnectionOptions: noReconnection,
     });
   const transport = makeTransport(async (url, init) => {
     const response = await options.fetch(url, init, progress);
-    const [mediaType = ""] = (response.headers.get("content-type") ?? "").split(";");
-    isStream = response.ok && mediaType.trim().toLowerCase() === "text/event-stream";
+    isStream = isEventStream(response);
     return response;
   });
 
@@ -607,6 +676,11 @@ export const sendToolCall = async (options: {
       resolve({ kind: "result", result: message.result });
     } else if (isJSONRPCErrorResponse(message) && message.id === id) {
       resolve({ kind: "error", message: message.error.message });
+    } else if (
+      isJSONRPCNotification(message) &&
+      message.method === "notifications/tools/list_changed"
+    ) {
+      session.hear(message);
     }
   };
   const stop = () => {
