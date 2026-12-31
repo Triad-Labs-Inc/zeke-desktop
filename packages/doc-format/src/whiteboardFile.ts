@@ -79,7 +79,12 @@ const base64Pattern = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]
 const base64ToBytes = (text: string): Uint8Array =>
   Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
 
-const encodeValue = (key: string, value: unknown): unknown => {
+/**
+ * What is nested deeper than a file may hold is left empty: that still nests too deep to be saved,
+ * so nothing is lost unseen, and a board someone made to break this can be read.
+ */
+const encodeValue = (key: string, value: unknown, depth = 0): unknown => {
+  const encodeHeld = (held: unknown) => encodeValue("", held, depth + 1);
   if (isYText(value)) {
     const text = value.toJSON();
     return key === whiteboardItemKeys.text ? text : { $text: text };
@@ -91,11 +96,13 @@ const encodeValue = (key: string, value: unknown): unknown => {
   if (isYMap(value)) {
     return {
       $map: Object.fromEntries(
-        [...value.entries()].map(([name, held]) => [name, encodeValue("", held)]),
+        depth > maxDepth
+          ? []
+          : [...value.entries()].map(([name, held]) => [name, encodeHeld(held)]),
       ),
     };
   }
-  if (isYArray(value)) return { $array: value.toArray().map((held) => encodeValue("", held)) };
+  if (isYArray(value)) return { $array: depth > maxDepth ? [] : value.toArray().map(encodeHeld) };
   const readsAsMore =
     typeof value === "string" &&
     (key === whiteboardItemKeys.text || key === whiteboardItemKeys.points);
@@ -135,7 +142,8 @@ const decodeValue = (key: string, value: unknown): unknown => {
   }
 };
 
-const encodeItem = (id: string, map: Y.Map<unknown>): StudioBoardItem => {
+/** An item of a board's document as the file holds it. */
+export const encodeItem = (id: string, map: Y.Map<unknown>): StudioBoardItem => {
   const item: Record<string, unknown> & { id: string } = { id };
   for (const [key, value] of map.entries()) {
     if (key !== "id") item[key] = encodeValue(key, value);

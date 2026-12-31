@@ -10,6 +10,7 @@ import {
   type ZekeToolResponse,
   type zekeStartThreadTool,
 } from "@zeke/shared";
+import { cleanAgentText } from "@zeke/shared/agentText";
 import { readStudioReference, studioLinkOf } from "@zeke/shared/studioLinks";
 import { studioMarkdownLink, withPlainStudioMentions } from "@zeke/shared/studioMentions";
 import { studioTalkLimits } from "@zeke/shared/studioThreadTalks";
@@ -23,7 +24,6 @@ import {
   type StudioStoreError,
   type StudioStoreService,
 } from "./store/StudioStore.ts";
-import { cleanAgentText } from "./studioAgentText.ts";
 import { uuidOfCall } from "./studioCallKey.ts";
 import type { makeStudioChatWorktree } from "./studioChatWorktree.ts";
 import {

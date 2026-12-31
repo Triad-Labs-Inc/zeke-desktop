@@ -275,20 +275,40 @@ Apps such as Claude Code and ChatGPT sign in for a person through OAuth
   (`reference_id`, a foreign key), so ending a connection deletes them, and a renewal that races with
   it fails in Postgres. A connection's id is never reused, which is what keeps old tokens dead after
   the person connects the same app again. Signing out ends a browser session, never a connection.
-- **`findAgentOfToken`, then `findAgentWorkspace`, on every call.** The first says whose live
-  connection a token is; the second checks membership, the person's choice and the admin's switch as
-  they are now. Neither answer may be kept for a later call.
+- **A token proves only whose connection it is.** What an agent may do depends on the membership, the
+  person's saved choice and the admin's switch at the moment of the call. Never decide from a token's
+  scopes, and never keep the answer for a later call.
+- **A tool of `/mcp` never gets an id to look up**, only what `agentTool.ts` has checked for that
+  call. Even a careful check inside a tool would be one more place to forget the agent's own limits,
+  so lint keeps tool files away from everything that takes an id. A read may answer from what was
+  checked a moment ago; a write must check again in its own transaction, since the person or an admin
+  can take the permission away in between.
+- **An agent reaches less than its person.** A public channel they never joined and a DM they did not
+  open to that connection are closed to it, though the person can read both, so the person's own
+  access checks are not enough (`agentReach.ts` in `packages/db`). Decide it inside the SQL: filtering
+  afterwards leaves gaps that tell of what was left out. A guest's agent must not learn of people only
+  a closed DM shows, by a list or by a name in a search. A message it may read names whom it
+  mentions, as it does to the guest.
+- **Of documents, an agent reaches those in its person's Spaces and no others** (`agentSpaces.ts` in
+  `packages/db`), as Studio's agents do. A Space is where a team put something for everyone in it.
+  Private documents, those shared with the person or their channel, and those with a public link stay
+  closed even though the person can open them, so `findDocAccess` alone is not enough.
+- **An agent reads a document from its room or not at all.** The copy in Postgres lags and can still
+  hold words someone took out, and an agent would pass them on as what the document says. When the
+  room can't answer, say so; never fall back to the copy.
+- **What can't be opened and what doesn't exist get the same answer**, word for word. Only what the
+  person can change has its own, and it names nothing they did not pick for that agent.
+- **`/mcp` keeps nothing between requests**, so any Worker instance can answer, and ending a
+  connection takes effect on the next one. Apps in use still speak the protocol's older form: keep
+  both. Work must stop with its request, or a write could land after the agent was told it failed.
 - **An admin's switch forgets.** Turning connected agents off in a workspace takes it out of every
   member's connections there, "All my workspaces" included, and closes their opened DMs. Turning it on
   gives nothing back: each person allows the workspace again.
   Admins learn how many people use one, never who, which apps, or what those read.
-- **A choice counts only for what the person was shown.** The approval page and Settings send back
-  what they showed (`agentAccessSeen`), and `lockAccessAsSeen` refuses the choice when it has changed
-  since. Without it, a screen left open would allow a workspace again that an admin has turned off
-  meanwhile, or bring back a connection that ended.
-- **An approval is bound to the session it was asked in.** The app's request travels in the page's
-  address, signed by Better Auth and good for ten minutes. The page sends it back with the person's
-  choices, and the server believes only the choices (`approvals.ts`).
+- **A choice holds only for what the person saw**, on the approval page and in Settings alike. It
+  counts only while the settings and workspaces on the screen are still so, and an approval only from
+  the session it was asked in. Otherwise a screen left open could give back what an admin or the person
+  has taken away since (`agentAccessSeen`).
 - **Known apps come from our copy** (`knownApps.ts`), never from their sites. When one changes its
   return addresses, its sign-in fails until the copy is updated and deployed. They also have a reader
   of Better Auth's to themselves (`clientDiscovery.ts`): the other one refuses everyone once strangers

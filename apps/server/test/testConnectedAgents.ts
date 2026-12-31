@@ -9,6 +9,7 @@ import {
   makeConnectedAgents,
 } from "../src/connectedAgents/connectedAgentsService.ts";
 import { makeSignInServer, makeTestHandler, testSecrets } from "./testBetterAuth.ts";
+import { makeRecordingDocRooms } from "./testDocRooms.ts";
 
 /**
  * Apps signing in, through the Worker's own handler and the real local
@@ -30,6 +31,7 @@ export const makeAgentsServer = (
 ) =>
   Effect.gen(function* () {
     const server = yield* makeSignInServer;
+    const recorded = makeRecordingDocRooms();
     const fetched: Array<{ readonly url: string; readonly init: RequestInit | undefined }> = [];
     const connectedAgents = makeConnectedAgents({
       authDatabase: server.authDatabase,
@@ -48,6 +50,9 @@ export const makeAgentsServer = (
       resolve: () => Effect.succeed(["93.184.216.34"]),
       allowsRegistration: () => Effect.succeed(true),
       allowsRequest: () => Effect.succeed(true),
+      allowsCall: () => Effect.succeed(true),
+      readSnapshot: recorded.docRooms.readSnapshot,
+      allowsLookup: () => Effect.succeed(true),
       ...deps,
     });
     const logLines: Array<string> = [];
@@ -61,7 +66,15 @@ export const makeAgentsServer = (
       });
     const stored = (clientId: string) =>
       readOAuthClientForTests(clientId).pipe(Effect.provideService(Database, server.database));
-    return { ...server, fetch, register, fetched, stored, logLines };
+    return {
+      ...server,
+      rooms: recorded,
+      fetch,
+      register,
+      fetched,
+      stored,
+      logLines,
+    };
   });
 
 export const readJson = (response: Response) =>

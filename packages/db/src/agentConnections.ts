@@ -328,6 +328,23 @@ export const listWorkspacesForAgent = (input: {
     return yield* readWorkspacesForAgent(drizzleOf(yield* Database), input);
   }).pipe(Effect.withSpan("listWorkspacesForAgent"));
 
+/** {@link listWorkspacesForAgent} for a call of the connection itself, unless it ended. */
+export const listWorkspacesOfAgent = (
+  connection: AgentConnection,
+): Effect.Effect<ReadonlyArray<WorkspaceForAgent>, NoAgentConnection | DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const { userId } = connection;
+    const listed = yield* readWorkspacesForAgent(drizzle, { userId, connection });
+    // After the list, so one that ended while it was read is told apart from one with nothing.
+    const [live] = yield* drizzle
+      .select({ id: agentConnections.id })
+      .from(agentConnections)
+      .where(and(eq(agentConnections.id, connection.id), eq(agentConnections.userId, userId)))
+      .pipe(Effect.mapError(toDatabaseError));
+    return live === undefined ? yield* new NoAgentConnection() : listed;
+  }).pipe(Effect.withSpan("listWorkspacesOfAgent"));
+
 /**
  * What a page shows of a connection, in one line to compare. A
  * choice made on a page is saved only while this is unchanged, so a page

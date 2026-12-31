@@ -333,13 +333,16 @@ const isPinnedOf = sql`exists (
 /**
  * The statement of the Messages tab, exported for the plan test; with no
  * free text, channel, author or `pinned`, `undefined` (nothing is found).
+ * `within` narrows what the person may read further, over `place` and `own`
+ * (`agentReach.ts`).
  */
 export const searchMessagesStatement = (
   member: WorkspaceMember,
   query: WorkspaceSearchQuery,
   parts: SearchTextParts = searchTextParts(query.text),
+  within?: SQL,
 ): SQL | undefined => {
-  const extra: Array<SQL> = [];
+  const extra: Array<SQL> = within === undefined ? [] : [within];
   const pinnedOnly = query.pinned === true;
   const startsFromWorkspacePins =
     pinnedOnly && query.channelId === undefined && query.authorUserId === undefined;
@@ -453,21 +456,33 @@ const searchChannelsStatement = (member: WorkspaceMember, query: WorkspaceSearch
 };
 
 /**
- * The statement of the People tab: by name in any case, then name, then
- * id, each byte by byte. A guest finds themselves and whoever shares a
- * channel or conversation with them.
+ * Whether the person of the `workspace_members` row is active in the
+ * member's workspace and one the member is shown: a guest is shown
+ * themselves and whoever shares a channel or conversation with them, of
+ * those `placesWithin` keeps, over `place` and `own`. Over `me`.
  */
-const searchPeopleStatement = (member: WorkspaceMember, query: WorkspaceSearchQuery) => {
+export const isPersonShownTo = (member: WorkspaceMember, placesWithin: SQL = sql`true`): SQL =>
+  sql`${workspaceMembers.workspaceId} = ${member.workspaceId}::uuid and ${activeMember}
+    and (me.role <> 'guest' or ${workspaceMembers.userId} = ${member.userId} or exists (
+      select 1 from ${channelMembers} as own
+      join ${channels} as place on place.id = own.channel_id
+      join ${channelMembers} as theirs on theirs.channel_id = own.channel_id
+      where own.workspace_id = ${member.workspaceId}::uuid and own.user_id = ${member.userId}
+        and theirs.user_id = ${workspaceMembers.userId} and ${placesWithin}
+    ))`;
+
+/**
+ * The statement of the People tab: by name in any case, then name, then
+ * id, each byte by byte ({@link isPersonShownTo}).
+ */
+const searchPeopleStatement = (
+  member: WorkspaceMember,
+  query: WorkspaceSearchQuery,
+  placesWithin?: SQL,
+) => {
   const sortKey = sql`(lower(${users.name}) collate "C", ${users.name} collate "C", ${workspaceMembers.userId} collate "C")`;
   const conditions: Array<SQL> = [
-    sql`${workspaceMembers.workspaceId} = ${member.workspaceId}::uuid`,
-    activeMember,
-    sql`(me.role <> 'guest' or ${workspaceMembers.userId} = ${member.userId} or exists (
-      select 1 from ${channelMembers} as mine
-      join ${channelMembers} as theirs on theirs.channel_id = mine.channel_id
-      where mine.workspace_id = ${member.workspaceId}::uuid and mine.user_id = ${member.userId}
-        and theirs.user_id = ${workspaceMembers.userId}
-    ))`,
+    isPersonShownTo(member, placesWithin),
     ...nameHasWords(sql`${users.name}`, searchTextParts(query.text)),
   ];
   if (query.cursor !== undefined) {
@@ -533,6 +548,18 @@ const pageOf = <Row extends CursorRow>(
 export const searchWorkspace = (
   member: WorkspaceMember,
   query: WorkspaceSearchQuery,
+): Effect.Effect<SearchResultsDetails, DatabaseError, Database> => searchWithin(member, query);
+
+/**
+ * {@link searchWorkspace} with the places it takes messages from, and those
+ * that show a guest their people, narrowed by `within` inside the
+ * statement, before the page is cut (`agentReach.ts`).
+ * `index.ts` does not export it.
+ */
+export const searchWithin = (
+  member: WorkspaceMember,
+  query: WorkspaceSearchQuery,
+  within?: SQL,
 ): Effect.Effect<SearchResultsDetails, DatabaseError, Database> =>
   Effect.gen(function* () {
     if (!isWholeQuery(query)) {
@@ -550,7 +577,9 @@ export const searchWorkspace = (
           );
     if (query.tab === "messages") {
       const parts = searchTextParts(query.text);
-      const rows = yield* rowsOf<MessageHitRow>(searchMessagesStatement(member, query, parts));
+      const rows = yield* rowsOf<MessageHitRow>(
+        searchMessagesStatement(member, query, parts, within),
+      );
       return pageOf(query, rows, (row) => toMessageHit(row, parts));
     }
     if (query.tab === "docs") {
@@ -571,6 +600,6 @@ export const searchWorkspace = (
       const rows = yield* rowsOf<ChannelHitRow>(searchChannelsStatement(member, query));
       return pageOf(query, rows, toChannelHit);
     }
-    const rows = yield* rowsOf<PersonHitRow>(searchPeopleStatement(member, query));
+    const rows = yield* rowsOf<PersonHitRow>(searchPeopleStatement(member, query, within));
     return pageOf(query, rows, toPersonHit);
   }).pipe(Effect.withSpan("searchWorkspace"));

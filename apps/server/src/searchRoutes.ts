@@ -1,5 +1,10 @@
-import { isSearchCursorOf, type SearchHitDetails, type WorkspaceSearchQuery } from "@zeke/db";
-import { InvalidWorkspaceRequest, SearchResults } from "@zeke/shared/Server";
+import {
+  isSearchCursorOf,
+  type SearchHitDetails,
+  type SearchMessageHitDetails,
+  type WorkspaceSearchQuery,
+} from "@zeke/db";
+import { InvalidWorkspaceRequest, type SearchMessageHit, SearchResults } from "@zeke/shared/Server";
 import {
   isSearchFileType,
   isSearchSort,
@@ -147,17 +152,22 @@ const readSearchQuery = (query: URLSearchParams): WorkspaceSearchQuery | undefin
   };
 };
 
+/** A message hit as the wire carries it. */
+export const toWireMessageHit = ({
+  kind: _kind,
+  ...hit
+}: SearchMessageHitDetails): SearchMessageHit => ({
+  ...hit,
+  slackPeople: wireConversationSlackPeople(hit.slackPeople),
+  _tag: "SearchMessageHit",
+  author: wirePersonOf(hit.author),
+  createdAt: DateTime.fromDateUnsafe(hit.createdAt),
+});
+
 /** A hit as the wire carries it. */
 const toWireHit = (hit: SearchHitDetails) => {
   if (hit.kind === "message") {
-    const { kind: _kind, ...rest } = hit;
-    return {
-      ...rest,
-      slackPeople: wireConversationSlackPeople(hit.slackPeople),
-      _tag: "SearchMessageHit" as const,
-      author: wirePersonOf(hit.author),
-      createdAt: DateTime.fromDateUnsafe(hit.createdAt),
-    };
+    return toWireMessageHit(hit);
   }
   if (hit.kind === "doc") {
     const { kind: _kind, ...rest } = hit;

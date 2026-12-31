@@ -1,15 +1,20 @@
 import { assert } from "@effect/vitest";
 import { slackDmReadScopes } from "@zeke/shared";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
+import { drizzleOf } from "../src/Database.ts";
 import {
   createWorkspace,
+  Database,
   findWorkspaceMember,
   finishSlackConnect,
   holdSlackConnectResult,
+  matchSlackPerson,
   saveSlackPersonFromEvent,
   spendSlackConnectState,
   startSlackConnectAttempt,
 } from "../src/index.ts";
+import { slackPeople } from "../src/schema.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
 import { insertUser } from "./testDatabase.ts";
 
@@ -150,4 +155,28 @@ export const setupTeamWithDmSync = (input: { readonly linusOptedIn?: boolean } =
       }),
     });
     return { workspace, adaId, linusId, ada, linus, teamId };
+  });
+
+/** Says that the person in Slack is the member `userId`. */
+export const matchSlackUser = (
+  actor: Parameters<typeof matchSlackPerson>[0],
+  slackUserId: string,
+  userId: string,
+) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    const [person] = yield* drizzle
+      .select({ id: slackPeople.id })
+      .from(slackPeople)
+      .where(
+        and(
+          eq(slackPeople.workspaceId, actor.workspaceId),
+          eq(slackPeople.slackUserId, slackUserId),
+        ),
+      );
+    assert.isDefined(person);
+    yield* matchSlackPerson(actor, {
+      personId: person.id,
+      choice: { kind: "member", userId },
+    });
   });

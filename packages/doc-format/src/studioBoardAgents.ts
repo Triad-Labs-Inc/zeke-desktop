@@ -36,5 +36,5 @@ export {
   summarizeStudioBoardRunChanges,
   takeBackStudioBoardRunChanges,
 } from "./studioBoardRunChanges.ts";
-export { outermostBoardItems, readBoardItems } from "./studioBoardDraft.ts";
-export { studioBoardText } from "./studioBoardText.ts";
+export { outermostBoardItems, readBoard, readBoardItems } from "./studioBoardDraft.ts";
+export { boardText, studioBoardText } from "./studioBoardText.ts";

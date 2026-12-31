@@ -11,6 +11,14 @@ import {
   type ZekeToolResponse,
   zekeToolTimeoutMillis,
 } from "@zeke/shared";
+import {
+  docLabel,
+  type SpaceDoc,
+  spaceDocIdOf,
+  spaceDocsIn,
+  spaceLabel,
+  spaceNounOf,
+} from "@zeke/shared/agentSpaceReading";
 import { canCommentWithDocRole, canEditWithDocRole } from "@zeke/shared/docRules";
 import {
   type StudioSpaceEdit,
@@ -64,14 +72,6 @@ import {
 } from "./studioSpaceEditWork.ts";
 import { SpaceWriteFailed, type StudioSpaceWriting } from "./StudioSpaceWriting.ts";
 import type { StudioWorkspaceService, WorkspaceReadFailed } from "./StudioWorkspace.ts";
-import {
-  docLabel,
-  type SpaceDoc,
-  spaceDocIdOf,
-  spaceDocsIn,
-  spaceLabel,
-  spaceNounOf,
-} from "./studioWorkspaceReading.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**

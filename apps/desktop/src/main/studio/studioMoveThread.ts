@@ -1,4 +1,5 @@
 import type { StudioChat, StudioScope } from "@zeke/shared";
+import { cleanThreadLabel } from "@zeke/shared/agentText";
 import {
   mayStudioThreadReach,
   type StudioThreadReach,
@@ -14,7 +15,6 @@ import {
   type ThreadMove,
 } from "./store/StudioStore.ts";
 import type { StudioMailboxService } from "./studioMailbox.ts";
-import { cleanThreadLabel } from "./studioThreadReading.ts";
 
 /**
  * Moves a thread, with everything inside it, out to the top or under another one.

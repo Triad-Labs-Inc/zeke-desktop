@@ -137,7 +137,6 @@ describe("discovery", () => {
       }
       const asked = yield* fetch(agentsAuthPaths.token, { method: "OPTIONS" });
       assert.strictEqual(asked.status, 204);
-      assert.strictEqual((yield* fetch("/mcp")).status, 404);
     }),
   );
 

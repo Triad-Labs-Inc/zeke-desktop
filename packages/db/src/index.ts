@@ -172,6 +172,7 @@ export {
   listAgentConnections,
   listOpenAgentConversations,
   listWorkspacesForAgent,
+  listWorkspacesOfAgent,
   NoAgentConnection,
   noteAgentConnectionUsed,
   readConnectedAgentsSetting,
@@ -183,6 +184,24 @@ export {
   undoNewAgentConnection,
   type WorkspaceForAgent,
 } from "./agentConnections.ts";
+export {
+  type AgentChannel,
+  type AgentConversation,
+  type AgentMessageSearch,
+  findAgentChannel,
+  listAgentConversations,
+  listPeopleForAgent,
+  readNamesForAgent,
+  searchMessagesForAgent,
+} from "./agentReach.ts";
+export {
+  type AgentSpaceDoc,
+  countSpaceDocsForAgent,
+  getSpaceDocForAgent,
+  hasDocCopy,
+  listOpenDocCommentIds,
+  listSpaceDocsForAgent,
+} from "./agentSpaces.ts";
 export {
   findOAuthClient,
   type OAuthClientRow,

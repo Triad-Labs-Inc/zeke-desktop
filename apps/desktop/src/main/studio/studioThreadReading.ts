@@ -9,13 +9,13 @@ import type {
   ZekeToolResponse,
 } from "@zeke/shared";
 import { studioDocumentToolNames, zekeSearchPageSize, zekeThreadPageSize } from "@zeke/shared";
+import { cleanAgentText, cleanThreadLabel } from "@zeke/shared/agentText";
 import { studioMarkdownLink, studioMentionName } from "@zeke/shared/studioMentions";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import { readStudioReference } from "@zeke/shared/studioLinks";
 import type { StudioChatPullRequest } from "@zeke/shared/studioPrLoop";
 import { Effect } from "effect";
 import { answeredQuestionLength } from "./store/studioThreadReadOps.ts";
-import { cleanAgentText } from "./studioAgentText.ts";
 import type {
   ActivityCursor,
   ProjectOverview,
@@ -84,7 +84,6 @@ const limits = {
   /** One message asked for alone. */
   singleMessage: 24_000,
   messagesInAll: 32_000,
-  title: 200,
   subThreads: 10,
   documents: 20,
 } as const;
@@ -147,11 +146,6 @@ export const stepWords = ({ kind, title }: Pick<ThreadStep, "kind" | "title">): 
     }
   }
 };
-
-/** A title or name on one line, as harmless to its reader as any text (`cleanAgentText`). */
-export const cleanThreadLabel = (raw: string, fallback: string): string =>
-  cleanAgentText(raw).replace(/\s+/gu, " ").trim().slice(0, limits.title).toWellFormed() ||
-  fallback;
 
 const formatNumber = (value: number): string => value.toLocaleString("en-US");
 
