@@ -1,7 +1,11 @@
 import type { WorkspacesViewEncoded } from "@zeke/shared";
 import { workspaceNameMaxLength } from "@zeke/shared/workspaceNames";
-import { canChangeWorkspaceIcon, canRenameWorkspace } from "@zeke/shared/workspacePermissions";
-import { type ChangeEvent, type FormEvent, useId, useRef, useState } from "react";
+import {
+  canChangeWorkspaceIcon,
+  canManageConnectedAgents,
+  canRenameWorkspace,
+} from "@zeke/shared/workspacePermissions";
+import { type ChangeEvent, type FormEvent, lazy, Suspense, useId, useRef, useState } from "react";
 import { isWorkspaceSectionListed } from "../lib/settingsSections.ts";
 import {
   afterStudioSaves,
@@ -29,6 +33,10 @@ import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
 import { WorkspaceAvatar, workspaceIconSrc } from "./workspace-avatar.tsx";
 
+const WorkspaceConnectedAgents = lazy(
+  () => import("./connected-agents/workspace-connected-agents.tsx"),
+);
+
 interface DeleteTarget {
   readonly accountId: string;
   readonly workspaceId: string;
@@ -38,7 +46,8 @@ interface DeleteTarget {
 /**
  * Settings' Workspace section, for the selected workspace: its name
  * (`canRenameWorkspace`: inline edit for owners, read-only for admins) and
- * picture (`canChangeWorkspaceIcon`) in one hairline card, and Danger zone
+ * picture (`canChangeWorkspaceIcon`) in one hairline card, the switch for
+ * connected agents while the server has them, and Danger zone
  * with permanent workspace deletion for owners and admins
  * (`canDeleteWorkspace`; the server decides). Deleting requires typing the
  * exact workspace name to confirm.
@@ -47,11 +56,14 @@ export function WorkspaceSettings({
   accounts,
   workspaces,
   settings,
+  connectedAgentsOn,
   focusWhenGone,
 }: {
   accounts: AccountsController;
   workspaces: WorkspacesController;
   settings: SettingsController;
+  /** Whether the server has connected agents. */
+  connectedAgentsOn: boolean;
   /** Where focus returns if the trigger disappears (e.g. demotion) while the dialog is open. */
   focusWhenGone: () => HTMLElement | null;
 }) {
@@ -142,6 +154,18 @@ export function WorkspaceSettings({
           workspaces={workspaces}
         />
       )}
+      {selected !== undefined &&
+      connectedAgentsOn &&
+      canManageConnectedAgents(selected.workspace.role) ? (
+        <Suspense fallback={<div className="h-[126px]" />}>
+          <WorkspaceConnectedAgents
+            key={entryKey(selected)}
+            accountId={selected.accountId}
+            workspaceId={selected.workspace.id}
+            workspaceName={selected.workspace.name}
+          />
+        </Suspense>
+      ) : null}
       <SettingsGroup label="Danger zone">
         <SettingsCard className="gap-0 border-destructive/25 py-0">
           <SettingsRow
