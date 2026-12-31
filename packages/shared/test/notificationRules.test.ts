@@ -227,7 +227,7 @@ describe("notificationContent", () => {
     );
   });
 
-  it("ends with the agent that sent it, however long the text, and with the text left out", () => {
+  it("ends with the agent that sent it, however long the text, and unnamed with the text off", () => {
     const sent = { ...facts, sentByAgent: "Claude Code" };
     assert.strictEqual(notificationContent(sent).body, "Ship it, @Ada\nSent by Claude Code");
     const long = notificationContent({ ...sent, text: "a".repeat(bodyMaxLength + 50) }).body;
@@ -237,7 +237,7 @@ describe("notificationContent", () => {
     assert.strictEqual(notificationContent({ ...sent, text: "" }).body, "Sent by Claude Code");
     assert.strictEqual(
       notificationContent({ ...sent, showMessage: false }).body,
-      "New message\nSent by Claude Code",
+      "New message\nSent by an agent",
     );
   });
 

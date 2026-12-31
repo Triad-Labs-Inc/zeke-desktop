@@ -279,12 +279,14 @@ const hiddenBodyOf = (facts: ContentFacts) => {
  * you" for a mention, "Sent you a message" for a direct message, and "New
  * message" for anything else; the title and subtitle stay as they are. One
  * an agent sent ends with "Sent by Claude Code" on a line of its own, as the
- * message does in Zeke, for which a long text is cut shorter.
+ * message does in Zeke, for which a long text is cut shorter; with "Show the
+ * message" off, with "Sent by an agent".
  */
 export const notificationContent = (facts: ContentFacts): NotificationContent => {
   const title = titleIn(plainName(facts.authorName ?? "", "Deleted account"), facts.place);
-  const agentLine =
-    facts.sentByAgent === null ? "" : sentByAgentLine(plainName(facts.sentByAgent, "an agent"));
+  // The sender's app chooses the name, so it is hidden with the text: it could say anything.
+  const agent = facts.showMessage ? plainName(facts.sentByAgent ?? "", "an agent") : "an agent";
+  const agentLine = facts.sentByAgent === null ? "" : sentByAgentLine(agent);
   const room = bodyMaxLength - (agentLine === "" ? 0 : Array.from(agentLine).length + 1);
   const said = facts.showMessage
     ? cut(plainTextOf(facts.text, facts.mentions), room)
