@@ -7,7 +7,7 @@ import {
 } from "@modelcontextprotocol/server";
 // oxlint-disable-next-line no-restricted-imports -- as above
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/server/validators/cf-worker";
-import { Effect } from "effect";
+import { type Duration, Effect } from "effect";
 import type { AgentConnection } from "@zeke/db";
 import { type AgentReadsDeps, makeAgentReads } from "./agentReads.ts";
 import type { AgentTool } from "./agentTool.ts";
@@ -41,17 +41,32 @@ export interface McpCall extends AgentReadsDeps {
   readonly body: unknown;
   /** Another list than ours, for tests. */
   readonly tools?: ReadonlyArray<AgentTool>;
+  /** Another limit for one call than ours, for tests. */
+  readonly callTimeout?: Duration.Input;
 }
 
 /** The answer to one request, or `ended` when the connection ended while it ran. */
-export const answerMcp = ({ connection, request, body, tools = agentTools, ...deps }: McpCall) =>
+export const answerMcp = ({
+  connection,
+  request,
+  body,
+  tools = agentTools,
+  callTimeout,
+  ...deps
+}: McpCall) =>
   Effect.gen(function* () {
     const context = yield* Effect.context();
-    const { database, origin } = deps;
-    const agent = { connection, database, origin, reads: makeAgentReads(deps) };
+    const agent = {
+      connection,
+      database: deps.database,
+      origin: deps.origin,
+      reads: makeAgentReads(deps),
+      ...(callTimeout === undefined ? {} : { callTimeout }),
+    };
     let ended = false;
 
-    const makeServer = () => {
+    /** `stopped` aborts with the request, whoever or whatever ends it. */
+    const makeServer = (stopped: AbortSignal) => {
       const server = new McpServer(
         { name: "zeke", title: "Zeke", version: "1.0.0" },
         {
@@ -71,7 +86,8 @@ export const answerMcp = ({ connection, request, body, tools = agentTools, ...de
             inputSchema: tool.input,
             annotations: { ...tool.hints },
           },
-          (input) =>
+          (input, { mcpReq }) =>
+            // Without the signals a tool would go on, and write, with nobody waiting.
             Effect.runPromiseWith(context)(
               tool.call(agent, input).pipe(
                 Effect.catchTag("NoAgentConnection", () => {
@@ -83,6 +99,7 @@ export const answerMcp = ({ connection, request, body, tools = agentTools, ...de
                   ...(isError ? { isError } : {}),
                 })),
               ),
+              { signal: AbortSignal.any([stopped, mcpReq.signal]) },
             ),
         );
       }
@@ -92,7 +109,7 @@ export const answerMcp = ({ connection, request, body, tools = agentTools, ...de
     const answer = yield* Effect.promise(async (signal) => {
       const asked = new Request(request, { signal });
       if (!(await isLegacyRequest(asked, body))) {
-        const handler = createMcpHandler(makeServer, {
+        const handler = createMcpHandler(() => makeServer(signal), {
           legacy: "reject",
           responseMode: "json",
           // No stream to wait for changes on: there are none to tell.
@@ -101,14 +118,17 @@ export const answerMcp = ({ connection, request, body, tools = agentTools, ...de
         });
         return await handler.fetch(asked, { parsedBody: body });
       }
-      const server = makeServer();
+      const server = makeServer(signal);
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
       const close = () => void server.close().catch(() => {});
       signal.addEventListener("abort", close, { once: true });
-      await server.connect(transport);
-      const response = await transport.handleRequest(asked, { parsedBody: body });
-      close();
-      return response;
+      try {
+        await server.connect(transport);
+        return await transport.handleRequest(asked, { parsedBody: body });
+      } finally {
+        signal.removeEventListener("abort", close);
+        close();
+      }
     });
     return ended ? ("ended" as const) : answer;
   });

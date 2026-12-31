@@ -9,7 +9,6 @@ import {
   linkDiscoveredSlackDm,
   listConversationsOf,
   markSlackDmPermissionRevoked,
-  matchSlackPerson,
   promoteMatchedSlackPeople,
   resumeChannelSlackDmSync,
   saveSlackLinkBoundary,
@@ -21,45 +20,17 @@ import {
   stopSlackDmSync,
 } from "../src/index.ts";
 import { drizzleOf } from "../src/Database.ts";
-import {
-  slackDmSyncLinks,
-  slackHistoryCopies,
-  slackLinks,
-  slackPeople,
-  users,
-} from "../src/schema.ts";
+import { slackDmSyncLinks, slackHistoryCopies, slackLinks, users } from "../src/schema.ts";
 import { addWorkspaceMemberForTests } from "../src/testing.ts";
 import {
   connectSlack,
   dmScopes,
+  matchSlackUser,
   personRow,
   setupTeamWithDmSync,
   timeout,
 } from "./slackDmTesting.ts";
 import { atLocalDatabase, insertUser } from "./testDatabase.ts";
-
-const matchSlackUser = (
-  actor: Parameters<typeof matchSlackPerson>[0],
-  slackUserId: string,
-  userId: string,
-) =>
-  Effect.gen(function* () {
-    const drizzle = drizzleOf(yield* Database);
-    const [person] = yield* drizzle
-      .select({ id: slackPeople.id })
-      .from(slackPeople)
-      .where(
-        and(
-          eq(slackPeople.workspaceId, actor.workspaceId),
-          eq(slackPeople.slackUserId, slackUserId),
-        ),
-      );
-    assert.isDefined(person);
-    yield* matchSlackPerson(actor, {
-      personId: person.id,
-      choice: { kind: "member", userId },
-    });
-  });
 
 describe("Slack DM per-conversation stop/resume & both-or-neither outbound (db)", () => {
   it.live(

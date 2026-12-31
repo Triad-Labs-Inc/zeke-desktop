@@ -1,5 +1,5 @@
 import type { AgentConnection, Database } from "@zeke/db";
-import { Effect } from "effect";
+import { type Duration, Effect } from "effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import type { DocRooms } from "../DocRooms.ts";
@@ -23,8 +23,6 @@ import type { AllowsAddress, ReadBody } from "./connectedAgentsService.ts";
 const mcpMaxBytes = 256 * 1024;
 /** The messages of one request, in the protocol version that has batches. */
 const mcpMaxBatch = 10;
-/** Longer than one call may take (`agentTool.ts`): what nothing answered. */
-const mcpTimeout = "30 seconds";
 
 const bearerShape = /^Bearer +([\w.~+/=-]{1,512})$/i;
 
@@ -35,6 +33,8 @@ export interface McpRouteDeps {
   readonly allowsRequest: AllowsAddress;
   /** Whether a connection, by its id, may call now. */
   readonly allowsCall: (connectionId: string) => Effect.Effect<boolean>;
+  /** Longer than one call may take (`agentTool.ts`): what nothing answered. */
+  readonly timeout: Duration.Input;
   readonly readBody: ReadBody;
   readonly from: Effect.Effect<string, never, HttpServerRequest>;
 }
@@ -42,7 +42,7 @@ export interface McpRouteDeps {
 const headers = {
   "access-control-allow-origin": "*",
   // How a browser app learns where to sign in, and when to come back.
-  "access-control-expose-headers": "www-authenticate, retry-after",
+  "access-control-expose-headers": "www-authenticate, retry-after, mcp-protocol-version",
   "cache-control": "no-store",
 };
 
@@ -70,9 +70,13 @@ export const makeMcpRoute = (deps: McpRouteDeps) => {
 
   const answer = (connection: AgentConnection) =>
     Effect.gen(function* () {
+      // One before anything is read, and the rest of a batch once it is known.
+      if (!(yield* deps.allowsCall(connection.id))) {
+        return tooMany;
+      }
       const body = yield* deps.readBody(mcpMaxBytes);
       if (body === undefined) {
-        return refuse(413, -32000, "This request is empty or too large.");
+        return refuse(413, -32000, "This request is too large.");
       }
       let message: unknown;
       try {
@@ -85,7 +89,7 @@ export const makeMcpRoute = (deps: McpRouteDeps) => {
         return refuse(400, -32600, `Send at most ${mcpMaxBatch} messages at once.`);
       }
       const allowed = yield* Effect.forEach(
-        Array.from({ length: Math.max(1, count) }),
+        Array.from({ length: Math.max(1, count) - 1 }),
         () => deps.allowsCall(connection.id),
         { concurrency: "unbounded" },
       );
@@ -110,7 +114,7 @@ export const makeMcpRoute = (deps: McpRouteDeps) => {
         : HttpServerResponse.fromWeb(given).pipe(HttpServerResponse.setHeaders(headers));
     }).pipe(
       Effect.timeoutOrElse({
-        duration: mcpTimeout,
+        duration: deps.timeout,
         orElse: () => Effect.succeed(refuse(504, -32000, "Zeke took too long to answer.")),
       }),
       Effect.catchDefect(() =>
@@ -126,8 +130,11 @@ export const makeMcpRoute = (deps: McpRouteDeps) => {
       return (yield* deps.allowsRequest(yield* deps.from)) ? signIn : tooMany;
     }
     if (request.method !== "POST") {
-      // No session to end and no stream to open.
-      return refuse(405, -32000, "Method not allowed.", { allow: "POST" });
+      // No session to end and no stream to open. Whose token it is is not
+      // looked up, so it counts as a stranger's.
+      return (yield* deps.allowsRequest(yield* deps.from))
+        ? refuse(405, -32000, "Method not allowed.", { allow: "POST" })
+        : tooMany;
     }
     return yield* runOn(database)(findAgentOfToken(bearer, publicOrigin)).pipe(
       Effect.catchTags(databaseFailures),

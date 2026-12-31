@@ -1,6 +1,7 @@
 import {
   type AgentChannel,
   type AgentConnection,
+  type AgentConversation,
   type AgentWorkspace,
   type Database,
   type DocAccess,
@@ -13,7 +14,6 @@ import {
   type SpaceAccess,
 } from "@zeke/db";
 import { spaceDocIdOf, spaceNounOf } from "@zeke/shared/agentSpaceReading";
-import { cleanThreadLabel } from "@zeke/shared/agentText";
 import {
   type AgentPlace,
   channelLabel,
@@ -23,9 +23,8 @@ import {
 } from "@zeke/shared/agentWorkspaceReading";
 import { type DocKind, docKinds } from "@zeke/shared/docRules";
 import type { WorkspacesUnavailable } from "@zeke/shared/Server";
-import { Effect, Schema } from "effect";
+import { type Duration, Effect, Schema } from "effect";
 import { z } from "zod";
-import { toConversation } from "../channelLists.ts";
 import { databaseFailures, runOn } from "../Workspaces.ts";
 import type { AgentReads } from "./agentReads.ts";
 import { appIdentityOf } from "./appIdentity.ts";
@@ -69,6 +68,8 @@ export interface CallingAgent {
   /** Of the links to docs this server gives. */
   readonly origin: string;
   readonly reads: AgentReads;
+  /** Another limit than ours, for tests. */
+  readonly callTimeout?: Duration.Input;
 }
 
 /** A channel, or a DM opened to this agent, and the name it is shown by. */
@@ -143,7 +144,7 @@ export const closedDmsHint = (connection: AgentConnection) =>
 
 const refuse = (message: string) => Effect.fail(new AgentToolRefusal({ message }));
 
-const findWorkspace = ({ connection, database, reads }: CallingAgent, workspaceId: string) =>
+const findWorkspace = ({ connection, database }: CallingAgent, workspaceId: string) =>
   runOn(database)(findAgentWorkspace(connection, workspaceId)).pipe(
     Effect.catchTags({
       ...databaseFailures,
@@ -156,11 +157,8 @@ const findWorkspace = ({ connection, database, reads }: CallingAgent, workspaceI
           `That is not one of the workspaces picked for this agent. To add it, the person goes to ${settingsOf(connection)} in Zeke.`,
         ),
       ConnectedAgentsTurnedOff: () =>
-        Effect.flatMap(reads.workspaceName(connection, workspaceId), (name) =>
-          refuse(
-            `An admin turned off connected agents in ${cleanThreadLabel(name ?? "", "that workspace")}, so you can't use it.`,
-          ),
-        ),
+        // Not which: the person may never have picked it for this agent.
+        refuse("An admin turned off connected agents in that workspace, so you can't use it."),
     }),
   );
 
@@ -184,7 +182,7 @@ const findChannel = ({ database }: CallingAgent, workspace: AgentWorkspace, idOr
             : {
                 id: channelId,
                 kind: "dm",
-                name: dmLabel(toConversation(channel.conversation), userId),
+                name: dmLabel(channel.conversation, userId),
               },
       };
     }),
@@ -257,7 +255,13 @@ const mayDo: Readonly<Record<AgentNeed, (connection: AgentConnection) => boolean
 };
 const switchedOnBy = { send: "Send messages", edit: "Create and edit in Spaces" } as const;
 
-/** Before a tool of `need` does anything. The browser's own way to ask for more goes here too. */
+/**
+ * Before a tool of `need` does anything. The browser's own way to ask for more goes here too.
+ *
+ * What this and the other checks read may change before the tool goes on. A read may then still
+ * answer. A write must check the switch and the place again in its own transaction, with the
+ * rows locked (`agentConnections.ts` has the order of the locks).
+ */
 const checkNeed = ({ connection }: AgentWorkspace, need: AgentNeed) =>
   need === "read" || mayDo[need](connection)
     ? Effect.void
@@ -318,7 +322,7 @@ class AgentTool {
           : Effect.succeed({ text, isError: false });
       }),
       Effect.timeoutOrElse({
-        duration: callTimeout,
+        duration: agent.callTimeout ?? callTimeout,
         orElse: () => refuse("Zeke took too long to answer. Try again."),
       }),
       Effect.catchTags({
@@ -336,7 +340,10 @@ class AgentTool {
   }
 }
 
-export type { AgentReads, AgentTool };
+export type { AgentConversation, AgentReads, AgentTool };
+
+/** What a call names something by: no tool may take one of these for its own. */
+const reservedNames = ["workspace", "channel", "space", ...Object.values(spaceNounOf)];
 
 const asNamed = (field: z.ZodType<string>, how: "required" | "optional") =>
   how === "required" ? field : field.optional();
@@ -365,9 +372,12 @@ export const defineAgentTool = <Input extends z.ZodRawShape, N extends Names = {
     ...(names.space === undefined ? {} : { space: asNamed(spaceField, names.space) }),
     ...(names.doc === undefined ? {} : { [spaceNounOf[names.doc]]: docField(names.doc) }),
   };
+  if (reservedNames.some((name) => Object.hasOwn(declaration.input, name))) {
+    throw new Error(`${declaration.name} takes a place or a doc by \`names\` alone.`);
+  }
   return new AgentTool(
     declaration,
-    z.strictObject({ ...naming, ...declaration.input }),
+    z.strictObject({ ...declaration.input, ...naming }),
     (agent, input) =>
       Effect.gen(function* () {
         const given = z.object(naming).parse(input);
@@ -400,7 +410,7 @@ export const defineConnectionTool = (
     readonly run: (call: {
       readonly connection: AgentConnection;
       readonly reads: AgentReads;
-    }) => ToolAnswer;
+    }) => ReturnType<AgentTool["answer"]>;
   },
 ): AgentTool =>
   new AgentTool({ ...declaration, needs: "read" }, z.strictObject({}), (agent) =>

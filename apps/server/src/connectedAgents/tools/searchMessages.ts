@@ -3,23 +3,35 @@ import {
   decodeSearchCursor,
   dmLabel,
   encodeSearchCursor,
-  hitsMention,
   searchHitRow,
   zekeSearchPageSize,
 } from "@zeke/shared/agentWorkspaceReading";
+import { mentionClaimsOf } from "@zeke/shared/mentionClaims";
 import type { SearchMessageHit } from "@zeke/shared/Server";
 import { searchMaxAuthorUserIdLength, searchMaxQueryLength } from "@zeke/shared/searchQuery";
 import { Effect } from "effect";
 import { z } from "zod";
-import { closedDmsHint, defineAgentTool, givenText, refuseCall } from "../agentTool.ts";
+import {
+  type AgentConversation,
+  closedDmsHint,
+  defineAgentTool,
+  givenText,
+  refuseCall,
+} from "../agentTool.ts";
 
-const placeOf = (hit: SearchMessageHit, viewerId: string) => {
-  const { channelId: id, channelKind, channelName, people, slackPeople } = hit;
+const placeOf = (
+  { channelId: id, channelKind, channelName }: SearchMessageHit,
+  opened: ReadonlyMap<string, AgentConversation>,
+  viewerId: string,
+) => {
   if (channelKind === "channel") {
     return { id, kind: "channel", name: channelLabel({ name: channelName ?? "" }) };
   }
-  const isNotes = slackPeople.length === 0 && people.every(({ userId }) => userId === viewerId);
-  return { id, kind: "dm", name: dmLabel({ people, slackPeople, isNotes }, viewerId) };
+  const conversation = opened.get(id);
+  // Closed since the search found it.
+  return conversation === undefined
+    ? undefined
+    : { id, kind: "dm", name: dmLabel(conversation, viewerId) };
 };
 
 export const searchMessages = defineAgentTool({
@@ -60,12 +72,21 @@ export const searchMessages = defineAgentTool({
         limit,
         cursor: start,
       });
-      const names = hitsMention(hits) ? yield* reads.names(workspace) : new Map<string, string>();
+      const mentioned = new Set(hits.flatMap(({ excerpt }) => mentionClaimsOf(excerpt).userIds));
+      const [names, opened] = yield* Effect.all(
+        [
+          reads.names(workspace, [...mentioned]),
+          hits.some(({ channelKind }) => channelKind === "conversation")
+            ? reads.conversations(workspace)
+            : Effect.succeed(new Map<string, AgentConversation>()),
+        ],
+        { concurrency: 2 },
+      );
       return {
-        messages: hits.map((hit) => ({
-          channel: placeOf(hit, workspace.member.userId),
-          ...searchHitRow(hit, names),
-        })),
+        messages: hits.flatMap((hit) => {
+          const place = placeOf(hit, opened, workspace.member.userId);
+          return place === undefined ? [] : [{ channel: place, ...searchHitRow(hit, names) }];
+        }),
         ...(nextCursor === null ? {} : { next: encodeSearchCursor(nextCursor) }),
         ...(hits.length === 0
           ? { hint: `Nothing was found. ${closedDmsHint(workspace.connection)}` }

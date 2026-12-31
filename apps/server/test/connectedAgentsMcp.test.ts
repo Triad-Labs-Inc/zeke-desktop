@@ -1,10 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { localServerOrigin } from "@zeke/shared";
-import { Effect } from "effect";
+import { type Duration, Effect } from "effect";
 import { afterEach, vi } from "vitest";
+import { answerMcp } from "../src/connectedAgents/agentMcpServer.ts";
+import { defineConnectionTool } from "../src/connectedAgents/agentTool.ts";
 import { agentTools } from "../src/connectedAgents/agentTools.ts";
-import { callTool, listOf, postMcp, toolAnswerOf, toolCall } from "./testAgentCalls.ts";
+import { callTool, depsOf, listOf, postMcp, toolAnswerOf, toolCall } from "./testAgentCalls.ts";
 import { type Ada, makeAda, makeAdaWith } from "./testAgentSignIn.ts";
 import { makeSignInServer, makeTestHandler } from "./testBetterAuth.ts";
 import { readJson, timeout } from "./testConnectedAgents.ts";
@@ -18,6 +20,9 @@ afterEach(() => {
 const listTools = { jsonrpc: "2.0", id: 1, method: "tools/list" };
 const versions = ["2024-10-07", "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const modern = "2026-07-28";
+
+const headersOf = (init: RequestInit | undefined) =>
+  init?.headers === undefined ? {} : { headers: init.headers };
 
 const statusOf = (answer: Effect.Effect<Response>) => Effect.map(answer, ({ status }) => status);
 
@@ -160,7 +165,9 @@ describe("who gets in to /mcp", () => {
         assert.strictEqual(first.headers.get("www-authenticate"), `Bearer ${about}`);
         // A web page's app must be able to read where to sign in.
         assert.strictEqual(first.headers.get("access-control-allow-origin"), "*");
-        assert.include(first.headers.get("access-control-expose-headers"), "www-authenticate");
+        for (const header of ["www-authenticate", "retry-after", "mcp-protocol-version"]) {
+          assert.include(first.headers.get("access-control-expose-headers"), header);
+        }
         assert.isNull(first.headers.get("access-control-allow-credentials"));
 
         const clientId = yield* t.register;
@@ -257,6 +264,7 @@ describe("the limits of /mcp", () => {
         const large = toolCall("list_workspaces", { filler: "a".repeat(300 * 1024) });
         assert.strictEqual(yield* statusOf(postMcp(t, access, large)), 413);
         assert.strictEqual(yield* statusOf(postMcp(t, access, "{")), 400);
+        assert.strictEqual(yield* statusOf(postMcp(t, access, "")), 400);
         const many = Array.from({ length: 11 }, (_, id) => toolCall("list_workspaces", {}, id));
         assert.strictEqual(yield* statusOf(postMcp(t, access, many)), 400);
         yield* t.cleanUp;
@@ -289,10 +297,115 @@ describe("the limits of /mcp", () => {
         assert.strictEqual(over.status, 429);
         assert.strictEqual(over.headers.get("retry-after"), "60");
         assert.strictEqual(strangers, before);
+        // Refused before its body is read.
+        assert.strictEqual(yield* statusOf(postMcp(t, access, "{")), 429);
 
+        for (const method of ["GET", "DELETE"]) {
+          strangers = 59;
+          const ask = t.fetch("/mcp", { method, headers: { authorization: "Bearer made-up" } });
+          assert.strictEqual(yield* statusOf(ask), 405, method);
+          assert.strictEqual(yield* statusOf(ask), 429, method);
+        }
         strangers = 60;
         assert.strictEqual(yield* statusOf(postMcp(t, "made-up", listTools)), 429);
         assert.strictEqual(yield* statusOf(postMcp(t, undefined, listTools)), 429);
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "stop a tool that takes too long, or whose request ended, in either form of the protocol",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeAda;
+        const clientId = yield* t.register;
+        yield* t.connect(clientId);
+        const connection = yield* t.connectionTo(clientId);
+        assert.isDefined(connection);
+        let started = 0;
+        let stopped = 0;
+        const slow = defineConnectionTool({
+          name: "take_ages",
+          title: "Take ages",
+          description: "For this test.",
+          run: () =>
+            Effect.suspend(() => {
+              started += 1;
+              return Effect.never;
+            }).pipe(Effect.onInterrupt(() => Effect.sync(() => (stopped += 1)))),
+        });
+        /** One call by the official client, over a server with these limits. */
+        const call = (
+          options: ConstructorParameters<typeof Client>[1],
+          limits: { readonly call: Duration.Input; readonly request: Duration.Input },
+        ) =>
+          Effect.promise(async () => {
+            const client = new Client({ name: "test", version: "1.0.0" }, options);
+            const transport = new StreamableHTTPClientTransport(new URL("http://localhost/mcp"), {
+              fetch: (url, init) =>
+                Effect.runPromise(
+                  answerMcp({
+                    connection,
+                    ...depsOf(t),
+                    request: new Request(url, {
+                      method: init?.method ?? "GET",
+                      ...headersOf(init),
+                    }),
+                    body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+                    tools: [slow],
+                    callTimeout: limits.call,
+                  }).pipe(
+                    Effect.map((answer) =>
+                      answer === "ended" ? new Response(null, { status: 401 }) : answer,
+                    ),
+                    Effect.timeoutOrElse({
+                      duration: limits.request,
+                      orElse: () => Effect.succeed(new Response(null, { status: 504 })),
+                    }),
+                  ),
+                ),
+            });
+            await client.connect(transport);
+            try {
+              return toolAnswerOf(await client.callTool({ name: "take_ages", arguments: {} })).text;
+            } catch {
+              return "failed";
+            } finally {
+              await client.close();
+            }
+          });
+        for (const options of [
+          { supportedProtocolVersions: ["2025-11-25"] },
+          { versionNegotiation: { mode: { pin: modern } } },
+        ]) {
+          started = 0;
+          stopped = 0;
+          assert.strictEqual(
+            yield* call(options, { call: "50 millis", request: "10 seconds" }),
+            "Zeke took too long to answer. Try again.",
+          );
+          assert.deepStrictEqual([started, stopped], [1, 1]);
+          assert.strictEqual(
+            yield* call(options, { call: "10 seconds", request: "500 millis" }),
+            "failed",
+          );
+          assert.deepStrictEqual([started, stopped], [2, 2]);
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+
+  it.live(
+    "answer a request that nothing else answered in time",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeAdaWith({ mcpTimeout: "50 millis", allowsCall: () => Effect.never });
+        const { access } = yield* t.connect(yield* t.register);
+        const late = yield* postMcp(t, access, listTools);
+        assert.strictEqual(late.status, 504);
+        assert.strictEqual(late.headers.get("access-control-allow-origin"), "*");
         yield* t.cleanUp;
       }),
     timeout,

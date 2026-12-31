@@ -5,13 +5,13 @@ import { drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
 import {
   Database,
   endAgentConnection,
-  saveAgentConnection,
   sweepOAuthTokens,
   sweepUnapprovedOAuthClients,
 } from "../src/index.ts";
 import {
   addSpentOAuthTokenForTests,
   ageOAuthClientForTests,
+  connectAgentForTests,
   readOAuthClientForTests,
   readOAuthTokenHashesForTests,
 } from "../src/testing.ts";
@@ -39,13 +39,13 @@ describe("sweepUnapprovedOAuthClients", () => {
           for (const clientId of [approved, ended]) {
             yield* ageOAuthClientForTests(clientId, 24 * 90);
           }
-          yield* saveAgentConnection({ userId: ada, clientId: approved, choice: everywhere });
-          const saved = yield* saveAgentConnection({
+          yield* connectAgentForTests({ userId: ada, clientId: approved, choice: everywhere });
+          const saved = yield* connectAgentForTests({
             userId: ada,
             clientId: ended,
             choice: everywhere,
           });
-          yield* endAgentConnection(saved.connection);
+          yield* endAgentConnection(saved);
 
           assert.isAtLeast(yield* sweepUnapprovedOAuthClients, 1);
 
@@ -99,7 +99,7 @@ describe("sweepOAuthTokens", () => {
           const userId = yield* insertUser("Ada");
           const clientId = id("app");
           yield* ageOAuthClientForTests(clientId, 1);
-          const { connection } = yield* saveAgentConnection({
+          const connection = yield* connectAgentForTests({
             userId,
             clientId,
             choice: everywhere,

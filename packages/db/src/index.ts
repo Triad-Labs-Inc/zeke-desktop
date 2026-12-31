@@ -157,8 +157,11 @@ export {
 export { makeAuthDatabase } from "./authDatabase.ts";
 export {
   type AgentChoice,
+  AgentAccessChanged,
+  agentAccessSeen,
   type AgentConnection,
   type AgentWorkspace,
+  allowAgentMore,
   AgentWorkspaceNotAllowed,
   ConnectedAgentsTurnedOff,
   endAgentConnection,
@@ -168,10 +171,10 @@ export {
   findAgentWorkspace,
   listOpenAgentConversations,
   listWorkspacesForAgent,
+  listWorkspacesOfAgent,
   NoAgentConnection,
   noteAgentConnectionUsed,
   saveAgentConnection,
-  type SavedAgentConnection,
   setAgentConnectionAccess,
   setAgentConversationOpen,
   setConnectedAgentsEnabled,
@@ -180,9 +183,12 @@ export {
 } from "./agentConnections.ts";
 export {
   type AgentChannel,
+  type AgentConversation,
   type AgentMessageSearch,
   findAgentChannel,
   listAgentConversations,
+  listPeopleForAgent,
+  readNamesForAgent,
   searchMessagesForAgent,
 } from "./agentReach.ts";
 export {

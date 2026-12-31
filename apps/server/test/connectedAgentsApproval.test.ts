@@ -9,6 +9,7 @@ import {
 import {
   addSpentOAuthTokenForTests,
   addWorkspaceMemberForTests,
+  connectAgentForTests,
   endGuestAccessForTests,
   readOAuthTokenHashesForTests,
 } from "@zeke/db/testing";
@@ -388,7 +389,7 @@ describe("an approval", () => {
 
 describe("two first approvals at once", () => {
   it.live(
-    "are one connection, which the failure of one does not end for the other",
+    "are one connection: the other must look again, and a failure alone leaves nothing",
     () =>
       Effect.gen(function* () {
         const t = yield* makeAda;
@@ -432,6 +433,7 @@ describe("two first approvals at once", () => {
           .decide({
             kind: "connect",
             request: search.slice(1),
+            seen: yield* t.seenNow(clientId),
             workspaces: [t.fernhill],
             ...readOnly,
           })
@@ -442,7 +444,7 @@ describe("two first approvals at once", () => {
         const said = yield* Effect.all([decide, decide], { concurrency: 2 });
         assert.sameMembers(
           said.map(({ status }) => status),
-          [200, 503],
+          [200, 409],
         );
         assert.isDefined(yield* t.connectionTo(clientId));
         assert.strictEqual((yield* t.db(readOAuthTokenHashesForTests(clientId))).length, 1);
@@ -453,6 +455,7 @@ describe("two first approvals at once", () => {
           .decide({
             kind: "connect",
             request: other.search.slice(1),
+            seen: yield* t.seenNow(other.clientId),
             workspaces: [t.fernhill],
             ...readOnly,
           })
@@ -462,6 +465,122 @@ describe("two first approvals at once", () => {
           );
         assert.strictEqual(failed.status, 503);
         assert.isUndefined(yield* t.connectionTo(other.clientId));
+
+        // One that fails for a connected app leaves its settings as they were.
+        const before = yield* t.connectionTo(clientId);
+        const more = yield* t.ask(clientId, { scope: "read messages:send" });
+        const seen = yield* t.seenNow(clientId);
+        for (const choice of [
+          { kind: "connect", workspaces: "all", send: true, edit: true },
+          { kind: "more", send: true, edit: false },
+        ]) {
+          const refused = yield* approvals
+            .decide({ ...choice, request: more.search.slice(1), seen })
+            .pipe(
+              Effect.provideService(HttpServerRequest, fromWeb(new Request(localServerOrigin))),
+              Effect.scoped,
+            );
+          assert.strictEqual(refused.status, 503);
+          assert.deepStrictEqual(yield* t.connectionTo(clientId), before);
+          assert.strictEqual(yield* t.seenNow(clientId), seen);
+        }
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+});
+
+describe("asking for more while another tab changes the app's workspaces", () => {
+  it.live(
+    "gives nothing in a workspace the page did not name",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeAda;
+        const clientId = yield* t.register;
+        yield* t.connect(clientId);
+        const userId = t.ada.user.id;
+        const approvals = makeApprovals({
+          database: t.database,
+          secret: testSecrets.betterAuthSecret,
+          currentSession: Effect.succeed({
+            sessionId: t.ada.sessionId,
+            user: t.ada.user,
+            expiresAt: new Date(Date.now() + 60_000),
+          }),
+          startAgainAt: () => undefined,
+          answer: () =>
+            t
+              .db(
+                connectAgentForTests({
+                  userId,
+                  clientId,
+                  choice: { workspaces: [t.marlow], canSend: false, canEdit: false },
+                }),
+              )
+              .pipe(Effect.as(callback), Effect.orDie),
+        });
+        const { search } = yield* t.ask(clientId, { scope: "read messages:send" });
+        const said = yield* approvals
+          .decide({
+            kind: "more",
+            request: search.slice(1),
+            seen: yield* t.seenNow(clientId),
+            send: true,
+            edit: false,
+          })
+          .pipe(
+            Effect.provideService(HttpServerRequest, fromWeb(new Request(localServerOrigin))),
+            Effect.scoped,
+          );
+        assert.strictEqual(said.status, 409);
+        assert.isFalse((yield* t.connectionTo(clientId))?.canSend);
+        yield* t.cleanUp;
+      }),
+    timeout,
+  );
+});
+
+describe("a page left open", () => {
+  it.live(
+    "allows nothing again after an admin's off and on",
+    () =>
+      Effect.gen(function* () {
+        const t = yield* makeAda;
+        const clientId = yield* t.register;
+        const tokens = yield* t.connect(clientId, { workspaces: "all", ...readOnly });
+        const pages = yield* Effect.forEach([undefined, "read messages:send"], (scope) =>
+          Effect.gen(function* () {
+            const asked = yield* t.ask(clientId, scope === undefined ? {} : { scope });
+            const html = yield* text(yield* t.show(asked));
+            const seen = /data-seen="([^"]*)"/.exec(html)?.[1];
+            assert.isDefined(seen);
+            return { asked, seen };
+          }),
+        );
+        const owner = yield* t.db(
+          findWorkspaceMember({ workspaceId: t.marlow, userId: t.ada.user.id }),
+        );
+        yield* t.db(setConnectedAgentsEnabled(owner, false));
+        yield* t.db(setConnectedAgentsEnabled(owner, true));
+        for (const { asked, seen } of pages) {
+          for (const choice of [
+            { kind: "connect", workspaces: "all", ...readOnly },
+            { kind: "connect", workspaces: [t.fernhill, t.marlow], ...readOnly },
+            { kind: "more", send: true, edit: false },
+          ]) {
+            const answer = yield* t.post(asked, { ...choice, seen });
+            assert.strictEqual(answer.status, 409);
+            assert.include(String((yield* readJson(answer))["message"]), "Reload this page");
+          }
+        }
+        assert.strictEqual(yield* t.reach(tokens.access, t.marlow), "not allowed");
+        assert.isFalse((yield* t.agentOf(tokens.access))?.connection.canSend);
+
+        // On the page as it is now, she may.
+        const [page] = pages;
+        assert.isDefined(page);
+        yield* t.decide(page.asked, { kind: "connect", workspaces: "all", ...readOnly });
+        assert.strictEqual(yield* t.reach(tokens.access, t.marlow), "works");
         yield* t.cleanUp;
       }),
     timeout,

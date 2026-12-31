@@ -81,6 +81,7 @@ export {
   readOAuthClientForTests,
   readOAuthTokenHashesForTests,
 } from "./oauthClients.ts";
+export { connectAgentForTests } from "./agentConnections.ts";
 export { prepareTestDatabase } from "./prepareTestDatabase.ts";
 export { readLinkPreviewPagesForTests, setLinkPreviewPageForTests } from "./linkPreviews.ts";
 export {
