@@ -91,6 +91,8 @@ export const refusalStatuses = {
   SpaceFolderNotFound: 404,
   SpaceLastEditor: 409,
   SpaceMemberNotAddable: 400,
+  ConnectedAgentNotFound: 404,
+  ConnectedAgentWorkspaceChanged: 409,
 } as const;
 
 /** The tag of a refusal the server answers with (see {@link refusalStatuses}). */

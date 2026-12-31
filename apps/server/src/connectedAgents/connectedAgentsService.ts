@@ -28,6 +28,7 @@ import {
 } from "./approvals.ts";
 import { approvalScript } from "./approvalScript.ts";
 import { baseAgentScopes, requestedAgentScopes } from "./agentScopes.ts";
+import { makeAgentSettingsRoutes } from "./agentSettingsRoutes.ts";
 import { newAppFromHeader } from "./clientDiscovery.ts";
 import { makeClientDocuments } from "./clientDocuments.ts";
 import { readClientMetadata } from "./clientMetadata.ts";
@@ -370,6 +371,8 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
   const token = tokenRoute(agentsAuthPaths.token);
   const revoke = tokenRoute(agentsAuthPaths.revoke);
 
+  const settingsRoute = makeAgentSettingsRoutes(deps);
+
   const pages = new Map([
     [agentsAuthPaths.authorize, authorize],
     [agentsSignInPath, signInPage],
@@ -408,9 +411,9 @@ export const makeConnectedAgents = (deps: ConnectedAgentsDeps): ConnectedAgentsS
               : undefined;
       return post !== undefined && method === "OPTIONS"
         ? Effect.succeed(preflight("POST"))
-        : method === "POST"
+        : method === "POST" && post !== undefined
           ? post
-          : undefined;
+          : settingsRoute(method, pathname);
     },
   };
 };
