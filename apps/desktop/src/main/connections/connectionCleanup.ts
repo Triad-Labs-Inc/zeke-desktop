@@ -35,44 +35,63 @@ export const keepConnectionsToAccounts = Effect.gen(function* () {
    * and must not get its connections back meanwhile; a new sign-in has another token.
    */
   const signingOut = new Map<string, string>();
-  let known: ReadonlySet<string> = new Set();
-  const accountsLock = yield* Semaphore.make(1);
-  const followAccounts = Effect.gen(function* () {
-    const current = (yield* accounts.view).accounts;
-    const ids = new Set(current.map((account) => account.id));
-    const gone = [...known].filter((id) => !ids.has(id));
-    known = ids;
-    yield* Effect.forEach(gone, forget, { discard: true });
-    for (const id of gone) signingOut.delete(id);
-    yield* Effect.forEach(
-      (yield* accounts.signedInSessions).filter(
-        ({ accountId, token }) => signingOut.get(accountId) !== token,
-      ),
-      ({ accountId }) => connections.allowAccount(accountId),
-      { discard: true },
-    );
-  }).pipe(Semaphore.withPermit(accountsLock));
+  // One account at a time each, so that a file that can't be deleted holds up its own account only.
+  const turns = new Map<string, Semaphore.Semaphore>();
+  const inTurnOf = (accountId: string) => {
+    const turn = turns.get(accountId) ?? Semaphore.makeUnsafe(1);
+    turns.set(accountId, turn);
+    return Semaphore.withPermit(turn);
+  };
 
-  const workspacesLock = yield* Semaphore.make(1);
-  const followWorkspaces = Effect.gen(function* () {
-    for (const list of yield* workspaces.listsOfAllAccounts) {
-      // Any other list may be an old or an empty one, which says nothing about what was lost.
-      if (list.status === "loaded") {
-        yield* connections
-          .keepWorkspaces(
-            list.accountId,
-            list.workspaces.map((workspace) => workspace.id),
-          )
-          .pipe(
-            Effect.catch((error) =>
-              Effect.logWarning(
-                `Dropping app connections of lost workspaces failed (${error.operation})`,
-              ),
-            ),
-          );
+  /** The accounts Zeke has had since it started, until what was theirs is deleted. */
+  const known = new Set<string>();
+  /** Goes by how the account is now, so the order in which changes get their turn is no matter. */
+  const followAccount = (accountId: string) =>
+    Effect.gen(function* () {
+      if (!(yield* accounts.view).accounts.some(({ id }) => id === accountId)) {
+        known.delete(accountId);
+        yield* forget(accountId);
+        signingOut.delete(accountId);
+        return;
       }
-    }
-  }).pipe(Semaphore.withPermit(workspacesLock));
+      const session = (yield* accounts.signedInSessions).find((one) => one.accountId === accountId);
+      if (session !== undefined && signingOut.get(accountId) !== session.token) {
+        yield* connections.allowAccount(accountId);
+      }
+    }).pipe(inTurnOf(accountId));
+
+  const followAccounts = Effect.gen(function* () {
+    for (const { id } of (yield* accounts.view).accounts) known.add(id);
+    yield* Effect.forEach([...known], followAccount, { concurrency: "unbounded", discard: true });
+  });
+
+  const followWorkspacesOf = (accountId: string) =>
+    Effect.gen(function* () {
+      const list = (yield* workspaces.listsOfAllAccounts).find(
+        (one) => one.accountId === accountId,
+      );
+      // Any other list may be an old or an empty one, which says nothing about what was lost.
+      if (list?.status !== "loaded") return;
+      yield* connections
+        .keepWorkspaces(
+          accountId,
+          list.workspaces.map(({ id }) => id),
+        )
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `Dropping app connections of lost workspaces failed (${error.operation})`,
+            ),
+          ),
+        );
+    }).pipe(inTurnOf(accountId));
+  const followWorkspaces = Effect.gen(function* () {
+    yield* Effect.forEach(
+      yield* workspaces.listsOfAllAccounts,
+      ({ accountId }) => followWorkspacesOf(accountId),
+      { concurrency: "unbounded", discard: true },
+    );
+  });
 
   // Before the account leaves `accounts.json`, so a crash in between leaves nothing behind.
   // In a fiber of its own, as deleting can't be interrupted and signing out waits only so long.
@@ -83,7 +102,7 @@ export const keepConnectionsToAccounts = Effect.gen(function* () {
         signingOut.set(session.accountId, session.token);
         yield* forget(session.accountId);
       }
-    }).pipe(Semaphore.withPermit(accountsLock), Effect.forkIn(scope), Effect.flatMap(Fiber.join)),
+    }).pipe(inTurnOf(session.accountId), Effect.forkIn(scope), Effect.flatMap(Fiber.join)),
   );
   // Both apart from the change that caused them, as the files may wait for the disk or the keychain.
   yield* accounts.follow(Effect.forkIn(followAccounts, scope).pipe(Effect.asVoid));

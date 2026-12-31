@@ -51,7 +51,9 @@ const connectionIn = (...workspaceIds: ReadonlyArray<string>): NewConnection => 
 });
 
 /** Ada and Grace signed in, each with a workspace of their own and one they share. */
-const makeSignedIn = (beforeDelete: Effect.Effect<void> = Effect.void) => {
+const makeSignedIn = (
+  beforeDelete: (fileName: string) => Effect.Effect<void> = () => Effect.void,
+) => {
   const folder = mkdtempSync(path.join(tmpdir(), "zeke-connection-cleanup-"));
   folders.push(folder);
   const world = makeWorld();
@@ -73,7 +75,7 @@ const makeSignedIn = (beforeDelete: Effect.Effect<void> = Effect.void) => {
     Effect.map(ConnectionFiles, (real) =>
       ConnectionFiles.of({
         ...real,
-        remove: (name) => beforeDelete.pipe(Effect.andThen(real.remove(name))),
+        remove: (name) => beforeDelete(name).pipe(Effect.andThen(real.remove(name))),
       }),
     ),
   ).pipe(Layer.provide(nodeConnectionFiles(folder)));
@@ -153,22 +155,28 @@ describe("keepConnectionsToAccounts", () => {
   it.effect("a delete that hangs holds up neither signing out nor the other accounts", () => {
     const disk = Promise.withResolvers<void>();
     let isDeleting = false;
-    const { layer, shared, hasFile } = makeSignedIn(
-      Effect.promise(() => {
-        isDeleting = true;
-        return disk.promise;
-      }),
+    const { layer, shared, hasFile } = makeSignedIn((fileName) =>
+      fileName === connectionFileName(ada.id)
+        ? Effect.promise(() => {
+            isDeleting = true;
+            return disk.promise;
+          })
+        : Effect.void,
     );
     return Effect.gen(function* () {
       yield* ready;
       const accounts = yield* Accounts;
       const connections = yield* ConnectionStore;
       yield* connections.create(ada.id, connectionIn(shared));
+      yield* connections.create(grace.id, connectionIn(shared));
       const signingOut = yield* Effect.forkChild(accounts.signOut(ada.id));
       yield* waitUntil(Effect.sync(() => isDeleting));
       yield* TestClock.adjust(signOutHooksLimit);
       yield* waitUntil(Effect.sync(() => signingOut.pollUnsafe() !== undefined));
       yield* accounts.showNotice("Something else happened");
+      yield* accounts.signOut(grace.id);
+      assert.isFalse(hasFile(grace.id));
+      assert.isTrue(hasFile(ada.id));
       disk.resolve();
       yield* waitUntil(Effect.sync(() => !hasFile(ada.id)));
     }).pipe(Effect.ensuring(Effect.sync(() => disk.resolve())), Effect.provide(layer));
