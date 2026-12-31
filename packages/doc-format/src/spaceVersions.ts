@@ -12,7 +12,7 @@ import {
   type SpaceWorkbookPage,
   wholeSheetMark,
   workbookPart,
-  workbookPartMark,
+  workbookPartMarks,
 } from "./spaceWorkbookState.ts";
 import { readSpaceBoard, studioBoardItemMark } from "./studioBoardAgents.ts";
 import { readDocBlockMarks, type StudioDocState } from "./studioDocAgents.ts";
@@ -88,6 +88,8 @@ export const readVersionedOps = <Given extends Op>(
   alsoRead: ReadonlyArray<string> = [],
 ): { readonly ops: ReadonlyArray<Given>; readonly seen: ReadonlyArray<MarksSeen> } => {
   const versions = new Map<string, string>();
+  /** Of what only Markdown names: which of its lines stand for a block is not known here. */
+  const mentioned = new Map<string, Set<string>>();
   const take = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(take);
     if (typeof value !== "string") return value;
@@ -100,22 +102,26 @@ export const readVersionedOps = <Given extends Op>(
     const { markdown } = op;
     // The Markdown stays as it is: who reads it knows a line that stands for a block from code.
     if (kind === "doc" && typeof markdown === "string") {
-      for (const [, id] of markdown.matchAll(versionedAddress)) take(id);
+      for (const [, address = ""] of markdown.matchAll(versionedAddress)) {
+        const { id, version = "" } = partsOfId(address);
+        mentioned.set(id, (mentioned.get(id) ?? new Set()).add(version));
+      }
     }
     for (const key of idFields[kind]) if (Object.hasOwn(op, key)) next[key] = take(op[key]);
     return { ...op, ...next };
   });
   take(alsoRead);
-  if (versions.size === 0) return { ops: plain, seen: [] };
-  const now = marksNow(kind, doc, [...versions.keys()]);
+  const ids = [...new Set([...versions.keys(), ...mentioned.keys()])];
+  if (ids.length === 0) return { ops: plain, seen: [] };
+  const now = marksNow(kind, doc, ids);
   return {
     ops: plain,
-    seen: Array.from(versions, ([id, version]) => {
+    seen: ids.map((id) => {
       const mark = now.get(id);
-      return {
-        id,
-        mark: mark !== undefined && versionOf(mark) === version ? mark : changedSince,
-      };
+      if (mark === undefined) return { id, mark: changedSince };
+      const [is, named] = [versionOf(mark), versions.get(id)];
+      const isRead = named === undefined ? mentioned.get(id)?.has(is) === true : named === is;
+      return { id, mark: isRead ? mark : changedSince };
     }),
   };
 };
@@ -124,16 +130,21 @@ export const readVersionedOps = <Given extends Op>(
  * What a page's version is of: the cells it shows, and all else on it, so who types beside a chart
  * does not change that. The mark of a whole sheet is of both, so it is of neither.
  */
-const isCell = (part: string) => readWorkbookPart(part).kind === "cell";
-const isBeside = (part: string) => !["cell", "all"].includes(readWorkbookPart(part).kind);
+const isCell = (part: string) => part.startsWith("cell#");
+const isBeside = (part: string) => !isCell(part) && !part.startsWith("all#");
 
 const pageVersions = ({ marks, columnWidths, rowHeights }: SpaceWorkbookPage) => {
-  const marksOf = (isIn: (part: string) => boolean) =>
-    Object.fromEntries([...marks].filter(([part]) => isIn(part)));
+  let cells = "";
+  const beside: Record<string, string> = {};
+  for (const [part, mark] of marks) {
+    // They come in the order of the page, and there can be a great many.
+    if (isCell(part)) cells += `${part} ${mark}\n`;
+    else if (isBeside(part)) beside[part] = mark;
+  }
   return [
-    versionOf(contentMark(marksOf(isCell))),
+    versionOf(contentMark(cells)),
     // A page that shows some of the sizes has no mark for them.
-    versionOf(contentMark([marksOf(isBeside), columnWidths ?? null, rowHeights ?? null])),
+    versionOf(contentMark([beside, columnWidths ?? null, rowHeights ?? null])),
   ] as const;
 };
 
@@ -187,6 +198,8 @@ interface PagesRead {
   /** Whose cells are as the agent read them, and whose are not. */
   readonly same: ReadonlySet<number>;
   readonly changed: ReadonlySet<number>;
+  /** The last of `changed`, 0 for none. */
+  readonly lastChanged: number;
   /** Whether something else on one of them is not. */
   readonly hasOtherBeside: boolean;
 }
@@ -219,7 +232,9 @@ export const readSheetVersions = (
 
   const workbook = readSpaceWorkbook(update);
   const { entries } = workbook;
-  const layoutOf = spaceWorkbookLayouts(workbook);
+  // The same parts are on the pages of many ranges, and any number of pages can be made up.
+  const markOf = workbookPartMarks(entries);
+  const layoutOf = spaceWorkbookLayouts(workbook, markOf);
   const seen = new Map<string, string>();
   const reads: Array<PagesRead> = [];
   for (const [sheetId, byRange] of given) {
@@ -236,9 +251,15 @@ export const readSheetVersions = (
       const [same, changed] = [new Set<number>(), new Set<number>()];
       const [widths, heights] = [new Set<string>(), new Set<string>()];
       let hasOtherBeside = false;
-      for (const [page, before] of pages) {
+      const readPage = (page: number) => {
         const shown = layout.page(page);
-        const [cellsNow, besideNow] = pageVersions(shown);
+        return { shown, now: pageVersions(shown) };
+      };
+      let pastTheEnd: ReturnType<typeof readPage> | undefined;
+      for (const [page, before] of pages) {
+        const { shown, now } =
+          page <= layout.pageCount ? readPage(page) : (pastTheEnd ??= readPage(page));
+        const [cellsNow, besideNow] = now;
         // Of a page read more than once, one version is of how it is now, or none is.
         const hasCells = before.some(({ cells }) => cells === cellsNow);
         const hasBeside = before.some(({ beside }) => beside === besideNow);
@@ -252,7 +273,15 @@ export const readSheetVersions = (
         for (const run of Object.keys(shown.columnWidths ?? {})) widths.add(run);
         for (const run of Object.keys(shown.rowHeights ?? {})) heights.add(run);
       }
-      reads.push({ sheetId, isRange: range !== "", layout, same, changed, hasOtherBeside });
+      reads.push({
+        sheetId,
+        isRange: range !== "",
+        layout,
+        same,
+        changed,
+        lastChanged: [...changed].reduce((last, page) => Math.max(last, page), 0),
+        hasOtherBeside,
+      });
       // Sizes that take several pages, once the agent read them all.
       const sheet = workbook.workbook.sheets.find((each) => each.sheetId === sheetId);
       for (const [part, runs, sizes] of [
@@ -260,7 +289,7 @@ export const readSheetVersions = (
         [workbookPart.heights(sheetId), heights, sheet?.rowHeights],
       ] as const) {
         const count = Object.keys(sizes ?? {}).length;
-        const mark = workbookPartMark(entries, part);
+        const mark = markOf(part);
         if (count > 0 && mark !== null && sizesIn(runs) === count) seen.set(part, mark);
       }
     }
@@ -271,7 +300,7 @@ export const readSheetVersions = (
     const { kind, id, address } = readWorkbookPart(part);
     const own = reads.filter(({ sheetId }) => sheetId === id);
     if (kind === "all") {
-      const whole = wholeSheetMark(entries, id, seen);
+      const whole = wholeSheetMark(entries, id, seen, markOf);
       if (whole !== null) seen.set(part, whole);
       else if (own.some((each) => each.changed.size > 0 || each.hasOtherBeside)) {
         seen.set(part, changedSince);
@@ -281,7 +310,7 @@ export const readSheetVersions = (
     } else if (
       // One that is gone was on a page nobody can name.
       (kind === "chart" || kind === "range") &&
-      workbookPartMark(entries, part) === null &&
+      markOf(part) === null &&
       reads.some(({ isRange, hasOtherBeside }) => !isRange && hasOtherBeside)
     ) {
       seen.set(part, changedSince);
@@ -307,12 +336,12 @@ const isCellChanged = (
   if (sheet?.cells.has(address) === true) {
     return around.some(({ pages, changed }) => pages.some((page) => changed.has(page)));
   }
-  const isKnownBlank = around.some(({ pages, same, changed, layout }) =>
+  const isKnownBlank = around.some(({ pages, same, lastChanged, layout }) =>
     pages.every(
       (page) =>
         same.has(page) ||
         // There is no such page. There was one if the agent read it.
-        (page > layout.pageCount && ![...changed].some((other) => other >= page)),
+        (page > layout.pageCount && lastChanged < page),
     ),
   );
   return !isKnownBlank && around.some(({ changed }) => changed.size > 0);

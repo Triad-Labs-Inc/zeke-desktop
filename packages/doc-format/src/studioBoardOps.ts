@@ -974,6 +974,8 @@ class BoardPatch {
     if (frame !== null && frame.type !== "frame") {
       throw wrong(`${frame.id} is a ${frame.type}, not a frame.`);
     }
+    // Its box says which items these are.
+    if (frame !== null && this.#isVersioned) this.requireUnchanged([frame.id]);
     const among =
       op["items"] !== undefined
         ? this.#placed(op)

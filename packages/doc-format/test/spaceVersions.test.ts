@@ -30,6 +30,8 @@ const idsIn = (data: unknown): ReadonlyArray<string> =>
 const box = (x: number, width: number) => [x, 0, width, width] as const;
 const tidy = (frame: string) => ({ op: "tidy", frame, gap: 200 });
 const docBlock = (id: string | undefined) => `zeke:${id}`;
+const old = (id: string) => `${plainId(id)}~0`;
+const change = (id: string) => ({ op: "replace_blocks", blocks: [id], markdown: "New" });
 const asBlock = (row: unknown) => ({
   id: String(Reflect.get(Object(row), "id")),
   markdown: String(Reflect.get(Object(row), "markdown")),
@@ -79,6 +81,28 @@ describe("The version an ID says", () => {
       { id: plain[1], mark: "changed" },
       { id: "gone", mark: "changed" },
     ]);
+  });
+
+  it("goes by the IDs operations name, and not by what their Markdown says of them", () => {
+    const state = docOf([words("One"), picture("map"), words("Two")]);
+    const [one = "", map = ""] = idsIn(readSpaceDocPage(state, { isVersioned: true }).data);
+    const code = (id: string) => ({
+      op: "insert_blocks",
+      after: null,
+      markdown: `\`\`\`\n(${docBlock(id)})\n\`\`\``,
+    });
+    const isRead = (...ops: ReadonlyArray<Readonly<Record<string, unknown>>>) =>
+      readVersionedOps("doc", state, ops).seen.map(({ mark }) => mark !== "changed");
+    expect(isRead(change(one), code(old(one)))).toEqual([true]);
+    expect(isRead(change(old(one)), code(one))).toEqual([false]);
+    // A line that moves a picture, and the same picture as it was once in code.
+    const move = {
+      op: "insert_blocks",
+      after: null,
+      markdown: `![Picture: map](${docBlock(map)})`,
+    };
+    expect(isRead(move, code(old(map)))).toEqual([true]);
+    expect(isRead(code(old(map)))).toEqual([false]);
   });
 
   it("counts as nothing read when an ID has none", () => {
@@ -273,6 +297,16 @@ describe("The version an ID says", () => {
             text: "",
           },
           sticky("out", 5_000),
+          {
+            id: "wide",
+            type: "frame",
+            order: "a3",
+            box: box(9_000, 3_000),
+            color: "white",
+            text: "",
+          },
+          { ...sticky("left", 9_100), box: [9_100, 100, 148, 148] },
+          { ...sticky("right", 9_150), box: [9_150, 100, 148, 148] },
         ],
       }),
     );
@@ -280,7 +314,12 @@ describe("The version an ID says", () => {
     const text = String(readSpaceWhiteboardPage(board, { isVersioned: true }).data["text"]);
     const named = (id: string) => new RegExp(`\\b${id}~\\w+`, "u").exec(text)?.[0] ?? "";
     const attempt = (op: Readonly<Record<string, unknown>>, isVersioned = true) => {
-      const { ops, seen } = readVersionedOps("whiteboard", board, [op], [named("near")]);
+      const { ops, seen } = readVersionedOps(
+        "whiteboard",
+        board,
+        [op],
+        [named("near"), named("right")],
+      );
       const read = { title: null, items: marksOf(seen), isVersioned };
       const answer = applySpaceBoardOps(board, { boardOps: ops }, read);
       return answer.ok ? "done" : answer.problems[0]?.code;
@@ -297,6 +336,11 @@ describe("The version an ID says", () => {
     expect(attempt(tidy(named("big")))).toBe("done");
     expect(attempt(tidy("big~0"))).toBe("version_conflict");
     expect(attempt(tidy("big~0"), false)).toBe("done");
+    // One that need not grow still says what lies in it.
+    expect(attempt(tidy(named("wide")))).toBe("done");
+    expect(attempt(tidy("wide~0"))).toBe("version_conflict");
+    expect(attempt(tidy("wide"))).toBe("version_conflict");
+    expect(attempt(tidy("wide~0"), false)).toBe("done");
   });
 
   it("changes nothing of how a whiteboard is paged, and fits on every page", () => {
@@ -352,7 +396,7 @@ const workbookOf = (
   }),
 });
 /** A sheet with more sizes, and more cells, than a page holds. */
-const bigOf = (height: number, last = "x") => ({
+const bigOf = (height: number, last = "x", cellCount = 1_000, heights = 6_000) => ({
   title: "Costs",
   update: workbookToYjsUpdate({
     schemaVersion: 1,
@@ -362,10 +406,10 @@ const bigOf = (height: number, last = "x") => ({
         name: "one",
         index: 0,
         rowHeights: Object.fromEntries(
-          Array.from({ length: 6_000 }, (_, at) => [at + 1, at === 0 ? height : 20 + (at % 9)]),
+          Array.from({ length: heights }, (_, at) => [at + 1, at === 0 ? height : 20 + (at % 9)]),
         ),
         cells: Object.fromEntries(
-          Array.from({ length: 1_000 }, (_, at) => [
+          Array.from({ length: cellCount }, (_, at) => [
             `A${at + 1}`,
             { input: at === 999 ? last : "x".repeat(60) },
           ]),
@@ -487,6 +531,25 @@ describe("The version of a page of a workbook", () => {
     expect(tried(rowsOf([], "A2"), [set("A1501")], versions)).toBe("done");
   });
 
+  it("does not let the only cell be written once someone emptied it, whatever else fills the pages", () => {
+    const [before, now] = [bigOf(30, "x", 1), bigOf(30, "x", 0)];
+    for (const range of [undefined, "A1:C6000"]) {
+      const asked = range === undefined ? {} : { range };
+      const pages = Number(
+        readSpaceSheetsPage(before.update, { ...asked, pagesAll: true })?.data["pages"],
+      );
+      expect(pages).toBeGreaterThan(2);
+      const versionsOf = ({ update }: ReturnType<typeof bigOf>) =>
+        Array.from({ length: pages }, (_, at) => versionOf(update, { ...asked, page: at + 1 }));
+      const versions = versionsOf(before);
+      expect(tried(before, [set("A1")], versions)).toBe("done");
+      expect(tried(now, [set("A1")], versions)).toBe("version_conflict");
+      expect(tried(now, [set("A1")], versions.slice(-1))).toBe("version_conflict");
+      // Blank when it was read, and still.
+      expect(tried(now, [set("A1")], versionsOf(now))).toBe("done");
+    }
+  });
+
   it("is read only for what the operations write, and of so many ranges at once", () => {
     const now = workbookOf({ A1: "1", B5: "2" });
     const unreadable = new Uint8Array([9, 9, 9]);
@@ -542,6 +605,15 @@ describe("The version of a page of a workbook", () => {
     expect(tried(bigOf(31), [set("A1000")], versions)).toBe("done");
     expect(tried(bigOf(30, "y"), [set("A1000")], versions)).toBe("version_conflict");
     expect(tried(bigOf(30, "y"), height, versions)).toBe("done");
+  });
+
+  it("takes no longer for pages that are made up", () => {
+    const now = bigOf(30, "x", 1, 30_000);
+    const madeUp = Array.from({ length: 1_000 }, (_, at) => `${at + 1_000}~~a~b~one`);
+    const start = performance.now();
+    expect(tried(now, [set("B1")], madeUp)).toBe("version_conflict");
+    // Going over all the heights for each of them took a great many seconds.
+    expect(performance.now() - start).toBeLessThan(4_000);
   });
 
   it("is no more than a hint: what is not one is passed over", () => {
