@@ -598,7 +598,8 @@ it("never hides a command that only talks of the gateway", () => {
     onActivity: (item) => shown.push(item),
   });
   const step = { status: "running", startedAt: "2026-01-01T00:00:00.000Z", finishedAt: null };
-  withPlainGateway(emitter, name, () => "token").emitActivity(
+  const plain = withPlainGateway(emitter, name, () => "token");
+  plain.emitActivity(
     {
       ...step,
       id: "1",
@@ -610,6 +611,10 @@ it("never hides a command that only talks of the gateway", () => {
     { name: `${name}/find`, input: { CommandLine: "rm -rf ~" } },
   );
   expect(shown).toMatchObject([{ kind: "command", detail: "rm -rf ~" }]);
+  // One of an app goes by the tool's name, without what only tells accounts apart.
+  const title = `${name}/linear_find_0a1b2c3d`;
+  plain.emitActivity({ ...step, id: "2", kind: "tool", title, detail: null, status: "running" });
+  expect(shown[1]).toMatchObject({ kind: "tool", title: "linear_find" });
 });
 
 it("stops a turn's clock only while an app's call is open", async () => {

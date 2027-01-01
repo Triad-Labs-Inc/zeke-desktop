@@ -5,7 +5,7 @@ import {
 } from "../connections/connectionGateway.ts";
 import type { AdapterRunEmitter, AdapterRunInput, AdapterToolCall } from "../HarnessAdapter.ts";
 import type { AcpHttpMcpServerConfig } from "../loopbackMcpServer.ts";
-import { clampStudioId, clampStudioTitle, isRecord } from "./adapterUtils.ts";
+import { appToolTitle, clampStudioId, isRecord } from "./adapterUtils.ts";
 import { uniqueMcpServerName } from "./studioDocumentMcpHttp.ts";
 
 /**
@@ -146,7 +146,7 @@ export const withPlainGateway = (
       if (tool !== undefined) {
         appSteps.set(item.id, tool);
         emitter.emitActivity(
-          { ...item, kind: "tool", title: clampStudioTitle(tool, "Use tool"), detail: null },
+          { ...item, kind: "tool", title: appToolTitle(tool), detail: null },
           // With its server, as an app can name a tool like one of Zeke's.
           { name: `mcp__${connectionGatewayServerName}__${tool}` },
         );

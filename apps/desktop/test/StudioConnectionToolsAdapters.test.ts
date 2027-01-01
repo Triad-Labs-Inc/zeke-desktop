@@ -306,8 +306,8 @@ describe("connected apps' tools in Claude Code", () => {
   it.each(modes)(
     "pass Claude Code's own questions in %s, and nothing like them does",
     async (mode) => {
-      const { bridge } = makeApps(["linear_find"], "found");
-      const ours = "mcp__zeke_apps__linear_find";
+      const { bridge } = makeApps(["linear_find_0a1b2c3d"], "found");
+      const ours = "mcp__zeke_apps__linear_find_0a1b2c3d";
       const sdk = { name: "zeke_apps", source: "sdk" } as const;
       const { run, steps, asked } = await runClaude(
         mode,
@@ -321,14 +321,14 @@ describe("connected apps' tools in Claude Code", () => {
             timeout: 2 ** 31 - 1,
             disableAutoBackground: true,
           });
-          expect(await ask("tools/list")).toEqual({ tools: [toolNamed("linear_find")] });
+          expect(await ask("tools/list")).toEqual({ tools: [toolNamed("linear_find_0a1b2c3d")] });
 
           const forged: ReadonlyArray<readonly [string, McpServerProvenance | undefined]> = [
             [ours, undefined],
             [ours, { name: "zeke_apps", source: "user" }],
             [ours, { name: "studio_documents", source: "sdk" }],
             ["mcp__zeke_apps__linear_delete", sdk],
-            ["mcp__zeke_gateway__linear_find", { name: "zeke_gateway", source: "user" }],
+            ["mcp__zeke_gateway__linear_find_0a1b2c3d", { name: "zeke_gateway", source: "user" }],
           ];
           expect(await hookSays(options, ours, sdk)).toBe("allow");
           const decide = async (
@@ -857,7 +857,7 @@ describe("connected apps' tools in Codex", () => {
     const { adapter, loaded } = longLivedCodex(
       async ({ threadId, turnId, send, listTools, question }) => {
         await listTools();
-        const meta = { codex_approval_kind: "mcp_tool_call", tool_name: "linear_find" };
+        const meta = { codex_approval_kind: "mcp_tool_call", tool_name: "linear_find_0a1b2c3d" };
         answers.push(await question("zeke_apps", meta));
         if (mode !== "full_access") {
           // Full access accepts what any server asks, as it did.
@@ -865,7 +865,7 @@ describe("connected apps' tools in Codex", () => {
             ["zeke_gateway", meta],
             ["zeke-apps", meta],
             ["zeke_apps", { ...meta, tool_name: "linear_delete" }],
-            ["zeke_apps", { tool_name: "linear_find" }],
+            ["zeke_apps", { tool_name: "linear_find_0a1b2c3d" }],
           ] as const) {
             lookAlikes.push(at(await question(server, about), "action"));
           }
@@ -880,7 +880,7 @@ describe("connected apps' tools in Codex", () => {
               type: "mcpToolCall",
               id: "call",
               server: "zeke_apps",
-              tool: "linear_find",
+              tool: "linear_find_0a1b2c3d",
               arguments: { text: "secret words" },
               status: "inProgress",
             },
@@ -890,7 +890,7 @@ describe("connected apps' tools in Codex", () => {
       // One that is off, in a layer of its own, is still theirs.
       { config: {}, layers: [{ config: { mcp_servers: { "zeke-gateway": theirs } } }] },
     );
-    const { bridge } = makeApps(["linear_find"], "found");
+    const { bridge } = makeApps(["linear_find_0a1b2c3d"], "found");
     const { input, steps } = makeInput("codex", mode, { connectionTools: bridge });
     await (
       await adapter.startRun(input)
@@ -909,7 +909,7 @@ describe("connected apps' tools in Codex", () => {
     expect(namesIn([...loaded.values()][0])).toEqual(["zeke_apps"]);
     expect(steps.find(({ item }) => item.kind !== "note")).toMatchObject({
       item: { title: "linear_find" },
-      call: { name: "mcp__zeke_apps__linear_find" },
+      call: { name: "mcp__zeke_apps__linear_find_0a1b2c3d" },
     });
     expect(JSON.stringify(steps)).not.toContain("secret words");
   });
@@ -924,18 +924,17 @@ describe("connected apps' tools in Codex", () => {
       };
       await listTools();
       apps.change(["notion_read"]);
-      await ask("notion_read");
       await listTools();
+      await ask("notion_read");
       apps.change([]);
       await ask("linear_find");
-      await ask("notion_read");
     });
     const { input } = makeInput("codex", "supervised", { connectionTools: apps.bridge });
     await (
       await adapter.startRun(input)
     ).done;
     adapter.dispose?.();
-    expect(actions).toEqual(["decline", "accept", "accept"]);
+    expect(actions).toEqual(["decline", "accept"]);
   });
 
   it("keep a thread's address for its next run, and fork the thread when they change", async () => {

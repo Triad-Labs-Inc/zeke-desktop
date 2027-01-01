@@ -7,6 +7,7 @@ import type {
 import { canonicalStudioActivityId } from "@zeke/shared/studioState";
 import type { AdapterToolCall } from "../HarnessAdapter.ts";
 import {
+  appToolTitle,
   appendActivityDetailSuffix,
   clampActivityDetail,
   clampStudioId,
@@ -788,7 +789,7 @@ export const routeClaudeSdkMessage = (
               const described =
                 gatewayTool === undefined
                   ? describeClaudeToolActivity(block.name, block.input, targetPath)
-                  : { title: clampStudioTitle(gatewayTool, "Use tool"), detail: null };
+                  : { title: appToolTitle(gatewayTool), detail: null };
               ctx.streamTracker.recordToolUse({
                 id: block.id,
                 kind: claudeActivityKindForTool(block.name),
@@ -898,7 +899,10 @@ export const routeClaudeSdkMessage = (
       ctx.streamTracker.recordToolProgress({
         id: rawMessage.tool_use_id,
         kind: claudeActivityKindForTool(toolName),
-        title: clampStudioTitle(gatewayTool ?? toolName, "Tool"),
+        title:
+          gatewayTool === undefined
+            ? clampStudioTitle(toolName, "Tool")
+            : appToolTitle(gatewayTool),
         appCall: gatewayTool === undefined ? undefined : { name: toolName },
       });
       return { kind: "continue" };

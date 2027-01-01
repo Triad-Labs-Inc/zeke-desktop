@@ -33,6 +33,7 @@ import type {
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
 import {
+  appToolTitle,
   appendActivityDetailSuffix,
   canonicalizeFsPath,
   clampActivityDetail,
@@ -880,7 +881,7 @@ export const mapCodexItemActivity = (
     const query = typeof item.query === "string" ? item.query.trim() : "";
     rawTitle = query.length > 0 ? `WebSearch · ${firstSingleLine(query)}` : "Searching the web";
   } else if (isCodexGatewayCall(item, gatewayName)) {
-    rawTitle = item.tool;
+    rawTitle = appToolTitle(item.tool);
   }
 
   const itemStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";

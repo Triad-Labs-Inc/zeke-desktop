@@ -256,6 +256,13 @@ export const clampStudioId = (raw: unknown, fallback?: string): string => {
   return randomUUID();
 };
 
+/**
+ * How a step names a connected app's tool: without the mark that tells accounts apart, which every
+ * name ends in (`connectionTools.ts`) and only agents need.
+ */
+export const appToolTitle = (toolName: string): string =>
+  clampStudioTitle(toolName.replace(/_[0-9a-f]{8}$/u, ""), "Use tool");
+
 /** Clamps untrusted provider titles/labels to `StudioTitle` (1..500 chars). */
 export const clampStudioTitle = (raw: unknown, fallback: string): string => {
   if (typeof raw === "string") {
