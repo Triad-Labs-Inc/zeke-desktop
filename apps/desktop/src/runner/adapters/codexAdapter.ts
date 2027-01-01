@@ -172,6 +172,9 @@ const threadConfigKeyOf = (
   connectionsKey: string | undefined,
 ): string => canonicalJsonStringify([config ?? null, connectionsKey ?? null]);
 
+/** Of a thread that Codex may or may not have loaded: no config has this key, so it is forked. */
+const unknownThreadConfig = "unknown";
+
 interface PoolEntry {
   readonly canonicalCodexHome: string;
   readonly credentialGeneration: number;
@@ -1093,6 +1096,11 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
                   docMcpServer.token,
                 )
               : undefined;
+          if (input.nativeSessionRef !== null && loadedConfig === undefined) {
+            // A run that is stopped while Codex loads the thread leaves it with that run's config
+            // all the same, and with the address of a gateway that is closed.
+            server.threadConfigs.set(input.nativeSessionRef, unknownThreadConfig);
+          }
           const opened = await openOrResumeCodexThread({
             transport: server.transport,
             input,

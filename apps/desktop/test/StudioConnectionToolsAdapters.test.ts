@@ -667,6 +667,8 @@ const longLivedCodex = (
   },
   /** Runs once a new thread is open, before the run says it is the one in use. */
   beforeBinding?: () => void,
+  /** Runs once Codex loaded a thread again, before it says so. */
+  beforeResumed?: () => void,
 ) => {
   const lock = makeCredentialLock();
   const loaded = new Map<string, unknown>();
@@ -708,8 +710,13 @@ const longLivedCodex = (
         else if (method === "thread/start" || method === "thread/fork") {
           count += 1;
           load(`thread-${count}`);
-        } else if (method === "thread/resume") load(threadId);
-        else if (method === "turn/start") {
+        } else if (method === "thread/resume") {
+          if (!loaded.has(threadId)) {
+            loaded.set(threadId, at(params, "config", "mcp_servers"));
+            beforeResumed?.();
+          }
+          load(threadId);
+        } else if (method === "turn/start") {
           count += 1;
           const turnId = `turn-${count}`;
           reply({ turn: { id: turnId } });
@@ -798,6 +805,7 @@ const stoppableRuns = () => {
       turns.push(turn);
     },
     undefined,
+    () => stop?.(),
     () => stop?.(),
   );
   const runWith = async (
@@ -971,6 +979,27 @@ describe("connected apps' tools in Codex", () => {
       adapter.dispose?.();
     }
   });
+
+  it.each([{ had: ["linear_find"] }, { had: [] }])(
+    "reach the next run after one with $had that was stopped while Codex loaded the thread",
+    async ({ had }) => {
+      const { adapter, loaded, requests, turns, runWith } = stoppableRuns();
+      try {
+        await runWith(had, "before", true);
+        expect(turns).toEqual([]);
+        expect(loaded.has("before")).toBe(true);
+
+        await runWith(["linear_find"], "before");
+        expect(methodsOf(requests)).toEqual(["thread/resume", "thread/fork"]);
+        expect(said(await turns[0]?.callTool())).toContain("not_found");
+
+        await runWith(["linear_find"], turns[0]?.threadId ?? "");
+        expect(methodsOf(requests).at(-1)).toBe("thread/resume");
+      } finally {
+        adapter.dispose?.();
+      }
+    },
+  );
 
   it("keep their name in a thread while Codex can't say which are taken", async () => {
     const threads: Array<string> = [];
