@@ -943,6 +943,16 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
         ON connection_activity (activity_id) WHERE finished_at IS NULL;
     `);
   },
+  // 25: The questions about connected apps whose line in `connection_activity` was cleared, or went
+  // with its connection. The start writes the lines that are missing, and must leave these out.
+  (database) => {
+    database.exec(`
+      CREATE TABLE connection_activity_gone (
+        approval_id TEXT PRIMARY KEY,
+        gone_at TEXT NOT NULL
+      ) STRICT, WITHOUT ROWID;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -1266,6 +1276,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "started_at",
     "finished_at",
   ],
+  connection_activity_gone: ["approval_id", "gone_at"],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -1299,6 +1310,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   connection_thread_choices: 24,
   connection_thread_allowances: 24,
   connection_activity: 24,
+  connection_activity_gone: 25,
 };
 
 /**

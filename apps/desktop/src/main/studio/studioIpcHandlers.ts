@@ -427,7 +427,6 @@ const decodeUpdateSettings = Schema.decodeUnknownOption(
     fullAccessMaySend: Schema.optionalKey(Schema.Boolean),
     fullAccessMayEditSpaces: Schema.optionalKey(Schema.Boolean),
     fullAccessMayEditPersonal: Schema.optionalKey(Schema.Boolean),
-    fullAccessMayUseApps: Schema.optionalKey(Schema.Boolean),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -559,7 +558,10 @@ const decodeAllowConnectionTool = Schema.decodeUnknownOption(
 );
 
 const decodeLetFullAccessUseApps = Schema.decodeUnknownOption(
-  Schema.Struct({ expectedScope: Schema.optionalKey(ExpectedScope) }),
+  Schema.Struct({
+    mayUseApps: Schema.Boolean,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
 );
 
 const decodeRecoverRun = Schema.decodeUnknownOption(

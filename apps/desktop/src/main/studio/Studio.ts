@@ -46,7 +46,7 @@ import type {
   StudioDecideApprovalRequest,
   StudioDecideTalkRequest,
   StudioDecideTalkResult,
-  StudioExpectedScopeGuard,
+  StudioLetFullAccessUseAppsRequest,
   StudioHandoffPreviewRequest,
   StudioInvalidatedEvent,
   StudioProviderActionRequest,
@@ -326,9 +326,12 @@ export interface StudioService
   readonly addConnectionToProject: (
     request: StudioAddConnectionToProjectRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly added: true }>>;
-  /** The person's own yes to Full access covering their apps, which nothing else counts as. */
+  /**
+   * The person's own yes to Full access covering their apps, which nothing else counts as, or that
+   * yes taken back. Both count at once.
+   */
   readonly letFullAccessUseApps: (
-    request: StudioExpectedScopeGuard,
+    request: StudioLetFullAccessUseAppsRequest,
   ) => Effect.Effect<StudioAnswer<StudioSettings>>;
   /**
    * To be called after a change to what a workspace keeps about connected apps: their projects,
@@ -2152,21 +2155,17 @@ const makeStudio = Effect.gen(function* () {
           : threadConnections.addToProject(scope, input),
       ),
 
-    letFullAccessUseApps: ({ expectedScope }) =>
+    letFullAccessUseApps: (request) =>
       Effect.gen(function* () {
         if (connectionCalls === undefined) return noConnections;
-        const active = yield* withActiveScope(expectedScope, (scope) =>
-          Effect.succeed({ ok: true as const, data: scope }),
-        );
-        if (!active.ok) return active;
-        // One after the other: each holds the scope's lock.
-        const saved = yield* organize.updateSettings({
-          fullAccessMayUseApps: true,
-          expectedScope: active.data,
-        });
+        const saved = yield* organize.saveFullAccessMayUseApps(request, connectionCalls.voidChecks);
         if (!saved.ok) return saved;
-        yield* connectionCalls.goAhead(active.data);
-        return saved;
+        const { scope, settings } = saved.data;
+        // Only now, without the scope's lock: both may wait for the keychain.
+        yield* request.mayUseApps
+          ? connectionCalls.goAhead(scope)
+          : connectionCalls.changed(scope.accountId);
+        return { ok: true as const, data: settings };
       }),
 
     connectionsChanged: (accountId) => connectionCalls?.changed(accountId) ?? Effect.void,

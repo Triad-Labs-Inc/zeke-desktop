@@ -162,6 +162,10 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
       apps,
       studio,
       hasSetAside: (accountId) => Effect.promise(() => hasSetAsideFile(folder, accountId)),
+      activityEnded: ({ accountId, workspaceId }, end) =>
+        PubSub.publish(events, { kind: "activity_ended", accountId, workspaceId, end }).pipe(
+          Effect.asVoid,
+        ),
     });
 
     const viewWith = (connection: Connection, projectIds: ReadonlyArray<string> | null) =>
@@ -327,6 +331,32 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
         disconnect(scope, connectionId).pipe(
           Effect.andThen(connecting.endFor({ accountId: scope.accountId, connectionId })),
         ),
+      storage: ({ accountId }) =>
+        store.endsWithApp
+          ? Effect.succeed("ends_with_app")
+          : store.list(accountId).pipe(
+              Effect.mapError(failureFrom),
+              Effect.flatMap((connections) =>
+                connections.length > 0
+                  ? Effect.succeed(false)
+                  : Effect.promise(() => hasSetAsideFile(folder, accountId)),
+              ),
+              Effect.map((isUnreadable) => (isUnreadable ? "unreadable" : "kept")),
+            ),
+      readActivity: (scope, connectionId, before) =>
+        store
+          .get(scope.accountId, connectionId)
+          .pipe(
+            Effect.andThen(studioSide.readActivity(scope, connectionId, before)),
+            Effect.mapError(failureFrom),
+          ),
+      clearActivity: (scope, connectionId) =>
+        store
+          .get(scope.accountId, connectionId)
+          .pipe(
+            Effect.andThen(studioSide.clearActivity(scope, connectionId)),
+            Effect.mapError(failureFrom),
+          ),
       events: Stream.fromPubSub(events),
     });
 

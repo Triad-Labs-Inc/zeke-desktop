@@ -38,6 +38,7 @@ import {
   isCutOffSql,
   isTracelessRunSql,
   makeReadPausedRun,
+  narrowsMode,
   mayLeavePausedWork,
 } from "./studioThreadStates.ts";
 import {
@@ -195,6 +196,8 @@ export const makeRunOps = (args: {
     existing: StudioMessage,
     options: { readonly content?: string | undefined; readonly at: string },
   ) => FinalizeAssistantMessageResult;
+  /** Called right after a save that `onThreadLimitsChanged` is about (`StudioStore.ts`). */
+  readonly onThreadLimitsChanged: () => void;
 }) => {
   const {
     db,
@@ -365,17 +368,20 @@ export const makeRunOps = (args: {
    * A message stopped before its agent got anything was taken back, and leaves
    * the chat with the model and access of the last message that stands, as they
    * are now: they may have been narrowed since. Without one, with several taken
-   * back in any order, it is what stood before the first of them.
+   * back in any order, it is what stood before the first of them. Says whether
+   * that is a narrower mode.
    */
-  const undoTakenBackTargetInTx = (run: StudioRun): void => {
-    if (!isTakenBack(run)) return;
+  const undoTakenBackTargetInTx = (run: StudioRun): boolean => {
+    if (!isTakenBack(run)) return false;
     const sent = listSentRuns(run.chatId);
     const lastStanding = sent.findLastIndex((each) => !isTakenBack(each));
     const at = sent.findIndex(({ runId }) => runId === run.runId);
     const first = sent[lastStanding + 1];
-    if (at <= lastStanding || first === undefined) return;
+    if (at <= lastStanding || first === undefined) return false;
     const before = sent[lastStanding]?.target ?? targetBefore(first);
+    const replaced = getChat(run.chatId)?.lastTarget ?? null;
     updateChatLastTargetStmt.run(before === null ? null : JSON.stringify(before), run.chatId);
+    return narrowsMode(replaced, before);
   };
 
   const getRunSync = (runId: string): StudioRun | undefined => {
@@ -540,7 +546,8 @@ export const makeRunOps = (args: {
           if (input.attachments !== undefined) {
             assertAttachments("run", "attachments", input.attachments);
           }
-          return inStudioTransaction(db, () => {
+          let isNarrowed = false;
+          const started = inStudioTransaction(db, () => {
             const attachments = input.attachments ?? [];
             const origin = input.origin ?? "studio";
             const parentRunId = input.parentRunId ?? null;
@@ -620,10 +627,13 @@ export const makeRunOps = (args: {
             if (origin !== "delegation" && replaced !== targetJson) {
               insertReplacedTargetStmt.run(randomUUID(), runId, replaced, createdAt);
             }
-            updateChatOnStartStmt.run(
+            const lastTarget =
               input.keepLastTarget === true && chat.lastTarget !== null
-                ? JSON.stringify(chat.lastTarget)
-                : targetJson,
+                ? chat.lastTarget
+                : input.target;
+            isNarrowed = narrowsMode(chat.lastTarget, lastTarget);
+            updateChatOnStartStmt.run(
+              JSON.stringify(lastTarget),
               input.clearDraft ? "" : chat.draftText,
               createdAt,
               input.chatId,
@@ -638,6 +648,8 @@ export const makeRunOps = (args: {
               replayed: false,
             };
           });
+          if (isNarrowed) args.onThreadLimitsChanged();
+          return started;
         }),
 
       getRun: (runId: string): StudioRun | undefined => runOp("get_run", () => getRunSync(runId)),
@@ -766,7 +778,8 @@ export const makeRunOps = (args: {
               input.chatStatus,
             );
           }
-          return inStudioTransaction(db, () => {
+          let isNarrowed = false;
+          const finished = inStudioTransaction(db, () => {
             const existing = getRunSync(input.runId);
             if (existing === undefined) {
               throw new StudioNotFoundError({ entity: "run", id: input.runId });
@@ -812,7 +825,7 @@ export const makeRunOps = (args: {
               dbPath,
               requireRow(dbPath, selectRunStmt.get(input.runId), "missing_run_after_finish"),
             );
-            undoTakenBackTargetInTx(run);
+            isNarrowed = undoTakenBackTargetInTx(run);
             const stoppedRun = keepStopOfInTx(existing, run);
             const questionsForPerson =
               input.chatStatus === "archived"
@@ -833,6 +846,8 @@ export const makeRunOps = (args: {
               questionsForPerson,
             };
           });
+          if (isNarrowed) args.onThreadLimitsChanged();
+          return finished;
         }),
 
       updateRunPlan: (runId: string, plan: StudioPlan | null): StudioRun =>
@@ -859,12 +874,15 @@ export const makeRunOps = (args: {
         runOp("update_run_target", () => {
           assertNonEmptyId("run", "runId", runId);
           assertGuard("run", "target", "invalid_run_target", isRunTarget, target);
-          return inStudioTransaction(db, () => {
+          let isNarrowed = false;
+          const saved = inStudioTransaction(db, () => {
             const targetJson = JSON.stringify(target);
+            const before = getRunSync(runId);
             const row = updateRunTargetStmt.get(targetJson, runId);
-            if (row === undefined) {
+            if (row === undefined || before === undefined) {
               throw new StudioNotFoundError({ entity: "run", id: runId });
             }
+            isNarrowed = narrowsMode(before.target, target);
             const updated = decodeRunRow(dbPath, row);
             const latestRow = selectLatestRunIdForChatStmt.get(updated.chatId);
             if (
@@ -872,10 +890,13 @@ export const makeRunOps = (args: {
               latestRow !== undefined &&
               readTextColumn(dbPath, latestRow.run_id, "corrupt_latest_run_id") === updated.runId
             ) {
+              isNarrowed ||= narrowsMode(getChat(updated.chatId)?.lastTarget ?? null, target);
               updateChatLastTargetStmt.run(targetJson, updated.chatId);
             }
             return updated;
           });
+          if (isNarrowed) args.onThreadLimitsChanged();
+          return saved;
         }),
 
       updateRunSuspendedAt: (runId: string, suspendedAt: string | null): StudioRun =>

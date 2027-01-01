@@ -1,8 +1,10 @@
 import type { StudioScope } from "@zeke/shared";
 import { Data, Effect } from "effect";
+import type { ConnectionActivityEnd } from "../../connectionsIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "../studio/store/StudioStore.ts";
 import { scopeKeyOf } from "../studio/studioProjection.ts";
 import type { ConnectedApps } from "./connectedApps.ts";
+import { makeConnectionActivity } from "./connectionActivity.ts";
 import type { ConnectionPorts, UpstreamAnswer } from "./connectionPorts.ts";
 import { signInOf } from "./connectionSignIns.ts";
 import type { Connection, ConnectionStoreService } from "./ConnectionStore.ts";
@@ -16,16 +18,20 @@ import type { RemoteToolCall } from "./remote/remoteCalls.ts";
 /** Its database is closed, and to ask would open it. */
 export class WorkspaceClosed extends Data.TaggedError("WorkspaceClosed") {}
 
+/** How often an app that stays open for weeks deletes what is older than 30 days. */
+const dropsOldEvery = "1 hour";
+
 type Follower = (change: { readonly accountId: string }) => Effect.Effect<void>;
 
 export type StudioConnectionPorts = Effect.Success<ReturnType<typeof makeStudioConnectionPorts>>;
 
 export const makeStudioConnectionPorts = (deps: {
   readonly store: ConnectionStoreService;
-  readonly apps: ConnectedApps;
+  readonly apps: Pick<ConnectedApps, "listTools" | "callTool" | "isTurnedAway" | "statusOf">;
   readonly studio: StudioStoreService;
   /** Whether an unreadable file of the account's was set aside: it may hold connections. */
   readonly hasSetAside: (accountId: string) => Effect.Effect<boolean>;
+  readonly activityEnded: (scope: StudioScope, end: ConnectionActivityEnd) => Effect.Effect<void>;
 }) =>
   Effect.gen(function* () {
     const { store, apps, studio } = deps;
@@ -83,6 +89,19 @@ export const makeStudioConnectionPorts = (deps: {
             Effect.catchTag("ConnectionNotFound", () => Effect.succeed(null)),
           );
     };
+
+    const activity = makeConnectionActivity({
+      store,
+      studio,
+      inOpen,
+      openScopes: () => [...open.values()],
+      ended: deps.activityEnded,
+    });
+    yield* Effect.sleep(dropsOldEvery).pipe(
+      Effect.andThen(activity.dropOld),
+      Effect.forever,
+      Effect.forkIn(serviceScope),
+    );
 
     const send = (call: RemoteToolCall): Effect.Effect<UpstreamAnswer> =>
       apps.callTool(call).pipe(
@@ -182,25 +201,7 @@ export const makeStudioConnectionPorts = (deps: {
             ),
           ),
       },
-      activity: {
-        recordConnectionActivity: (scope, entry) =>
-          store.get(scope.accountId, entry.connectionId).pipe(
-            Effect.andThen(
-              inOpen(
-                scope,
-                // Neither the arguments nor the answer may leave a trace here.
-                studio.recordConnectionActivity(scope, { ...entry, details: [], link: null }),
-              ),
-            ),
-            // Disconnected meanwhile, which has already cleared its activity.
-            Effect.catchTag("ConnectionNotFound", () => Effect.void),
-          ),
-        finishConnectionActivity: (scope, { activityId, outcome, finishedAt }) =>
-          inOpen(
-            scope,
-            studio.finishConnectionActivity(scope, { activityId, outcome, finishedAt }),
-          ),
-      },
+      activity: activity.port,
       workspaces: {
         opened: (scope) =>
           Effect.suspend(() => {
@@ -214,6 +215,8 @@ export const makeStudioConnectionPorts = (deps: {
 
     return {
       ports,
+      readActivity: activity.readPage,
+      clearActivity: activity.clear,
       /** Ends what a change takes away from the agents at work, and has them ask again. */
       tellAgents: (accountId: string) =>
         Effect.forEach([...followers], (follower) => follower({ accountId }), { discard: true }),

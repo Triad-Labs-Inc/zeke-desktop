@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import type { StudioActivityItem, StudioApproval, WorkspacesViewEncoded } from "@zeke/shared";
+import type {
+  StudioActivityItem,
+  StudioApproval,
+  StudioSettings,
+  WorkspacesViewEncoded,
+} from "@zeke/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { connectionLetGo } from "../src/connectionApproval.ts";
 import { App } from "../src/renderer/App.tsx";
@@ -1450,7 +1455,9 @@ describe("Full access and apps", () => {
       expect(request).not.toHaveProperty("fullAccessMayUseApps");
     }
     await user.click(within(consent).getByRole("button", { name: "Yes, go ahead without asking" }));
-    expect(callsTo("letStudioFullAccessUseApps")).toEqual([{ expectedScope: appsScope }]);
+    expect(callsTo("letStudioFullAccessUseApps")).toEqual([
+      { mayUseApps: true, expectedScope: appsScope },
+    ]);
     await waitFor(() => expect(screen.queryByRole("region", { name: title })).toBeNull());
   });
 
@@ -1472,6 +1479,23 @@ describe("Full access and apps", () => {
     await read.answer({ ok: true, data: threadApps() });
     const consent = await screen.findByRole("region", { name: title });
     expect(consent.textContent).toContain("create, change and delete things in Linear");
+  });
+
+  it("says that an app Zeke doesn't know may delete too", async () => {
+    const [linear] = connected;
+    const app = threadApps().connections.find((one) => one.connectionId === linear?.connectionId);
+    if (!linear || !app) throw new Error("no apps");
+    const rota = { connectionId: "rota", appId: null, name: "Rota" } as const;
+    await openThread(fullAccess, {
+      thread: { ...threadApps(), connections: [app, { ...app, ...rota }] },
+      connections: { getConnections: () => overviewOf([linear, { ...linear, ...rota }]) },
+    });
+    const consent = await screen.findByRole("region", { name: title });
+    expect(consent.textContent).toContain(
+      "create and change things in Linear and Rota without asking. " +
+        "Zeke can’t tell which tools of Rota delete things, so agents may delete there too. " +
+        "What you blocked stays blocked.",
+    );
   });
 
   it("takes no press in the moment it appears under the pointer", async () => {
@@ -1507,6 +1531,55 @@ describe("Full access and apps", () => {
     const consent = await screen.findByRole("region", { name: title });
     const heading = within(consent).getByRole("heading");
     await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
+  it("keeps the offer away once a yes was taken back, and a question still leads to it", async () => {
+    const { user } = await openThread(fullAccess, {
+      studio: {
+        letStudioFullAccessUseApps: ({ mayUseApps }) =>
+          ok({ titleModel: "auto", fullAccessMayUseApps: mayUseApps }),
+      },
+    });
+    await user.click(await screen.findByRole("button", { name: "Yes, go ahead without asking" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: title })).toBeNull());
+    const { letFullAccessUseApps } = studioStore.getState().actions;
+    await act(async () => expect(await letFullAccessUseApps(false)).toBe(true));
+    expect(screen.queryByRole("region", { name: title })).toBeNull();
+    await user.click(within(await question()).getByRole("button", { name: "Change" }));
+    expect(await screen.findByRole("region", { name: title })).toBeTruthy();
+  });
+
+  it("shows what was said last, though an earlier yes is answered after it", async () => {
+    const yes = later<StudioAnswer<StudioSettings>>();
+    await openThread(fullAccess, {
+      studio: {
+        letStudioFullAccessUseApps: ({ mayUseApps }) =>
+          mayUseApps ? yes.promise : ok({ titleModel: "auto", fullAccessMayUseApps: false }),
+      },
+    });
+    const { letFullAccessUseApps } = studioStore.getState().actions;
+    const first = letFullAccessUseApps(true);
+    await act(async () => expect(await letFullAccessUseApps(false)).toBe(true));
+    await yes.answer({ ok: true, data: { titleModel: "auto", fullAccessMayUseApps: true } });
+    expect(await first).toBe(true);
+    expect(studioStore.getState().studioSettings.fullAccessMayUseApps).toBe(false);
+    expect(readKeepsAsking(appsScope)).toBe(true);
+  });
+
+  it("keeps another setting that was saved while the yes was on its way", async () => {
+    const yes = later<StudioAnswer<StudioSettings>>();
+    await openThread(fullAccess, {
+      studio: { letStudioFullAccessUseApps: () => yes.promise },
+    });
+    const { letFullAccessUseApps, updateStudioSettings } = studioStore.getState().actions;
+    const saving = letFullAccessUseApps(true);
+    await act(() => updateStudioSettings({ titleModel: "off" }));
+    await yes.answer({ ok: true, data: { titleModel: "auto", fullAccessMayUseApps: true } });
+    expect(await saving).toBe(true);
+    expect(studioStore.getState().studioSettings).toMatchObject({
+      titleModel: "off",
+      fullAccessMayUseApps: true,
+    });
   });
 
   it("does not ask outside Full access", async () => {

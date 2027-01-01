@@ -140,7 +140,8 @@ export const makeSettingsOps = (args: {
   return {
     getSettings: (): StudioSettings => runOp("get_settings", readAll),
 
-    updateSettings: (patch: Partial<StudioSettings>): StudioSettings =>
+    /** `onSaved` runs in the same step as the save, for what must not see one without the other. */
+    updateSettings: (patch: Partial<StudioSettings>, onSaved?: () => void): StudioSettings =>
       runOp("update_settings", () => {
         if (patch.titleModel !== undefined) {
           assertGuard(
@@ -233,7 +234,7 @@ export const makeSettingsOps = (args: {
             patch.maxRunningThreads,
           );
         }
-        return inStudioTransaction(db, () => {
+        const saved = inStudioTransaction(db, () => {
           const at = nowIso();
           if (patch.titleModel !== undefined) {
             upsertSettingStmt.run(titleModelKey, JSON.stringify(patch.titleModel), at);
@@ -295,6 +296,8 @@ export const makeSettingsOps = (args: {
           }
           return readAll();
         });
+        onSaved?.();
+        return saved;
       }),
   };
 };

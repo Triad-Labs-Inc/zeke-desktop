@@ -2,7 +2,7 @@ import type { ConnectionStatus, ConnectionToolState, ConnectionView } from "@zek
 import type { DirectoryApp } from "../../connectionDirectory.ts";
 import type { SeenTool } from "../../connectionsIpc.ts";
 import type { Connection, ConnectionCatalogTool } from "./ConnectionStore.ts";
-import { fingerprintOfTool } from "./connectionTools.ts";
+import { canAgentsTake, fingerprintOfTool } from "./connectionTools.ts";
 import type { RemoteTool } from "./remote/remoteCalls.ts";
 
 /** How Zeke sorts and shows what an app offers. */
@@ -62,7 +62,7 @@ export const stateOf = (
       : "changed";
 
 export const toolViewOf = (
-  { name, title, description, group, fingerprint }: ConnectionCatalogTool,
+  { name, title, description, inputSchema, group, fingerprint }: ConnectionCatalogTool,
   acceptedTools: Readonly<Record<string, string>>,
 ): ConnectionView["tools"][number] => ({
   name,
@@ -71,6 +71,7 @@ export const toolViewOf = (
   group,
   fingerprint,
   state: stateOf({ name, fingerprint }, acceptedTools),
+  ...(canAgentsTake({ name, description, inputSchema }) ? {} : { isUnusable: true as const }),
 });
 
 export const viewOf = (

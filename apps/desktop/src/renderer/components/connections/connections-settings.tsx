@@ -1,4 +1,4 @@
-import { GlobeIcon } from "lucide-react";
+import { GlobeIcon, TriangleAlertIcon } from "lucide-react";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { DirectoryApp } from "../../../connectionDirectory.ts";
 import type { ConnectionSummary } from "../../../connectionsIpc.ts";
@@ -15,10 +15,12 @@ import { AppDetails } from "./app-details.tsx";
 import { ConnectDialog, type ConnectSubject } from "./connect-dialog.tsx";
 import { ConnectedApps } from "./connected-apps.tsx";
 import { ConnectionPage } from "./connection-page.tsx";
-import { FactRow, RowsCard } from "./connection-parts.tsx";
+import { FactRow, QuietNotice, RowsCard } from "./connection-parts.tsx";
 import type { WorkspaceChoice } from "./connection-workspaces-dialog.tsx";
 import { ConnectionsHeading } from "./connections-heading.tsx";
 import { DiscoverApps } from "./discover-apps.tsx";
+import { FullAccessApps } from "./full-access-apps.tsx";
+import { LoadingRows } from "./loading-rows.tsx";
 
 type Tab = "discover" | "connected";
 
@@ -40,6 +42,7 @@ export default function ConnectionsSettings({
   workspaces,
   titleId,
   title,
+  onOpenThread,
 }: {
   controller: ConnectionsController;
   lateRefusal: LateRefusal;
@@ -48,6 +51,8 @@ export default function ConnectionsSettings({
   workspaces: ReadonlyArray<WorkspaceChoice>;
   titleId: string;
   title: RefObject<HTMLHeadingElement | null>;
+  /** Leaves Settings for a thread in Studio. */
+  onOpenThread: (chatId: string) => void;
 }) {
   const { overview, readAt, error, reload } = controller;
   const { say: sayLate, clear: clearLate } = lateRefusal;
@@ -195,6 +200,7 @@ export default function ConnectionsSettings({
           title={title}
           onSignIn={(opener) => signIn(connection, opener)}
           onBack={back}
+          onOpenThread={onOpenThread}
           onEnded={onEnded}
         />
         {dialog}
@@ -245,6 +251,13 @@ export default function ConnectionsSettings({
             <FactRow icon={GlobeIcon} title="You’re offline" detail="Apps can’t be reached." />
           </RowsCard>
         )}
+        {overview?.storage === "unreadable" ? (
+          <QuietNotice
+            icon={TriangleAlertIcon}
+            title="Zeke couldn’t read your saved connections"
+            detail="Connect your apps again. Nothing changed in the apps themselves."
+          />
+        ) : null}
         {error === null ? null : (
           <div className="flex flex-col items-start gap-3">
             <Notice text={error} />
@@ -255,7 +268,7 @@ export default function ConnectionsSettings({
         )}
         <TabsContent value="discover">
           {overview === undefined ? (
-            <Loading isGoing={error === null} />
+            <LoadingRows isGoing={error === null} />
           ) : (
             <DiscoverApps
               overview={overview}
@@ -269,10 +282,18 @@ export default function ConnectionsSettings({
         </TabsContent>
         <TabsContent value="connected">
           {overview === undefined ? (
-            <Loading isGoing={error === null} />
+            <LoadingRows isGoing={error === null} />
           ) : (
             <ConnectedApps
+              fullAccess={
+                <FullAccessApps
+                  scope={scope}
+                  connections={overview.connections}
+                  onRefusedLate={sayLate}
+                />
+              }
               connections={overview.connections}
+              endsWithApp={overview.storage === "ends_with_app"}
               now={readAt}
               query={query}
               scope={scope}
@@ -305,45 +326,5 @@ function News({ text }: { text: string | null }) {
     >
       {said}
     </span>
-  );
-}
-
-const momentMs = 300;
-
-/** The shape of two rows, and only once reading takes longer than a moment. */
-function Loading({ isGoing }: { isGoing: boolean }) {
-  const [isLate, setLate] = useState(false);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setLate(true), momentMs);
-    return () => window.clearTimeout(timer);
-  }, []);
-  if (!isGoing) {
-    return null;
-  }
-  const status = (
-    <span role="status" className="sr-only">
-      {isLate ? "Loading…" : ""}
-    </span>
-  );
-  return !isLate ? (
-    status
-  ) : (
-    <>
-      {status}
-      <RowsCard>
-        {["w-24 w-65", "w-18 w-52"].map((widths) => {
-          const [title, detail] = widths.split(" ");
-          return (
-            <div key={widths} aria-hidden="true" className="flex h-17 items-center gap-3">
-              <span className="size-9 rounded-md bg-inset" />
-              <span className="flex flex-col gap-2">
-                <span className={`h-3 rounded-sm bg-inset ${title ?? ""}`} />
-                <span className={`h-2.5 max-w-full rounded-sm bg-inset ${detail ?? ""}`} />
-              </span>
-            </div>
-          );
-        })}
-      </RowsCard>
-    </>
   );
 }

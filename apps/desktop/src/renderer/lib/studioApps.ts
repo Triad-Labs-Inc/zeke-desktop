@@ -114,14 +114,6 @@ export const appRowOf = (
   return withSwitch(`${access}${waiting}`);
 };
 
-/** "Linear, Notion and Sentry", with the rest counted from the fourth on. */
-export const namesInWords = (names: ReadonlyArray<string>): string => {
-  const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names;
-  return shown.length < 2
-    ? (shown[0] ?? "")
-    : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1) ?? ""}`;
-};
-
 const keepsAskingKey = ({ accountId, workspaceId }: StudioScope) =>
   `zeke.studio.keepAskingAboutApps:${accountId}:${workspaceId}`;
 

@@ -493,6 +493,12 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
           Effect.orElseSucceed(() => "unreachable" as const),
         );
         if (state === "old") return { kind: "again" as const, called: known.called };
+        if (state === "unreachable") {
+          // The app may have ended the sign-in just now, which is another thing to be told.
+          const now = yield* checkKnown(caller, agentToolName);
+          const after = now.kind === "known" ? now.decide("known") : now;
+          if (after.kind === "refused") return after;
+        }
         if (state === "gone" || state === "unreachable") {
           return {
             kind: "refused" as const,

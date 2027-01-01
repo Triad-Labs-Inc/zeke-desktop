@@ -11,6 +11,7 @@ import type {
   StudioAnswer,
   StudioCreateProjectRequest,
   StudioDeleteLibraryFileRequest,
+  StudioLetFullAccessUseAppsRequest,
   StudioMoveChatToProjectRequest,
   StudioMoveFileToProjectRequest,
   StudioSettledChatsView,
@@ -94,6 +95,16 @@ export interface StudioOrganizeService {
   readonly updateSettings: (
     request: StudioUpdateSettingsRequest,
   ) => Effect.Effect<StudioAnswer<StudioSettings>>;
+  /**
+   * Apart from the other settings, so that no general save of them can carry the person's yes.
+   * `onSaved` runs in the same step as the save. Answers with the scope it was saved for.
+   */
+  readonly saveFullAccessMayUseApps: (
+    request: StudioLetFullAccessUseAppsRequest,
+    onSaved: () => void,
+  ) => Effect.Effect<
+    StudioAnswer<{ readonly scope: StudioScope; readonly settings: StudioSettings }>
+  >;
 }
 
 export const makeStudioOrganizeOps = (deps: {
@@ -406,9 +417,6 @@ export const makeStudioOrganizeOps = (deps: {
               ...(request.fullAccessMayEditPersonal !== undefined
                 ? { fullAccessMayEditPersonal: request.fullAccessMayEditPersonal }
                 : {}),
-              ...(request.fullAccessMayUseApps !== undefined
-                ? { fullAccessMayUseApps: request.fullAccessMayUseApps }
-                : {}),
             }),
           );
           if (updated.ok) {
@@ -419,6 +427,20 @@ export const makeStudioOrganizeOps = (deps: {
             ]);
           }
           return updated;
+        }),
+      ),
+
+    saveFullAccessMayUseApps: ({ mayUseApps, expectedScope }, onSaved) =>
+      withActiveScope(expectedScope, (scope) =>
+        Effect.gen(function* () {
+          const saved = yield* runStoreAnswer(
+            scope,
+            store.updateSettings(scope, { fullAccessMayUseApps: mayUseApps }, onSaved),
+          );
+          if (!saved.ok) return saved;
+          const settings = saved.data;
+          yield* projection.emitScopePatches(scope, [{ kind: "settings_changed", settings }]);
+          return { ok: true as const, data: { scope, settings } };
         }),
       ),
   };

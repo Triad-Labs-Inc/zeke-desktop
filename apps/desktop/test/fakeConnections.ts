@@ -5,6 +5,7 @@ import type {
   ConnectionsAnswer,
   ConnectionsNotice,
   ConnectionsOverview,
+  ConnectionsStorage,
   ConnectionsZekeApi,
   ConnectionToolEncoded,
 } from "../src/connectionsIpc.ts";
@@ -89,6 +90,14 @@ export function fakeConnectionsApi({ connections = {} }: FakeConnectionsOptions)
     disconnectConnection: async (...args) => {
       record("disconnectConnection", args);
       return (await connections.disconnectConnection?.(...args)) ?? off;
+    },
+    readConnectionActivity: async (...args) => {
+      record("readConnectionActivity", args);
+      return (await connections.readConnectionActivity?.(...args)) ?? off;
+    },
+    clearConnectionActivity: async (...args) => {
+      record("clearConnectionActivity", args);
+      return (await connections.clearConnectionActivity?.(...args)) ?? off;
     },
     onConnectionsNotice: (listener) => {
       listeners.add(listener);
@@ -176,5 +185,12 @@ export const linearApp: DirectoryApp = {
 export const overviewOf = (
   connections: ReadonlyArray<ConnectionEncoded>,
   apps: ReadonlyArray<DirectoryApp> = [...readyApps, linearApp],
+  storage: ConnectionsStorage = connections.some((one) => one.endsWithApp)
+    ? "ends_with_app"
+    : "kept",
 ): ConnectionsAnswer<ConnectionsOverview> =>
-  answered({ connections: connections.map(summaryOf), apps });
+  answered({
+    connections: connections.map(summaryOf),
+    apps,
+    storage,
+  });

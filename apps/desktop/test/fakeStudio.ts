@@ -1337,9 +1337,6 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         ...(request.fullAccessMayEditPersonal !== undefined
           ? { fullAccessMayEditPersonal: request.fullAccessMayEditPersonal }
           : {}),
-        ...(request.fullAccessMayUseApps !== undefined
-          ? { fullAccessMayUseApps: request.fullAccessMayUseApps }
-          : {}),
       };
       currentSnapshot = { ...currentSnapshot, settings };
       return Promise.resolve<StudioAnswer<StudioSettings>>({ ok: true, data: settings });

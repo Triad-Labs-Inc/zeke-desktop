@@ -171,6 +171,8 @@ export interface ConnectionActivityPort {
       readonly activityId: string;
       readonly outcome: ConnectionActivityOutcome;
       readonly finishedAt: string;
+      /** For a failure without an answer. */
+      readonly details: ConnectionActivityEntry["details"];
     },
     answer: UpstreamAnswer | null,
   ) => Effect.Effect<unknown, PortError>;

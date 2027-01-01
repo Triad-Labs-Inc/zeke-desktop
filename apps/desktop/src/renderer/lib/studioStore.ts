@@ -23,6 +23,7 @@ import type {
   StudioZekeApi,
 } from "../../studioIpc.ts";
 import { withHiddenShown } from "./shownText.ts";
+import { readKeepsAsking, writeKeepsAsking } from "./studioApps.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import { createStudioCodebaseActions } from "./studioCodebaseActions.ts";
 import { createStudioOrganizeActions } from "./studioOrganizeActions.ts";
@@ -176,6 +177,7 @@ export const createStudioStore = (
   let capabilitiesRequestSeq = 0;
   let capabilitiesVersion = 0;
   let handoffPreviewSeq = 0;
+  let fullAccessUseAppsTurn = 0;
 
   return createStore<StudioStoreSlice>((set, get) => {
     const syncMainVisibility = () => {
@@ -328,7 +330,13 @@ export const createStudioStore = (
       readonly fallbackError: string;
       readonly run: (api: StudioZekeApi, scope: StudioScope) => Promise<StudioAnswer<T>>;
       readonly onSuccess?: (data: T) => void;
+      /**
+       * Takes the reason where the person acted elsewhere than in Studio, which then shows none.
+       * Told also once another workspace is open.
+       */
+      readonly onFailed?: ((message: string) => void) | undefined;
     }): Promise<void> => {
+      const fail = options.onFailed ?? ((actionError: string) => set({ actionError }));
       const api = getApi();
       const state = get();
       if (api === undefined || state.scope === null) {
@@ -341,11 +349,14 @@ export const createStudioStore = (
       }
       try {
         const answer = await options.run(api, state.scope);
-        if (get().scopeGeneration !== gen) {
+        const isStillOpen = get().scopeGeneration === gen;
+        if (!answer.ok) {
+          if (isStillOpen || options.onFailed !== undefined) {
+            fail(answer.message);
+          }
           return;
         }
-        if (!answer.ok) {
-          set({ actionError: answer.message });
+        if (!isStillOpen) {
           return;
         }
         if (options.onSuccess !== undefined) {
@@ -354,8 +365,8 @@ export const createStudioStore = (
           set({ actionError: null });
         }
       } catch {
-        if (get().scopeGeneration === gen) {
-          set({ actionError: options.fallbackError });
+        if (get().scopeGeneration === gen || options.onFailed !== undefined) {
+          fail(options.fallbackError);
         }
       } finally {
         if (busy && get().scopeGeneration === gen) {
@@ -482,6 +493,7 @@ export const createStudioStore = (
           nextScope !== null ? readDefaultPermissionMode(nextScope) : "supervised";
         const fullAccessAcknowledged =
           nextScope !== null ? readFullAccessAcknowledged(nextScope) : false;
+        const keepsAskingAboutApps = nextScope !== null && readKeepsAsking(nextScope);
         const onboardingCompleted = nextScope !== null ? readOnboardingCompleted(nextScope) : false;
         const scoped = initialScopedFields();
         const initialChoice =
@@ -510,6 +522,7 @@ export const createStudioStore = (
           lastModels,
           defaultPermissionMode,
           fullAccessAcknowledged,
+          keepsAskingAboutApps,
           onboardingCompleted,
           selectedPermissionMode: newChatPermissionMode({
             defaultPermissionMode,
@@ -1701,17 +1714,33 @@ export const createStudioStore = (
         return isSaved;
       },
 
-      letFullAccessUseApps: async () => {
+      letFullAccessUseApps: async (mayUseApps, onFailed) => {
+        const turn = ++fullAccessUseAppsTurn;
         let isSaved = false;
         await runScopedAction({
           fallbackError: "Could not save that. Try again.",
-          run: (api, scope) => api.letStudioFullAccessUseApps({ expectedScope: scope }),
-          onSuccess: (studioSettings) => {
+          run: (api, scope) => api.letStudioFullAccessUseApps({ mayUseApps, expectedScope: scope }),
+          onSuccess: ({ fullAccessMayUseApps }) => {
             isSaved = true;
-            set({ studioSettings });
+            // A yes is answered only once what waited was let go, and may be taken back by then.
+            if (turn !== fullAccessUseAppsTurn) return;
+            // The rest of the answer may be as old, and other settings saved since.
+            set(({ studioSettings }) => ({
+              studioSettings: { ...studioSettings, fullAccessMayUseApps },
+            }));
+            // Taken back is a no as well: the next question must not bring the offer along.
+            get().actions.setKeepsAskingAboutApps(!mayUseApps);
           },
+          onFailed,
         });
         return isSaved;
+      },
+
+      setKeepsAskingAboutApps: (keepsAskingAboutApps) => {
+        const { scope } = get();
+        if (scope === null) return;
+        writeKeepsAsking(scope, keepsAskingAboutApps);
+        set({ keepsAskingAboutApps });
       },
 
       tryHeldRunNow: async (runId) => {

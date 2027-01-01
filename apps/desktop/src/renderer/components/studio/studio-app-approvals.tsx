@@ -23,12 +23,12 @@ import {
   connectionQuestionEndOf,
 } from "../../../connectionApproval.ts";
 import type { StudioThreadConnectionActivity, ThreadConnection } from "../../../studioIpc.ts";
+import { fullAccessReachOf, fullAccessWords } from "../../lib/fullAccessApps.ts";
 import { formatTime } from "../../lib/messageGroups.ts";
 import { usePressInPlace } from "../../lib/pressInPlace.ts";
 import { type ShownField, shownFieldsOf, withHiddenShown } from "../../lib/shownText.ts";
 import {
   isAppUsable,
-  namesInWords,
   type StudioApps,
   StudioAppsContext,
   summaryIn,
@@ -40,6 +40,7 @@ import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
 import { focusStudioMessageBox } from "../../lib/studioThreadStart.ts";
 import { cn } from "../../lib/utils.ts";
 import { ConnectionMark } from "../connections/connection-mark.tsx";
+import { FullAccessReachWords } from "../connections/full-access-reach-words.tsx";
 import { Button } from "../ui/button.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
 import { StudioApprovalCard } from "./studio-approval-card.tsx";
@@ -515,49 +516,34 @@ function FullAccessConsent({ apps }: { readonly apps: StudioApps }) {
   const allow = useStudioStore((s) => s.actions.letFullAccessUseApps);
   const { isBusy, answer } = useOneAnswer();
   const box = useRef<HTMLElement>(null);
-  const concerned = apps.thread?.connections.flatMap((app) =>
-    app.isOutsideWorkspace || app.stillAsksInFullAccess
-      ? []
-      : [{ name: app.name, access: summaryIn(apps.overview, app.connectionId)?.access }],
+  const reach = fullAccessReachOf(
+    apps.thread?.connections.map((app) => ({
+      ...app,
+      access: summaryIn(apps.overview, app.connectionId)?.access,
+    })),
   );
-  // Until all of it is read, the words would say less than what the person agrees to.
-  const isRead = concerned?.every(({ access }) => access !== undefined) === true;
-  const isShown = isRead && !apps.keepsAsking;
+  const isShown = reach !== null && !apps.keepsAsking;
   usePressInPlace(box, isShown);
   if (!isShown) return null;
-  const covered = concerned.flatMap(({ name, access }) =>
-    access !== undefined && Object.values(access).some((each) => each === "ask" || each === "mixed")
-      ? [{ name, access }]
-      : [],
-  );
-  const names = Array.from(new Set(covered.map(({ name }) => name)));
-  const deletes = covered.some(
-    ({ access }) => access.delete === "ask" || access.delete === "mixed",
-  );
   return (
     <section
       ref={box}
       data-studio-app-consent=""
-      aria-label="Let Full access cover your apps too?"
+      aria-label={fullAccessWords.title}
       className={cn(studioStrongCardClass, "flex flex-col gap-3 px-4.5 py-4")}
     >
       <div className="flex flex-col gap-1">
         <h2 tabIndex={-1} className={cn("outline-hidden", studioCardTitleClass)}>
-          Let Full access cover your apps too?
+          {fullAccessWords.title}
         </h2>
         <p className="text-sm wrap-anywhere text-foreground">
-          Agents could then {deletes ? "create, change and delete" : "create and change"} things in{" "}
-          <bdi>{names.length === 0 ? "your apps" : namesInWords(names)}</bdi> without asking. What
-          you blocked stays blocked.
+          <FullAccessReachWords reach={reach} />
         </p>
       </div>
-      <p className={studioCardDetailClass}>
-        Applies to every thread with Full access, also to what waits now. You can still make one app
-        ask, in Connections.
-      </p>
+      <p className={studioCardDetailClass}>{fullAccessWords.where}</p>
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" disabled={isBusy} onClick={() => void answer(allow)}>
-          Yes, go ahead without asking
+        <Button type="button" disabled={isBusy} onClick={() => void answer(() => allow(true))}>
+          {fullAccessWords.yes}
         </Button>
         <Button
           type="button"

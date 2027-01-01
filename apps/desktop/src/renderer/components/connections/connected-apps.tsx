@@ -20,7 +20,9 @@ const wordsOfUse = ({ lastUsedAt }: ConnectionSummary, now: number) =>
 
 /** The apps the person connected (boards 6 and 20): those that wait for them, then those at work. */
 export function ConnectedApps({
+  fullAccess,
   connections,
+  endsWithApp,
   now,
   query,
   scope,
@@ -30,7 +32,11 @@ export function ConnectedApps({
   onDiscover,
   onAddLink,
 }: {
+  /** The switch for all of them, under them while there are any. */
+  fullAccess: ReactNode;
   connections: ReadonlyArray<ConnectionSummary>;
+  /** This computer has no safe place for sign-ins. */
+  endsWithApp: boolean;
   now: number;
   query: string;
   scope: ConnectionsScope;
@@ -42,8 +48,20 @@ export function ConnectedApps({
   onAddLink: () => void;
 }) {
   const wanted = query.trim().toLowerCase();
+  const signInAgain = endsWithApp ? (
+    <QuietNotice
+      icon={ShieldIcon}
+      title="You’ll sign in again after you quit Zeke"
+      detail="Secure storage isn’t available here, so Zeke keeps sign-ins only while it’s open."
+    />
+  ) : null;
   if (connections.length === 0) {
-    return <NothingConnected onDiscover={onDiscover} />;
+    return (
+      <div className="flex flex-col gap-7">
+        {signInAgain}
+        <NothingConnected onDiscover={onDiscover} />
+      </div>
+    );
   }
   const found = connections.filter((one) => one.name.toLowerCase().includes(wanted));
   if (found.length === 0) {
@@ -56,13 +74,7 @@ export function ConnectedApps({
   const isCompact = working.length > mostInFull;
   return (
     <div className="flex flex-col gap-7">
-      {connections.some((one) => one.endsWithApp) ? (
-        <QuietNotice
-          icon={ShieldIcon}
-          title="You’ll sign in again after you quit Zeke"
-          detail="Secure storage isn’t available here, so Zeke keeps sign-ins only while it’s open."
-        />
-      ) : null}
+      {signInAgain}
       {waiting.length === 0 ? null : (
         <ConnectionGroup title="Needs you">
           <RowsCard>
@@ -119,6 +131,7 @@ export function ConnectedApps({
           )}
         </ConnectionGroup>
       )}
+      {fullAccess}
       <p className="text-detail leading-5 text-muted-foreground">
         GitHub isn’t here on purpose. Studio uses the gh sign-in already on this computer. Slack is
         under Workspace settings.

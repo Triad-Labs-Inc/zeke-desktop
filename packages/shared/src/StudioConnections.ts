@@ -93,6 +93,8 @@ export const ConnectionToolView = Schema.Struct({
   state: ConnectionToolStateSchema,
   /** What was looked at, so a choice counts only for the tool that was on the screen. */
   fingerprint: Fingerprint,
+  /** No agent can be given it: model providers refuse a tool described this way. */
+  isUnusable: Schema.optionalKey(Schema.Literal(true)),
 });
 export type ConnectionToolView = typeof ConnectionToolView.Type;
 

@@ -163,10 +163,20 @@ const isUsableSchema = (schema: Readonly<Record<string, unknown>>): boolean => {
   return Buffer.byteLength(JSON.stringify(schema), "utf8") <= connectionLimits.maxToolSchemaBytes;
 };
 
-const isListable = (tool: OfferedTool): boolean =>
+/** By the schema itself, which stays the same object for as long as the app's list does. */
+const usableSchemas = new WeakMap<object, boolean>();
+
+const isKnownUsable = (schema: OfferedTool["inputSchema"]): boolean => {
+  const known = usableSchemas.get(schema) ?? isUsableSchema(schema);
+  usableSchemas.set(schema, known);
+  return known;
+};
+
+/** Settings shows the others as tools that agents can't use, and no thread is given them. */
+export const canAgentsTake = (tool: OfferedTool): boolean =>
   tool.name.length <= connectionLimits.maxToolNameLength &&
   tool.description.length <= connectionLimits.maxToolDescriptionLength &&
-  isUsableSchema(tool.inputSchema);
+  isKnownUsable(tool.inputSchema);
 
 /** An app that may be used in the thread, with what it offers now. */
 export interface UsableConnection {
@@ -219,7 +229,7 @@ export const listConnectionTools = (
       offered === undefined ||
       connectionRuleOf(connection.rules, named.tool) === "block" ||
       toolStateOf(offered, named.tool) !== "known" ||
-      !isListable(offered)
+      !canAgentsTake(offered)
     ) {
       return [];
     }

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { ConnectionToolResponse, StudioPermissionMode } from "@zeke/shared";
-import { Context, Effect, Fiber, Layer } from "effect";
+import { Context, Deferred, Effect, Fiber, Layer } from "effect";
 import { afterEach, vi } from "vitest";
 import type {
   ConnectedApp,
@@ -81,10 +81,32 @@ const makeWorld = (hasApps = true, portTimeoutMillis = 5_000) => {
         Effect.map((settings) => settings.fullAccessMayUseApps === true),
       ),
   };
-  const connections = { ...outside.ports, directory, portTimeoutMillis };
+  /** Done once, between a check and the call it lets through. */
+  const between: { work: Effect.Effect<unknown> | undefined } = { work: undefined };
+  const { activity } = outside.ports;
+  /** Done once settings are saved, before Studio goes on. */
+  const saved: { work: Effect.Effect<unknown> } = { work: Effect.void };
+  const connections = {
+    ...outside.ports,
+    directory,
+    portTimeoutMillis,
+    activity: {
+      ...activity,
+      recordConnectionActivity: (...entry: Parameters<typeof activity.recordConnectionActivity>) =>
+        Effect.suspend(() => {
+          const { work } = between;
+          between.work = undefined;
+          return work ?? Effect.void;
+        }).pipe(Effect.andThen(activity.recordConnectionActivity(...entry))),
+    },
+  };
   const harness = makeStudioHarness({
     adapters: () => [adapter],
     ...(hasApps ? { connections } : {}),
+    wrapStore: (real) => ({
+      updateSettings: (...change) =>
+        real.updateSettings(...change).pipe(Effect.tap(() => Effect.suspend(() => saved.work))),
+    }),
   });
   const toolsOf = (runId: string) =>
     waitForEffect(() => Effect.sync(() => runs.some((run) => run.runId === runId))).pipe(
@@ -112,7 +134,16 @@ const makeWorld = (hasApps = true, portTimeoutMillis = 5_000) => {
       }),
     ),
   );
-  return { harness: { ...harness, layer }, outside, keychain, runs, toolsOf, change };
+  return {
+    harness: { ...harness, layer },
+    outside,
+    keychain,
+    between,
+    saved,
+    runs,
+    toolsOf,
+    change,
+  };
 };
 
 const openQuestion = (runId: string) =>
@@ -380,7 +411,10 @@ describe("connected apps in Studio", () => {
       void tools?.call("stripe_create", {}, signal).catch(() => undefined);
       const open = store.listApprovals(scopeA, { runId, pendingOnly: true });
       yield* waitForEffect(() => open.pipe(Effect.map(({ length }) => length === 2)));
-      const agreed = yield* studio.letFullAccessUseApps({ expectedScope: scopeA });
+      const agreed = yield* studio.letFullAccessUseApps({
+        mayUseApps: true,
+        expectedScope: scopeA,
+      });
       assert.isTrue(agreed.ok && agreed.data.fullAccessMayUseApps === true);
       const answer = yield* Effect.promise(async () => waiting);
       assert.isTrue(answer?.ok);
@@ -391,6 +425,70 @@ describe("connected apps in Studio", () => {
       yield* waitForEffect(() => open.pipe(Effect.map(({ length }) => length === 1)));
       const [left] = yield* open;
       assert.isTrue(left?.title.startsWith("stripe"));
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.live("asks again once the person took it back, also for a call that had not left yet", () => {
+    const { harness, outside, between, toolsOf } = makeWorld();
+    outside.state.reply = () => answered("made");
+    return Effect.gen(function* () {
+      const studio = yield* Studio;
+      const store = yield* StudioStore;
+      const allow = (mayUseApps: boolean) =>
+        studio.letFullAccessUseApps({ mayUseApps, expectedScope: scopeA });
+      assert.isTrue((yield* allow(true)).ok);
+      const runId = yield* start("free", "full_access");
+      const tools = yield* toolsOf(runId);
+      const { signal } = new AbortController();
+      const call = (n: number) => tools?.call("linear_create", { n }, signal);
+      assert.isTrue((yield* Effect.promise(async () => call(1)))?.ok);
+      assert.strictEqual(outside.state.sent.length, 1);
+
+      between.work = allow(false);
+      const caught = call(2);
+      const question = yield* openQuestion(runId);
+      assert.strictEqual(outside.state.sent.length, 1);
+      assert.isFalse((yield* store.getSettings(scopeA)).fullAccessMayUseApps);
+      yield* studio.decideApproval({ runId, approvalId: question, decision: "approved" });
+      assert.isTrue((yield* Effect.promise(async () => caught))?.ok);
+
+      call(3)?.catch(() => undefined);
+      yield* openQuestion(runId);
+      assert.strictEqual(outside.state.sent.length, 2);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.live("lets no call leave once a yes is taken back, though it was checked before", () => {
+    const { harness, outside, between, saved, toolsOf } = makeWorld();
+    outside.state.reply = () => answered("made");
+    return Effect.gen(function* () {
+      const studio = yield* Studio;
+      const store = yield* StudioStore;
+      const allow = (mayUseApps: boolean) =>
+        studio.letFullAccessUseApps({ mayUseApps, expectedScope: scopeA });
+      yield* allow(true);
+      const runId = yield* start("free", "full_access");
+      const tools = yield* toolsOf(runId);
+      const isChecked = yield* Deferred.make<void>();
+      const mayLeave = yield* Deferred.make<void>();
+      between.work = Deferred.succeed(isChecked, undefined).pipe(
+        Effect.andThen(Deferred.await(mayLeave)),
+      );
+      tools?.call("linear_create", {}, new AbortController().signal).catch(() => undefined);
+      yield* Deferred.await(isChecked);
+      // Saved, and nothing else done yet: the call goes on right now, and comes to its end.
+      const open = store.listApprovals(scopeA, { runId, pendingOnly: true });
+      saved.work = Deferred.succeed(mayLeave, undefined).pipe(
+        Effect.andThen(
+          waitForEffect(() =>
+            open.pipe(Effect.map(({ length }) => length + outside.state.sent.length === 1)),
+          ),
+        ),
+        Effect.orDie,
+      );
+      assert.isTrue((yield* allow(false)).ok);
+      assert.strictEqual(outside.state.sent.length, 0);
+      assert.strictEqual((yield* open).length, 1);
     }).pipe(Effect.provide(harness.layer));
   });
 
@@ -425,10 +523,15 @@ describe("connected apps in Studio", () => {
       yield* openQuestion(runId);
       keychain.isStuck = true;
       let isAgreed = false;
-      const agreeing = yield* studio.letFullAccessUseApps({ expectedScope: scopeA }).pipe(
-        Effect.tap(() => Effect.sync(() => (isAgreed = true))),
-        Effect.forkChild,
-      );
+      const agreeing = yield* studio
+        .letFullAccessUseApps({
+          mayUseApps: true,
+          expectedScope: scopeA,
+        })
+        .pipe(
+          Effect.tap(() => Effect.sync(() => (isAgreed = true))),
+          Effect.forkChild,
+        );
       const settings = store.getSettings(scopeA);
       yield* waitForEffect(() =>
         settings.pipe(Effect.map((now) => now.fullAccessMayUseApps === true)),
@@ -483,10 +586,12 @@ describe("connected apps in Studio", () => {
         add({ projectId: "../other", connectionId: "linear" }),
         allow({ runId: "run-1" }),
         goAhead(null),
+        goAhead({ expectedScope: scopeA }),
+        goAhead({ mayUseApps: "yes", expectedScope: scopeA }),
         // Well formed, but the person has moved to another workspace meanwhile.
         set({ ...thread, isOn: false, expectedScope: scopeB }),
         read({ chatId: null, projectId: null, expectedScope: scopeB }),
-        goAhead({ expectedScope: scopeB }),
+        goAhead({ mayUseApps: true, expectedScope: scopeB }),
       ]);
       assert.deepStrictEqual(
         refused.map(({ ok }) => ok),
@@ -494,6 +599,26 @@ describe("connected apps in Studio", () => {
       );
       const { fullAccessMayUseApps } = yield* (yield* StudioStore).getSettings(scopeA);
       assert.isNotTrue(fullAccessMayUseApps);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("lets no general save of the settings say whether Full access covers the apps", () => {
+    const { harness } = makeWorld();
+    return Effect.gen(function* () {
+      const handlers = yield* makeStudioIpcHandlers;
+      const settings = (yield* StudioStore).getSettings(scopeA);
+      const update = (fullAccessMayUseApps: boolean) =>
+        handlers[StudioIpcChannel.updateStudioSettings]({
+          copyPrivateFiles: true,
+          fullAccessMayUseApps,
+          expectedScope: scopeA,
+        });
+      yield* update(true);
+      assert.isFalse((yield* settings).fullAccessMayUseApps);
+      const allow = handlers[StudioIpcChannel.letStudioFullAccessUseApps];
+      assert.isTrue((yield* allow({ mayUseApps: true, expectedScope: scopeA })).ok);
+      yield* update(false);
+      assert.isTrue((yield* settings).fullAccessMayUseApps);
     }).pipe(Effect.provide(harness.layer));
   });
 });

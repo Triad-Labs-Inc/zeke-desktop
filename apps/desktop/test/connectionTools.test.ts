@@ -2,6 +2,7 @@ import { connectionLimits, GatewayTool, listedAppRules, unlistedAppRules } from 
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  canAgentsTake,
   fingerprintOfTool,
   listConnectionTools,
   maxAgentToolNameLength,
@@ -196,6 +197,8 @@ describe("the tools a thread is given", () => {
       usable("c1", offered),
     ]);
     expect(tools.map(({ name }) => name)).toEqual([expect.stringMatching(/^linear_find_/)]);
+    // The person sees which those are.
+    expect([...bad, read].map(canAgentsTake)).toEqual([...bad.map(() => false), true]);
   });
 
   it("takes a tool whose properties go by a schema's own words, or are a choice of several", () => {

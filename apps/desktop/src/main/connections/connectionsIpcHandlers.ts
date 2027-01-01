@@ -6,12 +6,14 @@ import {
   ConnectionToolView,
   ConnectionView,
   RemoteConnectionServer,
+  StudioIsoTimestamp,
   StudioNonEmptyId,
   WorkspaceId,
 } from "@zeke/shared";
 import { connectionLimits } from "@zeke/shared/connectionRules";
 import { Context, Effect, Layer, Option, Schema, Stream } from "effect";
 import type {
+  ConnectionActivityPage,
   ConnectionEncoded,
   ConnectionsAnswer,
   ConnectionsOverview,
@@ -41,6 +43,7 @@ export const connectionsNotices = {
   elsewhere: "You are in another workspace now. Try again.",
   notLoaded: "Zeke could not load this. Try again in a moment.",
   notSaved: "Zeke could not save that. Try again in a moment.",
+  notCleared: "Zeke could not clear that. Try again in a moment.",
   notStarted: "Zeke could not start that. Try again in a moment.",
   notALink: "That is not a link Zeke can use. It starts with https://.",
   unreachable: "The app did not answer. Try again in a moment.",
@@ -114,6 +117,15 @@ const decodeWorkspaces = Schema.decodeUnknownOption(
 );
 const decodeRule = Schema.decodeUnknownOption(Schema.Struct({ ...One, change: RuleChange }));
 
+const decodeActivity = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...One,
+    before: Schema.NullOr(
+      Schema.Struct({ startedAt: StudioIsoTimestamp, activityId: StudioNonEmptyId }),
+    ),
+  }),
+);
+
 const encodeView = Schema.encodeSync(ConnectionView);
 
 type Answers<Value> = (input: unknown) => Effect.Effect<ConnectionsAnswer<Value>>;
@@ -131,6 +143,8 @@ export interface ConnectionsIpcHandlers {
   readonly [IpcChannel.setConnectionStillAsks]: Answers<ConnectionEncoded>;
   readonly [IpcChannel.tryConnectionAgain]: Answers<ConnectionEncoded>;
   readonly [IpcChannel.disconnectConnection]: Answers<null>;
+  readonly [IpcChannel.readConnectionActivity]: Answers<ConnectionActivityPage>;
+  readonly [IpcChannel.clearConnectionActivity]: Answers<null>;
 }
 
 const problem = (message: string) => ({ status: "error", message }) as const;
@@ -251,15 +265,16 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
       return workspaceIds.every((id) => listed.some((workspace) => workspace.id === id));
     });
 
-  const { notLoaded, notSaved, notStarted, foundChanged } = connectionsNotices;
+  const { notLoaded, notCleared, notSaved, notStarted, foundChanged } = connectionsNotices;
   const handlers: ConnectionsIpcHandlers = {
     [IpcChannel.getConnections]: answer(decodeNamed, notLoaded, (scope) =>
       Effect.map(
-        Effect.all([connections.list(scope), connections.directory]),
-        ([list, apps]): ConnectionsAnswer<ConnectionsOverview> =>
+        Effect.all([connections.list(scope), connections.directory, connections.storage(scope)]),
+        ([list, apps, storage]): ConnectionsAnswer<ConnectionsOverview> =>
           done({
             connections: list.map((view) => summaryOf(encodeView(view))),
             apps: apps.filter((app) => app.isReady),
+            storage,
           }),
       ),
     ),
@@ -351,6 +366,15 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
     ),
     [IpcChannel.disconnectConnection]: answer(decodeOne, notSaved, (scope, { connectionId }) =>
       connections.disconnect(scope, connectionId).pipe(nothing),
+    ),
+    [IpcChannel.readConnectionActivity]: answer(
+      decodeActivity,
+      notLoaded,
+      (scope, { connectionId, before }) =>
+        connections.readActivity(scope, connectionId, before).pipe(Effect.map(done)),
+    ),
+    [IpcChannel.clearConnectionActivity]: answer(decodeOne, notCleared, (scope, { connectionId }) =>
+      connections.clearActivity(scope, connectionId).pipe(nothing),
     ),
   };
   return handlers;

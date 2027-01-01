@@ -204,6 +204,8 @@ export const makeThreadOps = (args: {
     fromChatId: string,
     codebaseId: string,
   ) => void;
+  /** Called right after a save that `onThreadLimitsChanged` is about (`StudioStore.ts`). */
+  readonly onThreadLimitsChanged: () => void;
 }) => {
   const { db, dbPath, runOp, readThreads, getChat, addThreadMessageInTx, placeInTx } = args;
 
@@ -460,7 +462,8 @@ export const makeThreadOps = (args: {
       runOp("reparent_chat", () => {
         assertNonEmptyId("chat", "chatId", chatId);
         assertNullableId("chat", "parentChatId", parentChatId);
-        return inStudioTransaction(db, () => {
+        let isMoved = false;
+        const result = inStudioTransaction(db, () => {
           const chat = requireLiveChat(chatId);
           const move = (
             place: Pick<StudioChatPlace, "parentChatId" | "rootChatId">,
@@ -474,6 +477,7 @@ export const makeThreadOps = (args: {
                 : args.handQuestionsToPersonInTx(chat.parentChatId, chatId);
             const keepTreeCount = args.keepTreeCountInTx(chatId);
             const placed = placeInTx(chatId, place);
+            isMoved = true;
             keepTreeCount();
             if (place.parentChatId !== null) {
               args.takeHeldBackAlongInTx(chatId, place.parentChatId);
@@ -498,6 +502,8 @@ export const makeThreadOps = (args: {
             ? move({ parentChatId, rootChatId: studioChatRootId(parent) })
             : { chat, descendants: [], questionsForPerson: [], reports: [], refused };
         });
+        if (isMoved) args.onThreadLimitsChanged();
+        return result;
       }),
 
     /** For each main thread an agent started: the thread whose agent did, while that is there. */
