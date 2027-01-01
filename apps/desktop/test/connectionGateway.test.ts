@@ -314,6 +314,27 @@ describe("an agent that stops waiting", () => {
     expect(eventsOf(await (await kept).text())).toHaveLength(1);
   });
 
+  it.each(["application/json, text/event-stream", "application/json"])(
+    "hears nothing more of a call it cancels while nobody knows yet whose it is (%s)",
+    async (accept) => {
+      const { bridge, calls } = makeBridge();
+      const checks: Array<(refusal: string | null) => void> = [];
+      const gateway = await start(bridge, {
+        refusalFor: () => new Promise((resolve) => checks.push(resolve)),
+      });
+      for (const refusal of ["That turn is over.", null]) {
+        const response = post(gateway, callOf(1), { headers: { Accept: accept } });
+        await waitFor(() => checks.length === 1);
+        await post(gateway, { method: "notifications/cancelled", params: { requestId: 1 } });
+        // The check is still under way: the answer ends without it.
+        expect(eventsOf(await (await response).text())).toEqual([]);
+        checks.pop()?.(refusal);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(calls).toEqual([]);
+    },
+  );
+
   it("ends no call when it doesn't say which", async () => {
     const { bridge, calls } = makeBridge();
     const gateway = await start(bridge);

@@ -219,10 +219,16 @@ export const startConnectionGateway = async (
     let isAccepted = false;
     const tellCallerListChanged = () =>
       isAccepted && !gone.signal.aborted && stream.notify(listChanged);
-    openCalls.set(callKey, { cancel: onClose, tellListChanged: tellCallerListChanged });
+    // MCP wants no answer to a call that was cancelled, and whoever waits for one goes at once.
+    const cancel = () => {
+      gone.abort();
+      stream.end();
+    };
+    openCalls.set(callKey, { cancel, tellListChanged: tellCallerListChanged });
 
     const respond = async (): Promise<unknown> => {
       const refusal = (await caller?.refusalFor?.(meta)) ?? null;
+      gone.signal.throwIfAborted();
       const isLive = caller !== undefined && run === caller && caller.signal?.aborted !== true;
       if (!isLive || refusal !== null) {
         return failure("not_found", refusal ?? "This run is no longer active.");
@@ -240,18 +246,15 @@ export const startConnectionGateway = async (
     try {
       stream.finish(answer(await respond()));
     } catch {
-      // MCP wants no answer to a call that was cancelled.
-      if (gone.signal.aborted) stream.end();
-      else {
-        stream.finish(
-          answer(
-            failure(
-              "outcome_unknown",
-              "This run ended before the app's answer came, so the call may or may not have gone through. Look in the app before you call it again.",
-            ),
+      // Goes nowhere when the client left or cancelled.
+      stream.finish(
+        answer(
+          failure(
+            "outcome_unknown",
+            "This run ended before the app's answer came, so the call may or may not have gone through. Look in the app before you call it again.",
           ),
-        );
-      }
+        ),
+      );
     } finally {
       res.off("close", onClose);
       openCalls.delete(callKey);

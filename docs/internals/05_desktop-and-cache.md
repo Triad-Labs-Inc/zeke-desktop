@@ -641,9 +641,9 @@
   runner may time it out.
 - **An app's tool is known by lookup, never by reading its name**
   ([connectionTools.ts](../../apps/desktop/src/main/connections/connectionTools.ts)): apps choose
-  those names. Two tools that would share one both get a suffix, or the plain name would pass to
-  another account when the first is disconnected, and an old thread would go on in the wrong one.
-  Names are 45 characters at most, so that they fit providers' 64 with an agent's prefix.
+  those names. Ours go by the connection and the tool alone, and always end in a mark of the two, so
+  a name that an old thread knows never comes to mean another account. They are 45 characters at
+  most, so that they fit providers' 64 with an agent's prefix.
 - **Isolated IronCalc WASM worker (`studioSheetsEngine.ts`):** Both Studio workbooks and Space
   workbooks evaluate formulas in a stateless worker (`utilityProcess.fork` in Electron,
   `node:worker_threads` in Node) with a 15-second hard timeout that recycles wedged workers, a

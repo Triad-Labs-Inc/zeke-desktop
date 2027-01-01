@@ -15,10 +15,7 @@ import { createHash } from "node:crypto";
  * What an agent sees of the tools of connected apps: their names, and which are listed.
  *
  * A name is only ever looked up, never taken apart: an app chooses its tools' names, and
- * one could be made to read like another app's. Names go by the tools the person has
- * looked at, in every connection of the workspace and whether they are on or not, so that
- * they stay as they are from run to run while apps are switched, rules changed, or an app
- * can't be reached.
+ * one could be made to read like another app's.
  */
 
 /** A tool as the app describes it now. What it says about being read-only is not kept. */
@@ -59,6 +56,7 @@ export interface NamedTool<Connection extends NamedConnection = NamedConnection>
  */
 export const maxAgentToolNameLength = 64 - "mcp__zeke_gateway__".length;
 const maxSlugLength = 20;
+const markLength = 8;
 
 const hashOf = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -76,53 +74,32 @@ const slugOf = ({ appId, name }: NamedConnection): string =>
     // Gemini takes no name that starts with a digit.
     .replace(/^(?=\d)/u, "_") || "app";
 
-const cut = (name: string, suffix: string): string =>
-  `${name.slice(0, maxAgentToolNameLength - suffix.length - 1)}_${suffix}`;
-
-/** How many have a name, without regard to case, as some agents have none either. */
-const countOf = (names: ReadonlyArray<string>) => {
-  const counts = new Map<string, number>();
-  for (const name of names) {
-    const key = name.toLowerCase();
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return (name: string) => counts.get(name.toLowerCase()) ?? 0;
+/**
+ * Goes by the connection and the tool alone, and always ends in a mark of the two. An agent that
+ * goes on with an old thread still knows names from before: one must never come to mean another
+ * account, whatever was connected or disconnected since.
+ */
+const agentNameOf = (connection: NamedConnection, tool: ReviewedTool): string => {
+  const mark = hashOf(JSON.stringify([connection.connectionId, tool.name])).slice(0, markLength);
+  const plain = `${slugOf(connection)}_${tool.name.replace(/[^a-zA-Z0-9_-]/gu, "_")}`;
+  return `${plain.slice(0, maxAgentToolNameLength - markLength - 1)}_${mark}`;
 };
 
-/**
- * Names every tool. Where two would get the same name, both get a suffix: were one to keep
- * the plain name, it would pass to the other when the first is disconnected, and an agent
- * that goes on with an old thread would act in the wrong account without a sign of it.
- */
+/** Names every tool, by the name agents call it by. */
 export const nameConnectionTools = <Connection extends NamedConnection>(
   connections: ReadonlyArray<Connection>,
-): ReadonlyMap<string, NamedTool<Connection>> => {
-  const wanted = connections.flatMap((connection) => {
-    const slug = slugOf(connection);
-    // A rule for a tool of that name can't be saved, so its Block would be lost.
-    const tools = connection.tools.filter(({ name }) => name !== "__proto__");
-    return tools.map((tool) => {
-      const plain = `${slug}_${tool.name.replace(/[^a-zA-Z0-9_-]/gu, "_")}`;
-      const hash = hashOf(JSON.stringify([connection.connectionId, tool.name]));
-      const short = plain.length > maxAgentToolNameLength ? cut(plain, hash.slice(0, 8)) : plain;
-      return { connection, tool, short, long: cut(plain, hash.slice(0, 8)), hash };
-    });
-  });
-  const shortCount = countOf(wanted.map(({ short }) => short));
-  const suffixed = wanted.map((each) => ({
-    ...each,
-    agentName: shortCount(each.short) > 1 ? each.long : each.short,
-  }));
-  // An app can name a tool like another's with its suffix. Neither may then have that name.
-  const suffixedCount = countOf(suffixed.map(({ agentName }) => agentName));
-  return new Map(
-    suffixed.map(({ connection, tool, agentName, hash }) => {
-      const name =
-        suffixedCount(agentName) > 1 ? `app_${hash}`.slice(0, maxAgentToolNameLength) : agentName;
-      return [name, { agentName: name, connection, tool }];
-    }),
+): ReadonlyMap<string, NamedTool<Connection>> =>
+  new Map(
+    connections.flatMap((connection) =>
+      connection.tools
+        // A rule for a tool of that name can't be saved, so its Block would be lost.
+        .filter(({ name }) => name !== "__proto__")
+        .map((tool) => {
+          const agentName = agentNameOf(connection, tool);
+          return [agentName, { agentName, connection, tool }] as const;
+        }),
+    ),
   );
-};
 
 /** Whether a tool the app offers now is one that was looked at, just as it is. */
 export const toolStateOf = (

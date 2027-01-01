@@ -55,10 +55,13 @@ const usable = (connectionId: string, offered: ReadonlyArray<OfferedTool>) => ({
 describe("the names agents call tools by", () => {
   it("puts the app before the tool, and leads back to it by lookup", () => {
     const names = nameConnectionTools([connect("c1", [offer("create_issue")])]);
-    const found = names.get("linear_create_issue");
-    expect(found?.connection.connectionId).toBe("c1");
-    expect(found?.tool.name).toBe("create_issue");
-    expect(names.get("linear_delete_issue")).toBeUndefined();
+    const [name = ""] = names.keys();
+    expect(name).toMatch(/^linear_create_issue_[0-9a-f]{8}$/);
+    expect(names.get(name)).toMatchObject({
+      connection: { connectionId: "c1" },
+      tool: { name: "create_issue" },
+    });
+    expect(names.get("linear_create_issue")).toBeUndefined();
   });
 
   it("fits every agent's limit with the server's name before it, and stays unique", () => {
@@ -76,17 +79,17 @@ describe("the names agents call tools by", () => {
       expect(agentName).toMatch(/^[a-zA-Z_]/);
       expect(`mcp__zeke_gateway__${agentName}`).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
     }
-    expect(names.at(-1)?.agentName).toBe("app_x");
+    expect(names.at(-1)?.agentName).toMatch(/^app_x_[0-9a-f]{8}$/);
     expect(maxAgentToolNameLength).toBe(45);
   });
 
-  it("gives two accounts of one app each a name of its own, that never passes to the other", () => {
+  it("names a tool by its own connection, whatever else is or was connected", () => {
     const first = connect("c1", [offer("create_issue")]);
     const second = connect("c2", [offer("create_issue")]);
     const both = namesOf([first, second]);
-    expect(both.map(({ agentName }) => agentName)).not.toContain("linear_create_issue");
     expect(both[0]?.agentName).not.toBe(both[1]?.agentName);
-    // Nor by the order they come in.
+    // Alone, as after the other was disconnected, each keeps the name an old thread knows it by.
+    expect([...namesOf([first]), ...namesOf([second])]).toEqual(both);
     expect(namesOf([second, first]).toReversed()).toEqual(both);
   });
 
@@ -102,7 +105,7 @@ describe("the names agents call tools by", () => {
       connect("c1", [offer("send")]),
       connect("c2", [offer("send"), offer(copied)]),
     ]);
-    expect(names.get(mine?.agentName ?? "")).toBeUndefined();
+    expect(names.get(mine?.agentName ?? "")?.connection.connectionId).toBe("c1");
     expect(names.size).toBe(3);
     for (const name of names.keys()) expect(name).toMatch(/^[a-zA-Z_][a-zA-Z0-9_-]{0,44}$/);
   });
@@ -129,7 +132,10 @@ describe("the tools a thread is given", () => {
       usable("c1", [hinted, write, remove, offer("new_one")]),
     ]);
     expect(notice).toBeNull();
-    expect(tools.map(({ name }) => name)).toEqual(["linear_find", "linear_create"]);
+    expect(tools.map(({ name }) => name)).toEqual([
+      expect.stringMatching(/^linear_find_/),
+      expect.stringMatching(/^linear_create_/),
+    ]);
     expect(Object.keys(tools[0] ?? {}).toSorted()).toEqual(["description", "inputSchema", "name"]);
   });
 
@@ -178,7 +184,7 @@ describe("the tools a thread is given", () => {
     const { tools } = listConnectionTools(nameConnectionTools([connect("c1", offered)]), [
       usable("c1", offered),
     ]);
-    expect(tools.map(({ name }) => name)).toEqual(["linear_find"]);
+    expect(tools.map(({ name }) => name)).toEqual([expect.stringMatching(/^linear_find_/)]);
   });
 
   it("takes a tool whose properties go by a schema's own words, or are a choice of several", () => {
