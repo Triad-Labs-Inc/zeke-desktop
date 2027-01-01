@@ -422,8 +422,12 @@ describe("ConnectionStore", () => {
           assert.instanceOf(yield* save(1, "late").pipe(Effect.flip), ConnectionSignInReplaced);
           assert.isFalse((yield* store.get("ada", connectionId)).isSignedIn);
 
-          yield* store.remove("ada", connectionId);
-          assert.instanceOf(yield* save(2, "late").pipe(Effect.flip), ConnectionNotFound);
+          // Nobody else could tell which sign-in went with it, and so which one the app is to forget.
+          yield* save(2, "last");
+          const removed = yield* store.remove("ada", connectionId);
+          assert.include(refreshTokenOf(removed?.signIn ?? null) ?? "", "last");
+          assert.isUndefined(yield* store.remove("ada", connectionId));
+          assert.instanceOf(yield* save(3, "late").pipe(Effect.flip), ConnectionNotFound);
         }),
       );
     }),

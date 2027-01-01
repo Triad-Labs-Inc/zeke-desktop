@@ -672,6 +672,15 @@
   inherit that variable, token and all.
 - **Pi can't use connected apps yet** (`canPiUseConnectedApps`): it finds tools with its own
   `tool_search`, and no real model has been seen to do so.
+- **A sign-in that isn't finished is kept in memory only**
+  ([connecting.ts](../../apps/desktop/src/main/connections/connecting.ts)), under an id nobody else
+  knows, and written with its connection in one step once the app's tools are listed. So a cancel or a
+  crash leaves nothing to clean up, and signing in again never touches the old sign-in before then.
+- **Whoever cleans up after a connection must know which workspaces are open**
+  ([studioConnectionPorts.ts](../../apps/desktop/src/main/connections/studioConnectionPorts.ts)):
+  asking the Studio store about a closed one opens its database. A closed workspace drops what
+  belongs to connections that are gone when it opens, but only if the account's file could really be
+  read: an unreadable one looks empty, and would take every project and choice along.
 - **Isolated IronCalc WASM worker (`studioSheetsEngine.ts`):** Both Studio workbooks and Space
   workbooks evaluate formulas in a stateless worker (`utilityProcess.fork` in Electron,
   `node:worker_threads` in Node) with a 15-second hard timeout that recycles wedged workers, a

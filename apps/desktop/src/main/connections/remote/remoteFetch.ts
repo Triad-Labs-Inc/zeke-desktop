@@ -24,9 +24,15 @@ export interface RequestProgress {
   /** From the moment the request could reach the app, until something proves that it did nothing. */
   mayHaveRun: boolean;
   isTooLarge: boolean;
+  /** Asked once connected, in the step in which the request goes out. After a no it does not. */
+  readonly mayLeave?: (() => boolean) | undefined;
 }
 
-export const newProgress = (): RequestProgress => ({ mayHaveRun: false, isTooLarge: false });
+export const newProgress = (mayLeave?: () => boolean): RequestProgress => ({
+  mayHaveRun: false,
+  isTooLarge: false,
+  mayLeave,
+});
 
 export type RemoteFetch = (
   url: string | URL,
@@ -160,7 +166,12 @@ export const makeRemoteFetcher = (rules: AddressRules, maxBytes: number): Remote
       );
       const connected = () => {
         clearTimeout(connecting);
+        if (progress.mayLeave?.() === false) {
+          request.destroy(new RemoteRequestError("stopped"));
+          return;
+        }
         progress.mayHaveRun = true;
+        request.end(body);
       };
       request.once("socket", (socket) => {
         if (socket.connecting) {
@@ -180,7 +191,6 @@ export const makeRemoteFetcher = (rules: AddressRules, maxBytes: number): Remote
           reject(new RemoteRequestError("unreadable"));
         }
       });
-      request.end(body);
     });
   };
 

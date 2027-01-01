@@ -13,6 +13,7 @@ import {
   mayRetryConnectionCall,
   studioPermissionModes,
   unlistedAppRules,
+  withGroupRule,
 } from "../src/index.ts";
 
 const both = [false, true] as const;
@@ -177,5 +178,24 @@ describe("connectionToolIdentity", () => {
     for (const other of changed) {
       assert.notStrictEqual(connectionToolIdentity(other), connectionToolIdentity(tool));
     }
+  });
+});
+
+describe("a group's new rule", () => {
+  const rules = {
+    groups: listedAppRules.groups,
+    tools: { find: "block", open: "allow", gone: "ask" },
+  } as const;
+  const offered = [
+    { name: "find", group: "read" },
+    { name: "open", group: "write" },
+  ] as const;
+  const toolsWith = (rule: "allow" | "ask" | "block") =>
+    withGroupRule(rules, offered, { group: "read", rule }).tools;
+
+  it("leaves a tool that isn't offered with the stricter of the two", () => {
+    assert.deepStrictEqual(toolsWith("allow"), { open: "allow", gone: "ask" });
+    assert.deepStrictEqual(toolsWith("ask"), { open: "allow", gone: "ask" });
+    assert.deepStrictEqual(toolsWith("block"), { open: "allow", gone: "block" });
   });
 });

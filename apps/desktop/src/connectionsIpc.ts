@@ -21,6 +21,12 @@ export const ConnectionsIpcChannel = {
   cancelConnecting: "connections:cancel",
   addLinkedApp: "connections:add-linked",
   setConnectionRule: "connections:set-rule",
+  readConnection: "connections:read",
+  setConnectionWorkspaces: "connections:set-workspaces",
+  setConnectionOnInNewThreads: "connections:set-new-threads",
+  setConnectionStillAsks: "connections:set-still-asks",
+  tryConnectionAgain: "connections:try-again",
+  disconnectConnection: "connections:disconnect",
 } as const;
 
 /** The channels the window invokes for connections. */
@@ -41,6 +47,8 @@ export interface ConnectionSummary {
   readonly connectionId: string;
   readonly appId: string | null;
   readonly name: string;
+  /** Where an unlisted app is: any app can claim any name. `null` for a listed one. */
+  readonly host: string | null;
   readonly status: ConnectionStatus;
   readonly accountLabel: string | null;
   readonly lastUsedAt: string | null;
@@ -48,6 +56,8 @@ export interface ConnectionSummary {
   readonly access: Readonly<Record<ConnectionToolGroup, GroupAccess>>;
   /** New or changed tools the person has not looked at. */
   readonly waitingTools: number;
+  /** Those of them that changed, rather than being new. */
+  readonly changedTools: number;
 }
 
 export interface ConnectionsOverview {
@@ -82,6 +92,8 @@ export type ConnectingStop =
   | "declined"
   | "needs_admin"
   | "nothing_answered"
+  /** Something answered at the link, but it is no app agents can use. */
+  | "not_an_app"
   /** It has no sign-in in the browser. */
   | "needs_key"
   | "failed";
@@ -186,5 +198,43 @@ export interface ConnectionsZekeApi {
     connectionId: string,
     change: ConnectionRuleChange,
   ): Promise<ConnectionsAnswer<ConnectionEncoded>>;
+  /** One connection whole, with its tools. */
+  readConnection(
+    accountId: string,
+    workspaceId: string,
+    connectionId: string,
+  ): Promise<ConnectionsAnswer<ConnectionEncoded>>;
+  /** Where it works: at least one of the account's workspaces. */
+  setConnectionWorkspaces(
+    accountId: string,
+    workspaceId: string,
+    connectionId: string,
+    workspaceIds: ReadonlyArray<string>,
+  ): Promise<ConnectionsAnswer<ConnectionEncoded>>;
+  setConnectionOnInNewThreads(
+    accountId: string,
+    workspaceId: string,
+    connectionId: string,
+    isOn: boolean,
+  ): Promise<ConnectionsAnswer<ConnectionEncoded>>;
+  /** "Still ask in Full access". */
+  setConnectionStillAsks(
+    accountId: string,
+    workspaceId: string,
+    connectionId: string,
+    isOn: boolean,
+  ): Promise<ConnectionsAnswer<ConnectionEncoded>>;
+  /** Tries to reach the app once more, and answers how the connection is then. */
+  tryConnectionAgain(
+    accountId: string,
+    workspaceId: string,
+    connectionId: string,
+  ): Promise<ConnectionsAnswer<ConnectionEncoded>>;
+  /** Removes the sign-in from this computer and ends the agents' access at once. */
+  disconnectConnection(
+    accountId: string,
+    workspaceId: string,
+    connectionId: string,
+  ): Promise<ConnectionsAnswer<null>>;
   onConnectionsNotice(listener: (notice: ConnectionsNotice) => void): () => void;
 }

@@ -63,6 +63,8 @@ export const makeFakeApp = async () => {
     requests: [] as Array<string>,
     /** Names of the tools whose call arrived, once for each time. */
     calls: [] as Array<string>,
+    /** How often its tools were asked for, also where `intercept` answered. */
+    lists: 0,
     cancelled: [] as Array<string>,
     pingReplies: 0,
     accessTokens: new Set<string>(),
@@ -73,6 +75,9 @@ export const makeFakeApp = async () => {
     tokenRequests: [] as Array<URLSearchParams>,
     toolPages: [["echo"]] as Array<Array<string>>,
     needsSignIn: true,
+    /** What it says of itself, and whether it has a stream to do it on. */
+    saysItTellsOfChanges: true,
+    hasNotices: true,
     serverInfo: { name: "Fake", version: "1" } as Record<string, string>,
     expiresIn: 3_600 as number | undefined,
     /** Takes over a request before the app looks at it; `true` when it answered. */
@@ -209,6 +214,10 @@ export const makeFakeApp = async () => {
       return;
     }
     if (request.method === "GET") {
+      if (!state.hasNotices) {
+        response.writeHead(405).end();
+        return;
+      }
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.write(": open\n\n");
       notices.add(response);
@@ -226,7 +235,7 @@ export const makeFakeApp = async () => {
           id: message.id,
           result: {
             protocolVersion: "2025-06-18",
-            capabilities: { tools: { listChanged: true } },
+            capabilities: { tools: state.saysItTellsOfChanges ? { listChanged: true } : {} },
             serverInfo: state.serverInfo,
           },
         },
@@ -272,6 +281,7 @@ export const makeFakeApp = async () => {
     const body = await readBody(request);
     const { pathname } = new URL(request.url ?? "/", origin);
     state.requests.push(`${request.method} ${pathname}`);
+    if (body.includes('"tools/list"')) state.lists += 1;
     if (state.intercept?.(request, response, body) === true) {
       return;
     }
@@ -364,6 +374,8 @@ export const makeFakeKeeper = () => {
     failsToSave: false,
     failsToClear: false,
     saveDelayMs: 0,
+    /** Run with each read, which says what is there once this is over. */
+    onRead: undefined as (() => Promise<unknown> | undefined) | undefined,
     /** Run with each save and each clear, before it counts, so a test can put something in between. */
     onSave: (): Promise<unknown> | undefined => undefined,
     onClear: (): Promise<unknown> | undefined => undefined,
@@ -382,10 +394,16 @@ export const makeFakeKeeper = () => {
     SignInKeeper,
     SignInKeeper.of({
       read: ({ connectionId: id }) =>
-        Effect.sync(() => ({
-          generation: generations.get(id) ?? 0,
-          signIn: kept.get(id) ?? null,
-        })),
+        Effect.suspend(() => {
+          const now = Effect.sync(() => ({
+            generation: generations.get(id) ?? 0,
+            signIn: kept.get(id) ?? null,
+          }));
+          const before = control.onRead?.();
+          return before === undefined
+            ? now
+            : Effect.promise(() => before).pipe(Effect.andThen(now));
+        }),
       save: ({ connectionId: id }, expected, signIn) =>
         Effect.gen(function* () {
           yield* Effect.sleep(control.saveDelayMs);
@@ -426,6 +444,7 @@ export const signedInTo = (app: FakeApp, changes: Partial<OAuthSignIn> = {}): Re
   app.state.accessTokens.add(accessToken);
   app.state.refreshTokens.add(refreshToken);
   return {
+    signInId: randomUUID(),
     serverUrl: app.serverUrl,
     oauth: {
       issuer: app.origin,

@@ -50,14 +50,23 @@ const dayYearFormat = new Intl.DateTimeFormat("en-GB", {
   year: "numeric",
 });
 
-/** "Connected on 30 December · used 4 min ago". */
-export const connectedWords = (agent: Agent, now: number): string => {
-  const connected = new Date(agent.connectedAt);
+/** "Connected on 30 December", with the year once it is another one. */
+export const connectedOnWords = (connectedAt: string, now: number): string => {
+  const connected = new Date(connectedAt);
   const sameYear = connected.getFullYear() === new Date(now).getFullYear();
-  const day = (sameYear ? dayFormat : dayYearFormat).format(connected);
-  const used = lastUsedWords(agent.lastUsedAt, now);
-  return `Connected on ${day} · ${agent.lastUsedAt === null ? "not used yet" : `used ${used[0]?.toLowerCase()}${used.slice(1)}`}`;
+  return `Connected on ${(sameYear ? dayFormat : dayYearFormat).format(connected)}`;
 };
+
+/** "used 4 min ago", for the middle of a line. */
+export const usedWords = (lastUsedAt: string | null, now: number): string => {
+  const used = lastUsedWords(lastUsedAt, now);
+  const lower = `${used[0]?.toLowerCase()}${used.slice(1)}`;
+  return lastUsedAt === null ? lower : `used ${lower}`;
+};
+
+/** "Connected on 30 December · used 4 min ago". */
+export const connectedWords = (agent: Agent, now: number): string =>
+  `${connectedOnWords(agent.connectedAt, now)} · ${usedWords(agent.lastUsedAt, now)}`;
 
 export const abilityWords = ({ canSend, canEdit }: Agent): string =>
   canSend

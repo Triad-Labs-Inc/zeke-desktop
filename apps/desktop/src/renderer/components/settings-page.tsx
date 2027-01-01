@@ -17,6 +17,7 @@ import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { ConnectedAgentsController } from "../lib/useConnectedAgents.ts";
 import type { ConnectionsController } from "../lib/useConnections.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
+import type { LateRefusal } from "../lib/useLateRefusal.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
 import type { MembersPageController } from "../lib/useMembers.ts";
 import { isSlackConnected, type SlackController } from "../lib/useSlack.ts";
@@ -88,6 +89,7 @@ export function SettingsPage({
   docs,
   connectedAgents,
   connections,
+  lateRefusal,
   pages,
   live,
   notices,
@@ -113,6 +115,8 @@ export function SettingsPage({
   connectedAgents: ConnectedAgentsController;
   /** The outside apps of the account and workspace on screen, if this copy of Zeke has any. */
   connections: ConnectionsController;
+  /** Why a change to an app was not kept once its page was left. */
+  lateRefusal: LateRefusal;
   /** Where Members' Message and Invite people go, which closes Settings. */
   pages: WorkspacePageController;
   /** Who is online, for Members. */
@@ -197,7 +201,14 @@ export function SettingsPage({
               )}
             </div>
           )}
-          {section === "members" ? notices : <Notice text={notificationNotice} />}
+          {section === "members" ? (
+            notices
+          ) : (
+            <>
+              <Notice text={notificationNotice} />
+              <Notice text={lateRefusal.notice} />
+            </>
+          )}
           {section === "general" ? <GeneralSettings /> : null}
           {section === "appearance" ? <AppearanceSettings appearance={appearance} /> : null}
           {section === "notifications" ? (
@@ -227,7 +238,13 @@ export function SettingsPage({
               <ConnectionsSettings
                 key={workspaceKey(connections.scope.accountId, connections.scope.workspaceId)}
                 controller={connections}
+                lateRefusal={lateRefusal}
                 scope={connections.scope}
+                workspaces={
+                  workspaces.view?.accounts.find(
+                    (one) => one.accountId === connections.scope?.accountId,
+                  )?.workspaces ?? []
+                }
                 titleId={titleId}
                 title={title}
               />

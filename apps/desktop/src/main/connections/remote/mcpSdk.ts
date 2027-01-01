@@ -510,6 +510,11 @@ export interface McpSession {
     readonly tools: ReadonlyArray<ListedTool>;
     readonly nextCursor: string | undefined;
   }>;
+  /**
+   * Stays the same for as long as the app would have told of a change to its tools, and told of
+   * none. `undefined` while it can't: many say that they tell, and have no stream open to do it.
+   */
+  readonly toolsMark: () => number | undefined;
   /** For a notice that came with the answer to a call, to be taken as one of the session's own. */
   readonly hear: (notice: JSONRPCMessage) => void;
   readonly close: () => Promise<void>;
@@ -530,18 +535,47 @@ export const openMcpSession = async (options: {
   readonly signal: AbortSignal;
 }): Promise<McpSession> => {
   const { serverUrl, requestTimeoutMs } = options;
+  let mark = 0;
+  let openStreams = 0;
+  let telling: ReturnType<typeof setTimeout> | undefined;
+  /** The stream of notices, which the SDK opens with a GET and says nothing of. */
+  const listenedTo = (response: Response, body: ReadableStream<Uint8Array>) => {
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const ended = () => {
+      openStreams -= 1;
+      mark += 1;
+    };
+    openStreams += 1;
+    mark += 1;
+    body.pipeTo(writable).then(ended, ended);
+    return new Response(readable, { status: response.status, headers: response.headers });
+  };
   const client = new Client(
     { name: "Zeke", version: options.version },
     {
       capabilities: {},
       logger: silentLogger,
       listChanged: {
-        tools: { autoRefresh: false, debounceMs: 300, onChanged: options.onToolsChanged },
+        tools: {
+          autoRefresh: false,
+          // Counted at once, and told of once for several that come together.
+          debounceMs: 0,
+          onChanged: () => {
+            mark += 1;
+            clearTimeout(telling);
+            telling = setTimeout(options.onToolsChanged, 300);
+          },
+        },
       },
     },
   );
   const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
-    fetch: (url, init) => options.fetch(url, init),
+    fetch: async (url, init) => {
+      const response = await options.fetch(url, init);
+      return init?.method === "GET" && response.ok && response.body !== null
+        ? listenedTo(response, response.body)
+        : response;
+    },
     requestInit,
     // Opens the stream of notices again. Slow, as a server may end it at once each time.
     reconnectionOptions: {
@@ -588,8 +622,15 @@ export const openMcpSession = async (options: {
         nextCursor: page.nextCursor,
       };
     },
+    toolsMark: () =>
+      openStreams > 0 && client.getServerCapabilities()?.tools?.listChanged === true
+        ? mark
+        : undefined,
     hear: (notice) => transport.onmessage?.(notice),
-    close: () => client.close(),
+    close: () => {
+      clearTimeout(telling);
+      return client.close();
+    },
   };
 };
 

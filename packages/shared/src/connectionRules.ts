@@ -65,6 +65,33 @@ export const connectionRuleOf = (
     ? (rules.tools[tool.name] ?? "block")
     : rules.groups[tool.group];
 
+/** From the loosest to the strictest. */
+const byStrictness = ["allow", "ask", "block"] as const;
+
+/**
+ * A group's new rule goes for all its tools, whatever was set for one before. Of a tool that the
+ * app doesn't offer at the moment nobody knows the group, and it can come back just as it was: what
+ * was set for it stays where it is stricter, and is never looser than what the person chose now.
+ */
+export const withGroupRule = (
+  { groups, tools }: ConnectionRules,
+  offered: ReadonlyArray<{ readonly name: string; readonly group: ConnectionToolGroup }>,
+  { group, rule }: { readonly group: ConnectionToolGroup; readonly rule: ConnectionAccessRule },
+): ConnectionRules => {
+  const groupOf = new Map(offered.map((tool) => [tool.name, tool.group]));
+  return {
+    groups: { ...groups, [group]: rule },
+    tools: Object.fromEntries(
+      Object.entries(tools).flatMap(([name, own]) => {
+        const its = groupOf.get(name);
+        if (its === group) return [];
+        const isLooser = byStrictness.indexOf(own) < byStrictness.indexOf(rule);
+        return [[name, its === undefined && isLooser ? rule : own]];
+      }),
+    ),
+  };
+};
+
 export type ConnectionRefusalReason =
   "thread_only_reads" | "tool_needs_review" | "blocked_by_person";
 

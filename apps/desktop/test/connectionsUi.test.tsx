@@ -20,12 +20,16 @@ import type {
 } from "../src/connectionsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
 import { withRuleChange } from "../src/renderer/lib/useConnectionChanges.ts";
+import { useDialogSave } from "../src/renderer/lib/useDialogSave.ts";
+import { useLateRefusal } from "../src/renderer/lib/useLateRefusal.ts";
 import { type ConnectionsScope, useConnections } from "../src/renderer/lib/useConnections.ts";
 import {
   answered,
   type ConnectionsAnswers,
   fakeConnection,
   fakeTool,
+  fingerprintOf,
+  linearTools,
   overviewOf,
 } from "./fakeConnections.ts";
 import { adaAccount, emptyView, installDialogShims, stubZeke } from "./fakeZeke.tsx";
@@ -71,21 +75,37 @@ const openSettings = async (connections?: ConnectionsAnswers) => {
   return { zeke, user, sections };
 };
 
+type Change = (connection: ConnectionEncoded) => ConnectionEncoded;
+
 /** Main, whose saved connections the calls change as it would. */
 const mainWith = (first: ReadonlyArray<ConnectionEncoded> = []) => {
   const main = { connections: [...first] };
+  const save = (id: string, change: Change): ConnectionsAnswer<ConnectionEncoded> => {
+    const before = main.connections.find((one) => one.connectionId === id);
+    if (before === undefined) return { status: "ended" };
+    const after = change(before);
+    main.connections = main.connections.map((one) => (one === before ? after : one));
+    return answered(after);
+  };
   const answers = {
     getConnections: () => overviewOf(main.connections),
     startConnecting: () => answered(null),
     openConnectingPage: () => answered(null),
     cancelConnecting: () => answered(null),
-    setConnectionRule: (_account, _workspace, connectionId, change) => {
-      const at = main.connections.findIndex((one) => one.connectionId === connectionId);
-      const before = main.connections[at];
-      if (before === undefined) return { status: "ended" };
-      const after = withRuleChange(before, change);
-      main.connections[at] = after;
-      return answered(after);
+    setConnectionRule: (_account, _workspace, id, change) =>
+      save(id, (one) => withRuleChange(one, change)),
+    readConnection: (_account, _workspace, id) => save(id, (one) => one),
+    setConnectionWorkspaces: (_account, _workspace, id, workspaceIds) =>
+      save(id, (one) => ({ ...one, workspaceIds })),
+    setConnectionOnInNewThreads: (_account, _workspace, id, isOn) =>
+      save(id, (one) => ({ ...one, isOnInNewThreads: isOn })),
+    setConnectionStillAsks: (_account, _workspace, id, isOn) =>
+      save(id, (one) => ({ ...one, stillAsksInFullAccess: isOn })),
+    tryConnectionAgain: (_account, _workspace, id) =>
+      save(id, (one) => ({ ...one, status: "ready" })),
+    disconnectConnection: (_account, _workspace, id) => {
+      main.connections = main.connections.filter((one) => one.connectionId !== id);
+      return answered(null);
     },
   } satisfies ConnectionsAnswers;
   return { main, answers };
@@ -130,6 +150,7 @@ const openPage = async (answers: ConnectionsAnswers) => {
   return { ...opened, link };
 };
 
+const rejected = () => Promise.reject(new Error("no handler"));
 const focused = () => document.activeElement;
 
 describe("Settings while connections are off", () => {
@@ -792,6 +813,7 @@ describe("Adding an app by its link", () => {
 
   it.each([
     ["nothing_answered", "Nothing answered there", 2],
+    ["not_an_app", "No app agents can use there", 2],
     ["needs_key", "This app needs a pasted key", 1],
     ["declined", "This app isn’t added", 2],
   ] as const)("says why a link does not work: %s", async (reason, words, waysToCheck) => {
@@ -799,5 +821,717 @@ describe("Adding an app by its link", () => {
     pushUpdate({ step: "stopped", reason });
     expect(await screen.findByText(words)).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Check again" })).toHaveLength(waysToCheck);
+  });
+});
+
+const openConnected = async (answers: ConnectionsAnswers) => {
+  const opened = await openConnections(answers);
+  await opened.user.click(screen.getByRole("tab", { name: /^Connected/ }));
+  return opened;
+};
+
+const openLinear = async (answers: ConnectionsAnswers) => {
+  const opened = await openConnected(answers);
+  await opened.user.click(await screen.findByRole("button", { name: /^Linear/ }));
+  await screen.findByRole("heading", { level: 1, name: "Linear" });
+  await screen.findByRole("region", { name: "Where it works" });
+  return opened;
+};
+
+const pickerOf = (name: string) => screen.getByRole("radiogroup", { name });
+const chosenIn = (name: string) =>
+  within(pickerOf(name))
+    .getAllByRole<HTMLInputElement>("radio")
+    .find((radio) => radio.checked)
+    ?.closest("label")?.textContent;
+const ruleIn = (name: string, rule: string) =>
+  within(pickerOf(name)).getByRole("radio", { name: rule });
+
+const paper = fakeConnection({
+  connectionId: "connection-paper",
+  appId: "paper",
+  name: "Paper",
+  accountLabel: null,
+  lastUsedAt: null,
+});
+
+describe("The connected apps", () => {
+  it("puts those that wait for the person first, with what helps", async () => {
+    const { main, answers } = mainWith([
+      fakeConnection(),
+      { ...paper, status: "unreachable" },
+      fakeConnection({ connectionId: "notion", name: "Notion", status: "signed_out" }),
+      fakeConnection({
+        connectionId: "sentry",
+        name: "Sentry",
+        tools: [
+          ...linearTools,
+          fakeTool("one", "read", { state: "new" }),
+          fakeTool("two", "write", { state: "new" }),
+        ],
+      }),
+    ]);
+    const { user, callsTo } = await openConnected(answers);
+    const waiting = await screen.findByRole("region", { name: "Needs you" });
+    expect(within(waiting).getAllByRole("listitem")).toHaveLength(3);
+    expect(
+      within(waiting).getByText("Two new tools. They stay blocked until you look at them."),
+    ).toBeTruthy();
+    const working = screen.getByRole("region", { name: "Working" });
+    expect(
+      within(working).getByText("maya@fernhill.example · looks up, asks before changes"),
+    ).toBeTruthy();
+
+    await user.click(within(waiting).getByRole("button", { name: "Try Paper again" }));
+    expect(await within(working).findByText("Paper")).toBeTruthy();
+    expect(within(working).getByText("Looks up, asks before changes")).toBeTruthy();
+    expect(main.connections.find((one) => one.name === "Paper")?.status).toBe("ready");
+
+    await user.click(within(waiting).getByRole("button", { name: "Sign in to Notion" }));
+    await screen.findByRole("dialog", { name: "Finish in your browser" });
+    await waitFor(() => expect(callsTo("startConnecting")).toHaveLength(1));
+    expect(callsTo("startConnecting")[0]?.args[3]).toEqual({
+      kind: "connection",
+      connectionId: "notion",
+    });
+  });
+
+  it("gives each one line once there are many, the last used first", async () => {
+    const many = Array.from({ length: 8 }, (_, index) =>
+      fakeConnection({
+        connectionId: `app-${index}`,
+        name: `App ${index}`,
+        lastUsedAt:
+          index === 0 ? null : new Date(Date.now() - (9 - index) * 86_400_000).toISOString(),
+      }),
+    );
+    await openConnected(mainWith(many).answers);
+    const working = await screen.findByRole("region", { name: "Working" });
+    expect(within(working).getByText("Last used first")).toBeTruthy();
+    const rows = within(working).getAllByRole("listitem");
+    expect(rows[0]?.textContent).toContain("App 7");
+    expect(rows.at(-1)?.textContent).toBe("App 0Never used");
+    expect(within(working).queryByText(/looks up/)).toBeNull();
+  });
+
+  it("says where an unlisted app is, whatever it calls itself", async () => {
+    const claims = fakeConnection({ appId: null, name: "Google", accountLabel: null });
+    const { user } = await openConnected(mainWith([claims]).answers);
+    const working = await screen.findByRole("region", { name: "Working" });
+    expect(within(working).getByText(/^mcp\.linear\.example · /)).toBeTruthy();
+    await user.click(within(working).getByRole("button", { name: /^Google/ }));
+    await screen.findByRole("heading", { level: 1, name: "Google" });
+    expect(screen.getByText(/^mcp\.linear\.example · /)).toBeTruthy();
+  });
+
+  it("says when sign-ins are kept only while Zeke is open", async () => {
+    await openConnected(mainWith([fakeConnection({ endsWithApp: true })]).answers);
+    expect(await screen.findByText("You’ll sign in again after you quit Zeke")).toBeTruthy();
+  });
+});
+
+/** The workspaces dialog of Linear, and main yet to answer what is saved there. */
+const saveWorkspaces = async () => {
+  const save = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+  const opened = await openLinear({
+    ...mainWith([fakeConnection()]).answers,
+    setConnectionWorkspaces: () => save.promise,
+  });
+  await opened.user.click(screen.getByRole("button", { name: "Change workspaces" }));
+  const dialog = await screen.findByRole("dialog", { name: "Where Linear works" });
+  return {
+    ...opened,
+    save,
+    dialog,
+    button: within(dialog).getByRole("button", { name: "Save" }),
+  };
+};
+
+describe("One connection", () => {
+  it("sets a group, and one tool of it, with what was on the screen", async () => {
+    const { main, answers } = mainWith([fakeConnection()]);
+    const { user, callsTo } = await openLinear(answers);
+    expect(chosenIn("Look things up")).toBe("Allow");
+    await user.click(screen.getByRole("button", { name: /^Create and update/ }));
+    expect(screen.queryByRole("radiogroup", { name: "Assign issue" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show 2 more" }));
+    // The first of what it brought has the focus.
+    expect(focused()).toBe(ruleIn("Set status", "Ask"));
+
+    await user.click(ruleIn("Assign issue", "Allow"));
+    expect(await screen.findByText("5 tools, set one by one")).toBeTruthy();
+    expect(chosenIn("Create and update")).toBeUndefined();
+    const assign = linearTools.find((tool) => tool.name === "assign_issue");
+    expect(callsTo("setConnectionRule")[0]?.args[3]).toEqual({
+      kind: "tool",
+      tool: { name: "assign_issue", fingerprint: assign?.fingerprint },
+      rule: "allow",
+    });
+
+    await user.click(ruleIn("Create and update", "Block"));
+    expect(chosenIn("Assign issue")).toBe("Block");
+    expect(screen.getByText("5 tools")).toBeTruthy();
+    await waitFor(() => expect(main.connections[0]?.rules.tools).toEqual({}));
+    expect(callsTo("setConnectionRule")[1]?.args[3]).toMatchObject({
+      kind: "group",
+      seen: linearTools
+        .filter((tool) => tool.group === "write")
+        .map(({ name, fingerprint }) => ({ name, fingerprint })),
+    });
+  });
+
+  it("moves with the arrows, and never from Block round to Allow", async () => {
+    const { user } = await openLinear(mainWith([fakeConnection()]).answers);
+    act(() => ruleIn("Delete", "Block").focus());
+    await user.keyboard("{ArrowRight}");
+    expect(chosenIn("Delete")).toBe("Block");
+    await user.keyboard("{ArrowLeft}");
+    expect(chosenIn("Delete")).toBe("Ask");
+    expect(focused()).toBe(ruleIn("Delete", "Ask"));
+  });
+
+  it("keeps new tools blocked until the person answers, Block as well", async () => {
+    const fresh = fakeTool("archive_project", "write", { state: "new" });
+    const changed = fakeTool("get_issue", "read", {
+      state: "changed",
+      description: "Reads one\u202E issue and its files.",
+    });
+    const { main, answers } = mainWith([
+      fakeConnection({
+        tools: [...linearTools.filter((tool) => tool.name !== changed.name), fresh, changed],
+      }),
+    ]);
+    const { user } = await openLinear(answers);
+    const news = screen.getByRole("region", { name: "New from Linear" });
+    expect(within(news).getByText("Added by Linear. Blocked until you choose.")).toBeTruthy();
+    expect(within(news).getByText("Reads one[U+202E] issue and its files.")).toBeTruthy();
+    expect(chosenIn("Archive project")).toBe("Block");
+    expect(screen.getByText("2 tools")).toBeTruthy();
+    await user.click(ruleIn("Archive project", "Block"));
+    await waitFor(() =>
+      expect(main.connections[0]?.tools.find((tool) => tool.name === fresh.name)?.state).toBe(
+        "known",
+      ),
+    );
+    // The row stays where the focus is.
+    expect(within(news).getByText("Added by Linear. You looked at it.")).toBeTruthy();
+    expect(focused()).toBe(ruleIn("Archive project", "Block"));
+  });
+
+  it("counts a tool just looked at in its group, whose rule takes its place", async () => {
+    const fresh = fakeTool("archive_project", "write", { state: "new" });
+    const { main, answers } = mainWith([fakeConnection({ tools: [...linearTools, fresh] })]);
+    const { user } = await openLinear(answers);
+    // One that still waits stays blocked whatever the group's rule, so it isn't counted.
+    expect(screen.getByText("5 tools")).toBeTruthy();
+    expect(chosenIn("Create and update")).toBe("Ask");
+    await user.click(ruleIn("Archive project", "Block"));
+    expect(await screen.findByText("6 tools, set one by one")).toBeTruthy();
+    expect(chosenIn("Create and update")).toBeUndefined();
+    await user.click(ruleIn("Create and update", "Allow"));
+    expect(await screen.findByText("6 tools")).toBeTruthy();
+    expect(chosenIn("Archive project")).toBe("Allow");
+    await waitFor(() => expect(main.connections[0]?.rules.tools).toEqual({}));
+  });
+
+  it("goes on saying that a tool changed once it was looked at", async () => {
+    const tools = linearTools.map((tool) =>
+      tool.name === "get_issue" ? { ...tool, state: "changed" as const } : tool,
+    );
+    const { user } = await openLinear(mainWith([fakeConnection({ tools })]).answers);
+    await user.click(ruleIn("Get issue", "Allow"));
+    expect(await screen.findByText("Changed by Linear. You looked at it.")).toBeTruthy();
+  });
+
+  it("takes a change back, and frees the button, when main never answers", async () => {
+    const { user } = await openLinear({
+      ...mainWith([fakeConnection({ status: "unreachable" })]).answers,
+      setConnectionStillAsks: rejected,
+      setConnectionWorkspaces: rejected,
+      tryConnectionAgain: rejected,
+    });
+    const asks = screen.getByRole("switch", { name: "Still ask in Full access" });
+    await user.click(asks);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Zeke could not save that. Try again in a moment.",
+    );
+    expect(asks.ariaChecked).toBe("false");
+    const again = screen.getByRole<HTMLButtonElement>("button", { name: "Try again" });
+    await user.click(again);
+    expect(await screen.findByText("The app did not answer. Try again in a moment.")).toBeTruthy();
+    expect(again.disabled).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Change workspaces" }));
+    const dialog = await screen.findByRole("dialog", { name: "Where Linear works" });
+    const save = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Save" });
+    await user.click(save);
+    expect((await within(dialog).findByRole("alert")).textContent).toMatch(/^Zeke could not save/);
+    expect(save.disabled).toBe(false);
+  });
+
+  it("keeps a change made while an app is tried again", async () => {
+    const { main, answers } = mainWith([fakeConnection({ status: "unreachable" })]);
+    const tried = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    const { user } = await openLinear({ ...answers, tryConnectionAgain: () => tried.promise });
+    const before = main.connections[0];
+    if (before === undefined) throw new Error("no connection");
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await user.click(ruleIn("Delete", "Ask"));
+    await waitFor(() => expect(main.connections[0]?.rules.groups.delete).toBe("ask"));
+    // Main answered the retry with how it was before the change.
+    await act(async () => tried.resolve(answered(before)));
+    expect((await screen.findByRole("alert")).textContent).toBe("Linear still didn’t answer.");
+    expect(chosenIn("Delete")).toBe("Ask");
+  });
+
+  it("reads once however often Try again is pressed before the page is there", async () => {
+    const { answers } = mainWith([fakeConnection()]);
+    const late = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    const reads = [rejected, () => late.promise];
+    const { user, callsTo } = await openConnected({
+      ...answers,
+      readConnection: (...args) => reads.shift()?.() ?? answers.readConnection(...args),
+    });
+    await user.click(await screen.findByRole("button", { name: /^Linear/ }));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    await user.click(again);
+    await user.click(again);
+    expect(callsTo("readConnection")).toHaveLength(2);
+    await act(async () => late.resolve(answered(fakeConnection())));
+    expect(await screen.findByRole("region", { name: "Where it works" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows nothing of a slow read that a newer one and a choice overtook", async () => {
+    const { main, answers } = mainWith([fakeConnection()]);
+    const reads: Array<() => Promise<ConnectionsAnswer<ConnectionEncoded>>> = [];
+    const { user, zeke, callsTo } = await openLinear({
+      ...answers,
+      readConnection: (...args) => reads.shift()?.() ?? answers.readConnection(...args),
+    });
+    const late = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    const before = callsTo("readConnection").length;
+    reads.push(() => late.promise);
+    // Another name has the page read it on its own, beside what is read in turn.
+    const renamed = fakeConnection({ name: "Linear 2" });
+    main.connections = [renamed];
+    act(() => zeke.pushConnectionsNotice({ ...scope, kind: "changed" }));
+    await screen.findByRole("heading", { level: 1, name: "Linear 2" });
+    await waitFor(() => expect(callsTo("readConnection")).toHaveLength(before + 2));
+    await user.click(ruleIn("Delete", "Ask"));
+    await waitFor(() => expect(main.connections[0]?.rules.groups.delete).toBe("ask"));
+    await act(async () => late.resolve(answered(renamed)));
+    expect(chosenIn("Delete")).toBe("Ask");
+  });
+
+  it("keeps a choice made while it is read again, and then says nothing of a failed read", async () => {
+    const { main, answers } = mainWith([fakeConnection()]);
+    const reads: Array<() => Promise<ConnectionsAnswer<ConnectionEncoded>>> = [];
+    const { user, zeke, callsTo } = await openLinear({
+      ...answers,
+      readConnection: (...args) => reads.shift()?.() ?? answers.readConnection(...args),
+    });
+    const before = main.connections[0];
+    if (before === undefined) throw new Error("no connection");
+    reads.push(rejected);
+    act(() => zeke.pushConnectionsNotice({ ...scope, kind: "changed" }));
+    await screen.findByRole("alert");
+    const late = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    reads.push(() => late.promise);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await user.click(ruleIn("Delete", "Ask"));
+    await act(async () => late.resolve(answered(before)));
+    await waitFor(() => expect(callsTo("setConnectionRule")).toHaveLength(1));
+    await act(async () => undefined);
+    expect(chosenIn("Delete")).toBe("Ask");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    reads.push(rejected);
+    act(() => zeke.pushConnectionsNotice({ ...scope, kind: "changed" }));
+    await screen.findByRole("alert");
+    await user.click(screen.getByRole("switch", { name: "Still ask in Full access" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it.each(["disconnecting", "choosing workspaces"])(
+    "leaves another app's page open when %s ends after its own page went",
+    async (what) => {
+      const { main, answers } = mainWith([fakeConnection(), paper]);
+      const ends = Promise.withResolvers<{ status: "ended" }>();
+      const { user, zeke } = await openLinear({
+        ...answers,
+        disconnectConnection: () => ends.promise,
+        setConnectionWorkspaces: () => ends.promise,
+      });
+      if (what === "disconnecting") {
+        await user.click(screen.getByRole("button", { name: "Disconnect" }));
+        const sure = await screen.findByRole("alertdialog");
+        await user.click(within(sure).getByRole("button", { name: "Disconnect" }));
+      } else {
+        await user.click(screen.getByRole("button", { name: "Change workspaces" }));
+        const dialog = await screen.findByRole("dialog", { name: "Where Linear works" });
+        await user.click(within(dialog).getByRole("checkbox", { name: marlow.name }));
+        await user.click(within(dialog).getByRole("button", { name: "Save" }));
+      }
+      main.connections = [paper];
+      act(() => zeke.pushConnectionsNotice({ ...scope, kind: "changed" }));
+      await user.click(await screen.findByRole("button", { name: /^Paper/ }));
+      await screen.findByRole("heading", { level: 1, name: "Paper" });
+      await act(async () => ends.resolve({ status: "ended" }));
+      expect(screen.getByRole("heading", { level: 1, name: "Paper" })).toBeTruthy();
+      expect(screen.queryByText(/^Linear is/)).toBeNull();
+    },
+  );
+
+  it("shows the tool as it is now when main refuses a choice for the one before", async () => {
+    const { answers } = mainWith([fakeConnection()]);
+    const now = fakeConnection({
+      tools: linearTools.map((tool) =>
+        tool.name === "delete_comment"
+          ? {
+              ...tool,
+              state: "changed",
+              description: "Deletes a thread.",
+              fingerprint: fingerprintOf(9),
+            }
+          : tool,
+      ),
+    });
+    const { user } = await openLinear({
+      ...answers,
+      setConnectionRule: () => ({
+        status: "changed",
+        message: "The app changed this tool meanwhile.",
+        connection: now,
+      }),
+    });
+    await user.click(ruleIn("Delete", "Allow"));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "The app changed this tool meanwhile.",
+    );
+    const news = screen.getByRole("region", { name: "New from Linear" });
+    expect(within(news).getByText("Deletes a thread.")).toBeTruthy();
+    // The group's row, which had the focus, is gone.
+    expect(focused()).toBe(screen.getByRole("heading", { level: 1, name: "Linear" }));
+    expect(chosenIn("Delete comment")).toBe("Block");
+  });
+
+  it("takes a switch back when main does not save it", async () => {
+    const { user } = await openLinear({
+      ...mainWith([fakeConnection()]).answers,
+      setConnectionStillAsks: () => ({ status: "error", message: "Zeke could not save that." }),
+    });
+    const asks = screen.getByRole("switch", { name: "Still ask in Full access" });
+    expect(asks.ariaChecked).toBe("false");
+    await user.click(asks);
+    expect((await screen.findByRole("alert")).textContent).toBe("Zeke could not save that.");
+    expect(asks.ariaChecked).toBe("false");
+    await user.click(screen.getByRole("switch", { name: "On in new threads" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  /** What each control asks main, by its call, and how it stands once taken back. */
+  const controls = [
+    ["a rule", "setConnectionRule", () => ruleIn("Delete", "Ask")],
+    [
+      "new threads",
+      "setConnectionOnInNewThreads",
+      () => screen.getByRole("switch", { name: "On in new threads" }),
+    ],
+    [
+      "Full access",
+      "setConnectionStillAsks",
+      () => screen.getByRole("switch", { name: "Still ask in Full access" }),
+    ],
+  ] as const;
+  const notSaved = { status: "error", message: "Zeke could not save that." } as const;
+  const lateWords = "Your change to Linear wasn’t kept. Zeke could not save that.";
+
+  it.each(controls)("waits at Back for %s, and stays when it is refused", async (_, call, find) => {
+    const save = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    const { user } = await openLinear({
+      ...mainWith([fakeConnection()]).answers,
+      [call]: () => save.promise,
+    });
+    await user.click(find());
+    const back = screen.getByRole("button", { name: "Back to Connections" });
+    await user.click(back);
+    expect(screen.getByRole("heading", { level: 1, name: "Linear" })).toBeTruthy();
+    expect(screen.getByText("Saving…").getAttribute("role")).toBe("status");
+    await act(async () => save.resolve(notSaved));
+    expect(screen.getByRole("alert").textContent).toBe(notSaved.message);
+    expect(screen.queryByText("Saving…")).toBeNull();
+    await user.click(back);
+    expect(await screen.findByRole("tab", { name: /^Connected/ })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("goes back once the change is saved, whatever is still read", async () => {
+    const { main, answers } = mainWith([fakeConnection()]);
+    const save = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    let reads = (): ReturnType<typeof answers.readConnection> | Promise<never> =>
+      answers.readConnection(scope.accountId, scope.workspaceId, fakeConnection().connectionId);
+    const { user, zeke } = await openLinear({
+      ...answers,
+      readConnection: () => reads(),
+      setConnectionRule: () => save.promise,
+    });
+    await user.click(ruleIn("Delete", "Ask"));
+    await user.click(screen.getByRole("button", { name: "Back to Connections" }));
+    reads = () => new Promise<never>(() => undefined);
+    act(() => zeke.pushConnectionsNotice({ ...scope, kind: "changed" }));
+    await act(async () => save.resolve(answered(main.connections[0] ?? fakeConnection())));
+    expect(await screen.findByRole("tab", { name: /^Connected/ })).toBeTruthy();
+  });
+
+  it.each(controls)("says outside Settings that %s was refused", async (_, call, find) => {
+    const save = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    const { user, zeke } = await openLinear({
+      ...mainWith([fakeConnection()]).answers,
+      [call]: () => save.promise,
+    });
+    await user.click(find());
+    await user.click(screen.getByRole("button", { name: `Back to ${fernhill.name}` }));
+    await waitFor(() => expect(screen.queryByRole("main", { name: "Linear" })).toBeNull());
+    await act(async () => save.resolve(notSaved));
+    expect((await screen.findByText(lateWords)).getAttribute("role")).toBe("alert");
+    // Back among the apps, where it shows how they are, it has done its work.
+    act(() => zeke.pushOpenSettings("connections"));
+    await screen.findByRole("tab", { name: /^Connected/ });
+    await waitFor(() => expect(screen.queryByText(lateWords)).toBeNull());
+  });
+
+  it("says in another section of Settings that a change was refused", async () => {
+    const save = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    const { user, sections } = await openLinear({
+      ...mainWith([fakeConnection()]).answers,
+      setConnectionRule: () => save.promise,
+    });
+    await user.click(ruleIn("Delete", "Ask"));
+    await user.click(within(sections).getByRole("button", { name: "Appearance" }));
+    await act(async () => save.resolve(notSaved));
+    const page = screen.getByRole("main", { name: "Appearance" });
+    expect(within(page).getByText(lateWords).getAttribute("role")).toBe("alert");
+  });
+
+  it.each(["choosing workspaces", "disconnecting"])(
+    "says it when %s is refused after the page was left",
+    async (what) => {
+      const late = Promise.withResolvers<typeof notSaved>();
+      const { user, zeke } = await openLinear({
+        ...mainWith([fakeConnection()]).answers,
+        setConnectionWorkspaces: () => late.promise,
+        disconnectConnection: () => late.promise,
+      });
+      if (what === "disconnecting") {
+        await user.click(screen.getByRole("button", { name: "Disconnect" }));
+        const sure = await screen.findByRole("alertdialog");
+        await user.click(within(sure).getByRole("button", { name: "Disconnect" }));
+      } else {
+        await user.click(screen.getByRole("button", { name: "Change workspaces" }));
+        const dialog = await screen.findByRole("dialog", { name: "Where Linear works" });
+        await user.click(within(dialog).getByRole("button", { name: "Save" }));
+      }
+      // Another workspace, such as from a notification, closes Settings with what is over it.
+      act(() =>
+        zeke.pushWorkspaces({ ...workspaces, selected: { ...scope, workspaceId: marlow.id } }),
+      );
+      await waitFor(() => expect(screen.queryByText("Where it works")).toBeNull());
+      await act(async () => late.resolve(notSaved));
+      expect(await screen.findByText(lateWords)).toBeTruthy();
+    },
+  );
+
+  it("holds the workspaces until they are saved, and says when they are not", async () => {
+    const { user, save, dialog, button } = await saveWorkspaces();
+    await user.click(button);
+    expect(button.textContent).toBe("Saving…");
+    expect(within(dialog).getByRole("status").textContent).toBe("Saving…");
+    expect(focused()).toBe(button);
+    const box = within(dialog).getByRole("checkbox", { name: marlow.name });
+    await user.click(box);
+    expect(box.ariaChecked).toBe("false");
+    expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", true);
+    await user.keyboard("{Escape}");
+    await act(async () => save.resolve(notSaved));
+    expect(within(dialog).getByRole("alert").textContent).toBe(notSaved.message);
+    expect(button.textContent).toBe("Save");
+    await user.click(box);
+    expect(box.ariaChecked).toBe("true");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("lets go of the workspaces when main takes long, and says a refusal on the page", async () => {
+    const { save, dialog, button } = await saveWorkspaces();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.click(button);
+    act(() => void vi.advanceTimersByTime(5_100));
+    vi.useRealTimers();
+    expect(within(dialog).getByRole("status").textContent).toMatch(/^Still saving/);
+    fireEvent.keyDown(button, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await act(async () => save.resolve(notSaved));
+    expect(screen.getByRole("alert").textContent).toBe(notSaved.message);
+  });
+
+  it("says a refusal elsewhere that comes just as the dialog closes", async () => {
+    const save = Promise.withResolvers<string | null>();
+    const onRefusedUnseen = vi.fn<(message: string) => void>();
+    const { result } = renderHook(() =>
+      useDialogSave<null>({
+        open: true,
+        onOpenChange: () => undefined,
+        onSave: () => save.promise,
+        onRefusedUnseen,
+      }),
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    act(() => void result.current.save(null));
+    act(() => void vi.advanceTimersByTime(5_100));
+    vi.useRealTimers();
+    await act(async () => {
+      result.current.changeOpen(false);
+      save.resolve("The disk is full.");
+    });
+    expect(onRefusedUnseen).toHaveBeenCalledExactlyOnceWith("The disk is full.");
+    expect(result.current.notice).toBeNull();
+  });
+
+  it("stays when Back is pressed again once the first of two saves is refused", async () => {
+    const first = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    const second = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    const { user } = await openLinear({
+      ...mainWith([fakeConnection()]).answers,
+      setConnectionRule: () => first.promise,
+      setConnectionStillAsks: () => second.promise,
+    });
+    await user.click(ruleIn("Delete", "Ask"));
+    await user.click(screen.getByRole("switch", { name: "Still ask in Full access" }));
+    const back = screen.getByRole("button", { name: "Back to Connections" });
+    await user.click(back);
+    await act(async () => first.resolve(notSaved));
+    await user.click(back);
+    await act(async () => second.resolve(answered(fakeConnection())));
+    expect(screen.getByRole("heading", { level: 1, name: "Linear" })).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe(notSaved.message);
+  });
+
+  it("leaves with Back when main takes long to answer", async () => {
+    await openLinear({
+      ...mainWith([fakeConnection()]).answers,
+      setConnectionRule: () => new Promise(() => undefined),
+    });
+    fireEvent.click(ruleIn("Delete", "Ask"));
+    const back = screen.getByRole("button", { name: "Back to Connections" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.click(back);
+    act(() => void vi.advanceTimersByTime(5_100));
+    vi.useRealTimers();
+    expect(screen.getByText(/^Still saving/)).toBeTruthy();
+    fireEvent.click(back);
+    expect(await screen.findByRole("tab", { name: /^Connected/ })).toBeTruthy();
+  });
+
+  it("says nothing of saving at Back when nothing is", async () => {
+    const { user } = await openLinear(mainWith([fakeConnection()]).answers);
+    const said: Array<string> = [];
+    const watcher = new MutationObserver((records) => {
+      for (const { target } of records) said.push(target.textContent ?? "");
+    });
+    watcher.observe(screen.getByRole("main"), {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    await user.click(screen.getByRole("button", { name: "Back to Connections" }));
+    await screen.findByRole("tab", { name: /^Connected/ });
+    watcher.disconnect();
+    expect(said.filter((words) => words.includes("Saving…"))).toEqual([]);
+  });
+
+  it("says that a rule was refused after another workspace closed the connect dialog", async () => {
+    const { zeke, answer } = await blockWriting();
+    act(() =>
+      zeke.pushWorkspaces({ ...workspaces, selected: { ...scope, workspaceId: marlow.id } }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await answer(0, notSaved);
+    expect(await screen.findByText(lateWords)).toBeTruthy();
+  });
+
+  it("marks what an app hides in its name, and keeps each account's refusal for it", () => {
+    const first: { account: string } = { account: "ada" };
+    const { result, rerender } = renderHook(({ account }) => useLateRefusal(account), {
+      initialProps: first,
+    });
+    act(() => result.current.say("Ro\u202Eta", "Try again."));
+    expect(result.current.notice).toBe("Your change to Ro[U+202E]ta wasn’t kept. Try again.");
+    rerender({ account: "grace" });
+    expect(result.current.notice).toBeNull();
+    act(() => result.current.clear());
+    rerender({ account: "ada" });
+    expect(result.current.notice).toMatch(/^Your change/);
+    act(() => result.current.clear());
+    expect(result.current.notice).toBeNull();
+  });
+
+  it("works in the workspaces picked, at least one", async () => {
+    const { main, answers } = mainWith([fakeConnection()]);
+    const { user } = await openLinear(answers);
+    await user.click(screen.getByRole("button", { name: "Change workspaces" }));
+    const dialog = await screen.findByRole("dialog", { name: "Where Linear works" });
+    await user.click(within(dialog).getByRole("checkbox", { name: fernhill.name }));
+    expect(within(dialog).getByText(/^Pick at least one/)).toBeTruthy();
+    await user.click(within(dialog).getByRole("checkbox", { name: marlow.name }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(main.connections[0]?.workspaceIds).toEqual([marlow.id]));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(focused()).toBe(screen.getByRole("button", { name: "Change workspaces" })),
+    );
+  });
+
+  it("signs in with another account without asking how much again", async () => {
+    const { main, answers } = mainWith([fakeConnection()]);
+    const { user, callsTo, pushUpdate } = await openLinear(answers);
+    await user.click(screen.getByRole("button", { name: "Switch account" }));
+    await waitFor(() => expect(callsTo("startConnecting")).toHaveLength(1));
+    const other = fakeConnection({ accountLabel: "ops@fernhill.example" });
+    main.connections = [other];
+    pushUpdate({ step: "connected", connection: other });
+    await user.click(await screen.findByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText("ops@fernhill.example")).toBeTruthy();
+  });
+
+  it("disconnects once the person is sure, and says so", async () => {
+    const { main, answers } = mainWith([fakeConnection()]);
+    const { user } = await openLinear(answers);
+    await user.click(screen.getByRole("button", { name: "Disconnect" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Disconnect Linear?" });
+    await user.click(within(dialog).getByRole("button", { name: "Disconnect" }));
+    expect(await screen.findByText("Linear is disconnected.")).toBeTruthy();
+    expect(main.connections).toEqual([]);
+    expect(await screen.findByText("Give your agents the apps you work in")).toBeTruthy();
+  });
+
+  it("goes back to the list when the connection is gone", async () => {
+    const { main, answers } = mainWith([fakeConnection()]);
+    const { user } = await openLinear(answers);
+    main.connections = [];
+    await user.click(ruleIn("Delete", "Ask"));
+    expect(await screen.findByText("Linear is not connected any more.")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Connected" })).toBeTruthy();
+  });
+
+  it("lists an unlisted app's tools one by one, all 500 once asked for", async () => {
+    const tools = Array.from({ length: 500 }, (_, index) => fakeTool(`tool_${index}`, "write"));
+    const { user } = await openLinear(mainWith([fakeConnection({ appId: null, tools })]).answers);
+    expect(screen.queryByRole("radiogroup", { name: "Create and update" })).toBeNull();
+    expect(screen.getAllByRole("radiogroup")).toHaveLength(20);
+    await user.click(screen.getByRole("button", { name: "Show 480 more" }));
+    const section = screen.getByRole("region", { name: "What agents may do" });
+    expect(section.querySelectorAll("[role=radiogroup]")).toHaveLength(500);
   });
 });

@@ -66,6 +66,30 @@ export function fakeConnectionsApi({ connections = {} }: FakeConnectionsOptions)
       record("setConnectionRule", args);
       return (await connections.setConnectionRule?.(...args)) ?? off;
     },
+    readConnection: async (...args) => {
+      record("readConnection", args);
+      return (await connections.readConnection?.(...args)) ?? off;
+    },
+    setConnectionWorkspaces: async (...args) => {
+      record("setConnectionWorkspaces", args);
+      return (await connections.setConnectionWorkspaces?.(...args)) ?? off;
+    },
+    setConnectionOnInNewThreads: async (...args) => {
+      record("setConnectionOnInNewThreads", args);
+      return (await connections.setConnectionOnInNewThreads?.(...args)) ?? off;
+    },
+    setConnectionStillAsks: async (...args) => {
+      record("setConnectionStillAsks", args);
+      return (await connections.setConnectionStillAsks?.(...args)) ?? off;
+    },
+    tryConnectionAgain: async (...args) => {
+      record("tryConnectionAgain", args);
+      return (await connections.tryConnectionAgain?.(...args)) ?? off;
+    },
+    disconnectConnection: async (...args) => {
+      record("disconnectConnection", args);
+      return (await connections.disconnectConnection?.(...args)) ?? off;
+    },
     onConnectionsNotice: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);

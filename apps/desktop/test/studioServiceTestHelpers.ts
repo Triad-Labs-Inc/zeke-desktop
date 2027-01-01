@@ -4,7 +4,10 @@ import { rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { Accounts, type SignedInSession, SystemBrowser } from "../src/main/accounts/Accounts.ts";
-import type { ConnectionPorts } from "../src/main/connections/connectionPorts.ts";
+import {
+  type ConnectionPorts,
+  StudioConnections,
+} from "../src/main/connections/connectionPorts.ts";
 import { ConnectionStore } from "../src/main/connections/ConnectionStore.ts";
 import { nodeConnectionFiles } from "../src/main/connections/connectionVault.ts";
 import { Clipboard } from "../src/main/members/Members.ts";
@@ -83,7 +86,13 @@ export interface StudioServiceHarness {
   ) => Effect.Effect<void>;
   readonly signInAccount: (accountId: string, workspaceId?: string) => Effect.Effect<void>;
   readonly layer: Layer.Layer<
-    Studio | StudioStore | StudioDirectories | RunnerSupervisor | Accounts | Workspaces
+    | Studio
+    | StudioStore
+    | StudioDirectories
+    | RunnerSupervisor
+    | Accounts
+    | Workspaces
+    | ConnectionStore
   >;
 }
 
@@ -120,6 +129,12 @@ export const makeStudioHarness = (options?: {
   readonly notices?: StudioNotices["Service"];
   readonly spaceWriting?: StudioSpaceWriting["Service"];
   readonly connections?: ConnectionPorts;
+  /** Connections as the app has them, over this harness's accounts, workspaces and stores. */
+  readonly connectionsLayer?: Layer.Layer<
+    StudioConnections,
+    never,
+    Accounts | ConnectionStore | StudioStore | Workspaces
+  >;
 }): StudioServiceHarness => {
   const storageRoot = options?.storageRoot ?? makeTempDir("zeke-studio-svc-db-");
   const studioRoot = options?.studioRoot ?? makeTempDir("zeke-studio-svc-root-");
@@ -388,17 +403,28 @@ export const makeStudioHarness = (options?: {
     }),
   );
 
+  const connectionStoreLayer = ConnectionStore.layer.pipe(
+    Layer.provide([
+      makeTestCipher().layer,
+      nodeConnectionFiles(path.join(storageRoot, "connections")),
+    ]),
+  );
+  const connectionsLayer =
+    options?.connectionsLayer?.pipe(
+      Layer.provide([
+        fakeAccountsLayer,
+        fakeWorkspacesLayer,
+        connectionStoreLayer,
+        supervisorLayer,
+      ]),
+    ) ?? Layer.succeed(StudioConnections, StudioConnections.of({ ports: options?.connections }));
+
   const studioLayer = Studio.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         fakeAccountsLayer,
         fakeWorkspacesLayer,
-        ConnectionStore.layer.pipe(
-          Layer.provide([
-            makeTestCipher().layer,
-            nodeConnectionFiles(path.join(storageRoot, "connections")),
-          ]),
-        ),
+        connectionStoreLayer,
         fakeBrowserLayer,
         fakeClipboardLayer,
         supervisorLayer,
@@ -408,37 +434,39 @@ export const makeStudioHarness = (options?: {
         Layer.succeed(StudioSending, options?.sending ?? noStudioSending),
         Layer.succeed(StudioNotices, options?.notices ?? noStudioNotices),
         Layer.succeed(StudioSpaceWriting, options?.spaceWriting ?? noStudioSpaceWriting),
-        Layer.succeed(
+        Layer.effect(
           StudioConfig,
-          StudioConfig.of({
-            enabled: options?.enabled ?? true,
-            fetchText: options?.fetchText ?? (() => Promise.reject(new Error("no web in tests"))),
-            ...(options?.modelCache !== undefined ? { modelCache: options.modelCache } : {}),
-            ...(options?.indexWorkerFactory !== undefined
-              ? { indexWorkerFactory: options.indexWorkerFactory }
-              : {}),
-            ...(options?.sheetsWorkerFactory !== undefined
-              ? { sheetsWorkerFactory: options.sheetsWorkerFactory }
-              : {}),
-            ...(options?.slidesPdfPrinter !== undefined
-              ? { slidesPdfPrinter: options.slidesPdfPrinter }
-              : {}),
-            ...(options?.boardPreviewRenderer !== undefined
-              ? { boardPreviewRenderer: options.boardPreviewRenderer }
-              : {}),
-            ...(options?.slidesPreviewRenderer !== undefined
-              ? { slidesPreviewRenderer: options.slidesPreviewRenderer }
-              : {}),
-            ...(options?.connections !== undefined ? { connections: options.connections } : {}),
-            ghBinary: options?.ghBinary ?? null,
-            ...(options?.mailboxDelays !== undefined
-              ? { mailboxDelays: options.mailboxDelays }
-              : {}),
-            ...(options?.providerLimitTiming !== undefined
-              ? { providerLimitTiming: options.providerLimitTiming }
-              : {}),
-          }),
-        ),
+          Effect.map(StudioConnections, ({ ports }) =>
+            StudioConfig.of({
+              enabled: options?.enabled ?? true,
+              fetchText: options?.fetchText ?? (() => Promise.reject(new Error("no web in tests"))),
+              ...(options?.modelCache !== undefined ? { modelCache: options.modelCache } : {}),
+              ...(options?.indexWorkerFactory !== undefined
+                ? { indexWorkerFactory: options.indexWorkerFactory }
+                : {}),
+              ...(options?.sheetsWorkerFactory !== undefined
+                ? { sheetsWorkerFactory: options.sheetsWorkerFactory }
+                : {}),
+              ...(options?.slidesPdfPrinter !== undefined
+                ? { slidesPdfPrinter: options.slidesPdfPrinter }
+                : {}),
+              ...(options?.boardPreviewRenderer !== undefined
+                ? { boardPreviewRenderer: options.boardPreviewRenderer }
+                : {}),
+              ...(options?.slidesPreviewRenderer !== undefined
+                ? { slidesPreviewRenderer: options.slidesPreviewRenderer }
+                : {}),
+              ...(ports !== undefined ? { connections: ports } : {}),
+              ghBinary: options?.ghBinary ?? null,
+              ...(options?.mailboxDelays !== undefined
+                ? { mailboxDelays: options.mailboxDelays }
+                : {}),
+              ...(options?.providerLimitTiming !== undefined
+                ? { providerLimitTiming: options.providerLimitTiming }
+                : {}),
+            }),
+          ),
+        ).pipe(Layer.provide(connectionsLayer)),
       ),
     ),
   );

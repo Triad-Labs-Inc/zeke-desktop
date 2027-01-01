@@ -46,6 +46,7 @@ export const connectionsNotices = {
   unreachable: "The app did not answer. Try again in a moment.",
   signedOut: "You are signed out of this app. Sign in again first.",
   limit: "You have as many connections as Zeke can hold. Disconnect one first.",
+  notYourWorkspace: "You are not in all of these workspaces any more. Choose again.",
   attemptOver: "That took too long, so nothing was saved. Try again.",
   changed: "The app changed this tool meanwhile, so nothing was saved. Here is how it is now.",
   foundChanged: "The app changed its tools meanwhile. Check the link again.",
@@ -103,6 +104,14 @@ const decodeAttempt = Schema.decodeUnknownOption(Schema.Struct(Attempt));
 const decodeLinkedApp = Schema.decodeUnknownOption(
   Schema.Struct({ ...Attempt, choice: LinkedApp }),
 );
+const decodeOne = Schema.decodeUnknownOption(Schema.Struct(One));
+const decodeSwitch = Schema.decodeUnknownOption(Schema.Struct({ ...One, isOn: Schema.Boolean }));
+const decodeWorkspaces = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...One,
+    workspaceIds: Schema.Array(WorkspaceId).check(Schema.isMinLength(1), Schema.isMaxLength(1_000)),
+  }),
+);
 const decodeRule = Schema.decodeUnknownOption(Schema.Struct({ ...One, change: RuleChange }));
 
 const encodeView = Schema.encodeSync(ConnectionView);
@@ -116,6 +125,12 @@ export interface ConnectionsIpcHandlers {
   readonly [IpcChannel.cancelConnecting]: Answers<null>;
   readonly [IpcChannel.addLinkedApp]: Answers<ConnectionEncoded>;
   readonly [IpcChannel.setConnectionRule]: Answers<ConnectionEncoded>;
+  readonly [IpcChannel.readConnection]: Answers<ConnectionEncoded>;
+  readonly [IpcChannel.setConnectionWorkspaces]: Answers<ConnectionEncoded>;
+  readonly [IpcChannel.setConnectionOnInNewThreads]: Answers<ConnectionEncoded>;
+  readonly [IpcChannel.setConnectionStillAsks]: Answers<ConnectionEncoded>;
+  readonly [IpcChannel.tryConnectionAgain]: Answers<ConnectionEncoded>;
+  readonly [IpcChannel.disconnectConnection]: Answers<null>;
 }
 
 const problem = (message: string) => ({ status: "error", message }) as const;
@@ -229,6 +244,13 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
       Effect.catchIf(isGone, () => Effect.succeed(problem(connectionsNotices.attemptOver))),
     );
 
+  /** Whether main itself lists all of `workspaceIds` for the account. */
+  const areTheirs = (accountId: string, workspaceIds: ReadonlyArray<string>) =>
+    Effect.map(workspaces.view, (view) => {
+      const listed = view.accounts.find((one) => one.accountId === accountId)?.workspaces ?? [];
+      return workspaceIds.every((id) => listed.some((workspace) => workspace.id === id));
+    });
+
   const { notLoaded, notSaved, notStarted, foundChanged } = connectionsNotices;
   const handlers: ConnectionsIpcHandlers = {
     [IpcChannel.getConnections]: answer(decodeNamed, notLoaded, (scope) =>
@@ -293,6 +315,42 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
             })),
           ),
         ),
+    ),
+    [IpcChannel.readConnection]: answer(decodeOne, notLoaded, (scope, { connectionId }) =>
+      connections.read(scope, connectionId).pipe(asView),
+    ),
+    [IpcChannel.setConnectionWorkspaces]: answer(
+      decodeWorkspaces,
+      notSaved,
+      (scope, { connectionId, workspaceIds }) =>
+        Effect.gen(function* (): Effect.fn.Return<
+          ConnectionsAnswer<ConnectionEncoded>,
+          ConnectionsFailure
+        > {
+          return (yield* areTheirs(scope.accountId, workspaceIds))
+            ? yield* connections.setWorkspaces(scope, connectionId, workspaceIds).pipe(asView)
+            : problem(connectionsNotices.notYourWorkspace);
+        }),
+    ),
+    [IpcChannel.setConnectionOnInNewThreads]: answer(
+      decodeSwitch,
+      notSaved,
+      (scope, { connectionId, isOn }) =>
+        connections.setOnInNewThreads(scope, connectionId, isOn).pipe(asView),
+    ),
+    [IpcChannel.setConnectionStillAsks]: answer(
+      decodeSwitch,
+      notSaved,
+      (scope, { connectionId, isOn }) =>
+        connections.setStillAsksInFullAccess(scope, connectionId, isOn).pipe(asView),
+    ),
+    [IpcChannel.tryConnectionAgain]: answer(
+      decodeOne,
+      connectionsNotices.unreachable,
+      (scope, { connectionId }) => connections.tryAgain(scope, connectionId).pipe(asView),
+    ),
+    [IpcChannel.disconnectConnection]: answer(decodeOne, notSaved, (scope, { connectionId }) =>
+      connections.disconnect(scope, connectionId).pipe(nothing),
     ),
   };
   return handlers;

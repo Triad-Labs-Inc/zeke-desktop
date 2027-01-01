@@ -452,6 +452,7 @@ const makeStudioStore = (options: StudioStoreLayerOptions) =>
       listConnectionActivity: lift((db) => db.listConnectionActivity),
       pruneConnectionActivity: lift((db) => db.pruneConnectionActivity),
       clearConnectionActivity: lift((db) => db.clearConnectionActivity),
+      listKnownConnectionIds: lift((db) => db.listKnownConnectionIds),
       removeConnection: lift((db) => db.removeConnection),
     };
 

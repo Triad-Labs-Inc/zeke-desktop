@@ -17,12 +17,15 @@ export function DiscoverApps({
   overview: { apps, connections },
   query,
   onOpen,
+  onOpenConnection,
   onConnect,
   onAddLink,
 }: {
   overview: ConnectionsOverview;
   query: string;
   onOpen: (appId: string) => void;
+  /** For an app that is connected already. */
+  onOpenConnection: (connectionId: string) => void;
   onConnect: (app: DirectoryApp, opener: HTMLElement) => void;
   onAddLink: () => void;
 }) {
@@ -44,6 +47,7 @@ export function DiscoverApps({
                   app={app}
                   connection={connections.find((one) => one.appId === app.appId)}
                   onOpen={onOpen}
+                  onOpenConnection={onOpenConnection}
                   onConnect={onConnect}
                 />
               ))}
@@ -59,19 +63,23 @@ function AppRow({
   app,
   connection,
   onOpen,
+  onOpenConnection,
   onConnect,
 }: {
   app: DirectoryApp;
   connection: ConnectionSummary | undefined;
   onOpen: (appId: string) => void;
+  onOpenConnection: (connectionId: string) => void;
   onConnect: (app: DirectoryApp, opener: HTMLElement) => void;
 }) {
   return (
     <li className="flex min-w-0 items-center gap-3 py-2">
       <button
         type="button"
-        data-connections-row={app.appId}
-        onClick={() => onOpen(app.appId)}
+        data-connections-row={connection?.connectionId ?? app.appId}
+        onClick={() =>
+          connection === undefined ? onOpen(app.appId) : onOpenConnection(connection.connectionId)
+        }
         className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         <ConnectionMark appId={app.appId} />

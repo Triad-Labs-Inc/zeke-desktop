@@ -28,10 +28,14 @@ export const groupAccessOf = (
   return found ?? "none";
 };
 
+const hostOf = ({ appId, server }: ConnectionEncoded): string | null =>
+  appId === null && server["_tag"] === "remote" ? new URL(server.url).host : null;
+
 export const summaryOf = (connection: ConnectionEncoded): ConnectionSummary => ({
   connectionId: connection.connectionId,
   appId: connection.appId,
   name: connection.name,
+  host: hostOf(connection),
   status: connection.status,
   accountLabel: connection.accountLabel,
   lastUsedAt: connection.lastUsedAt,
@@ -42,4 +46,5 @@ export const summaryOf = (connection: ConnectionEncoded): ConnectionSummary => (
     delete: groupAccessOf(connection, "delete"),
   },
   waitingTools: connection.tools.filter((tool) => tool.state !== "known").length,
+  changedTools: connection.tools.filter((tool) => tool.state === "changed").length,
 });

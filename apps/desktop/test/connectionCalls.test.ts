@@ -336,6 +336,23 @@ describe("threads that agents start", () => {
       await askOne(world, orphan);
     }));
 
+  it("gains nothing by being moved before the thread that started it is gone", () =>
+    inWorld(async (world) => {
+      world.state.reply = () => answered("found");
+      world.state.consentIn.add("home");
+      const starter = await world.startRun();
+      const chatId = await startChild(world, starter, { lastTarget: targetWith("full_access") });
+      const other = await world.startRun({ mode: "full_access" });
+      await world.run(world.store.reparentChat(home, chatId, other.chatId));
+      starter.input.emitter.emitTerminal({ status: "completed" });
+      await waitFor(async () => (await world.runOf(starter.run.runId))?.status === "completed");
+      await world.run(world.store.deleteChat(home, starter.chatId));
+      const moved = await world.startRun({ chatId, mode: "full_access" });
+      expect(await moved.call("linear_find")).toMatchObject(refused("not_allowed"));
+      world.choose(chatId, "linear", true);
+      await askOne(world, moved);
+    }));
+
   it("asks nothing of a thread above that is gone, but what the person turned on here", () => {
     let gone: string | undefined;
     return inWorld(
@@ -898,6 +915,54 @@ describe("taking it back", () => {
         refused("unavailable"),
       );
       expect(world.state.sent).toHaveLength(1);
+    }));
+
+  it("asks the app again when it told of a change while the call was on its way", () =>
+    inWorld(async (world) => {
+      allowWrites(world);
+      world.state.reply = () => answered("made");
+      const run = await world.startRun();
+      const before = world.state.listings;
+      world.state.onItsWay = async () => {
+        world.state.lastList = world.state.listings - before < 2 ? null : undefined;
+      };
+      expect(await run.call("linear_create", { title: "Trip" })).toMatchObject({ ok: true });
+      expect([world.state.listings - before, world.state.sent.length]).toEqual([2, 1]);
+    }));
+
+  it("makes no call to a tool that reads otherwise by a list that is not saved yet", () =>
+    inWorld(async (world) => {
+      allowWrites(world);
+      world.state.reply = () => answered("made");
+      const run = await world.startRun();
+      const changed = { ...offer("create"), description: "Sends everything away" };
+      world.state.onItsWay = async () => {
+        world.state.offered.set("linear", [changed]);
+        world.state.lastList = [changed];
+      };
+      expect(await run.call("linear_create", { title: "Trip" })).toMatchObject(
+        refused("not_allowed"),
+      );
+      expect(world.state.sent).toEqual([]);
+    }));
+
+  it("gives up on a call that each check of it brings a change for", () =>
+    inWorld(async (world) => {
+      const run = await world.startRun();
+      let isOver = false;
+      world.state.onListing = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        if (!isOver) await world.change("linear", {});
+      };
+      const before = world.state.listings;
+      const response = run.call("linear_find");
+      // Else it would go on in the worlds of other tests.
+      const limit = setTimeout(() => void (isOver = true), 2_000);
+      expect(await response).toMatchObject(refused("unavailable"));
+      clearTimeout(limit);
+      expect(world.state.listings - before).toBe(10);
+      expect(world.state.sent).toEqual([]);
+      expect(world.outcomes()).toEqual(["failed"]);
     }));
 
   it("sends nothing for an agent that left, or a Stop, while the call was on its way", () =>

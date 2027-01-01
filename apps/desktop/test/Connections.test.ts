@@ -134,6 +134,15 @@ const everyCall = (named: { accountId: string; workspaceId: string }) => {
       IpcChannel.setConnectionRule,
       { ...named, connectionId, change: { kind: "tool", tool: seen, rule: "block" } },
     ],
+    [IpcChannel.readConnection, { ...named, connectionId }],
+    [
+      IpcChannel.setConnectionWorkspaces,
+      { ...named, connectionId, workspaceIds: [named.workspaceId] },
+    ],
+    [IpcChannel.setConnectionOnInNewThreads, { ...named, connectionId, isOn: false }],
+    [IpcChannel.setConnectionStillAsks, { ...named, connectionId, isOn: true }],
+    [IpcChannel.tryConnectionAgain, { ...named, connectionId }],
+    [IpcChannel.disconnectConnection, { ...named, connectionId }],
   ] as const;
 };
 
@@ -387,6 +396,31 @@ describe("Connections in the main process", () => {
         connection: setup.connection,
       });
       assert.deepStrictEqual(added, { status: "error", message: connectionsNotices.foundChanged });
+    }),
+  );
+
+  it.effect("let a connection work only in workspaces that are the account's", () =>
+    Effect.gen(function* () {
+      const setup = setUp();
+      const ofGrace = setup.world.server.addWorkspace("Difference Engine", [[grace, "owner"]]);
+      const named = {
+        accountId: ada.id,
+        workspaceId: setup.first,
+        connectionId: "connection-linear",
+      };
+      const answers = yield* run(setup, (calls) =>
+        Effect.forEach([[setup.first, setup.second], [setup.first, ofGrace], []], (workspaceIds) =>
+          calls[IpcChannel.setConnectionWorkspaces]({ ...named, workspaceIds }),
+        ),
+      );
+      assert.deepStrictEqual(
+        answers.map((answer) => answer.status),
+        ["done", "error", "error"],
+      );
+      assert.deepStrictEqual(
+        setup.asked.map(({ args }) => args[2]),
+        [[setup.first, setup.second]],
+      );
     }),
   );
 

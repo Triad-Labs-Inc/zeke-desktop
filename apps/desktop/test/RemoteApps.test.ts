@@ -1,10 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { ConnectionToolGroup } from "@zeke/shared/connectionRules";
-import { Effect, Fiber, Schema, Scheduler } from "effect";
+import { Effect, Fiber, Layer, Schema, Scheduler } from "effect";
 import { connect } from "node:net";
 import { openMcpSession } from "../src/main/connections/remote/mcpSdk.ts";
 import { RemoteApps, type RemoteAppsSettings } from "../src/main/connections/remote/RemoteApps.ts";
-import type { RemoteSignIn } from "../src/main/connections/remote/SignInKeeper.ts";
+import { type RemoteSignIn, SignInKeeper } from "../src/main/connections/remote/SignInKeeper.ts";
 import { makeRemoteAppsWorld, type RemoteAppsWorld, signedInTo } from "./remoteAppFakes.ts";
 
 const id = "connection-1";
@@ -14,13 +14,16 @@ const decodeAsked = Schema.decodeSync(
   Schema.fromJsonString(Schema.Struct({ id: Schema.optional(Schema.Finite) })),
 );
 
+/** With the keeper, where a test's call finds the sign-in to name. */
+const layerOf = ({ layer, keeper }: RemoteAppsWorld) => Layer.merge(layer, keeper.layer);
+
 const run = <A, E>(
-  use: (world: RemoteAppsWorld) => Effect.Effect<A, E, RemoteApps>,
+  use: (world: RemoteAppsWorld) => Effect.Effect<A, E, RemoteApps | SignInKeeper>,
   settings: Partial<RemoteAppsSettings> = {},
 ) =>
   Effect.acquireUseRelease(
     Effect.promise(() => makeRemoteAppsWorld(settings)),
-    (world) => use(world).pipe(Effect.provide(world.layer)),
+    (world) => use(world).pipe(Effect.provide(layerOf(world))),
     (world) => Effect.promise(() => world.app.close()),
   );
 
@@ -43,12 +46,19 @@ const reasonOf = <A, E extends { readonly reason: string }, R>(effect: Effect.Ef
     Effect.flip,
     Effect.map(({ reason }) => reason),
   );
+/** With the sign-in that is there as it begins, unless `more` has another. */
 const call = (tool: string, group: ConnectionToolGroup = "write", more = {}) =>
-  RemoteApps.pipe(
-    Effect.flatMap((apps) =>
-      apps.callTool({ connection, tool, group, arguments: { word: "hello" }, ...more }),
-    ),
-  );
+  Effect.gen(function* () {
+    const { signIn: kept } = yield* (yield* SignInKeeper).read(connection);
+    return yield* (yield* RemoteApps).callTool({
+      connection,
+      signInId: kept?.signInId ?? null,
+      tool,
+      group,
+      arguments: { word: "hello" },
+      ...more,
+    });
+  });
 const errorOf = (response: { readonly ok: boolean; readonly error?: string }) =>
   response.ok ? "answered" : response.error;
 
@@ -569,7 +579,7 @@ describe("renewing", () => {
         world.keeper.control.failsToSave = true;
         yield* call("echo");
         world.keeper.control.failsToSave = false;
-      }).pipe(Effect.provide(world.layer));
+      }).pipe(Effect.provide(layerOf(world)));
       const kept = world.keeper.kept.get(id)?.oauth?.refreshToken;
       assert.notStrictEqual(kept, old.oauth?.refreshToken);
       yield* Effect.promise(() => world.app.close());
@@ -728,7 +738,9 @@ describe("renewing", () => {
   );
 });
 
-const signedInWorld = <A, E>(use: (world: RemoteAppsWorld) => Effect.Effect<A, E, RemoteApps>) =>
+const signedInWorld = <A, E>(
+  use: (world: RemoteAppsWorld) => Effect.Effect<A, E, RemoteApps | SignInKeeper>,
+) =>
   run((world) => {
     world.keeper.put(id, signedInTo(world.app));
     return use(world);
@@ -954,6 +966,259 @@ describe("calling a tool", () => {
         yield* Effect.sleep(500);
         assert.strictEqual(ended, 4);
         assert.strictEqual(replies, 4);
+      }),
+    ),
+  );
+
+  it.live("sends nothing with another sign-in than the call was let through for", () =>
+    signedInWorld((world) =>
+      Effect.gen(function* () {
+        const kept = world.keeper.kept.get(id);
+        assert.isDefined(kept ?? undefined);
+        if (!kept?.oauth) return;
+        const { signInId } = kept;
+        assert.strictEqual(errorOf(yield* call("echo", "write", { signInId })), "answered");
+        // Renewed, it is the same one.
+        world.app.state.accessTokens.clear();
+        assert.strictEqual(errorOf(yield* call("echo", "write", { signInId })), "answered");
+        assert.strictEqual(world.keeper.kept.get(id)?.signInId, signInId);
+        assert.strictEqual(world.app.count("POST /token"), 1);
+        assert.strictEqual(world.app.state.sessions.size, 1);
+        // Replaced, with the session of the old one still open.
+        world.keeper.put(id, signedInTo(world.app));
+        assert.strictEqual(errorOf(yield* call("echo", "write", { signInId })), "expired");
+        assert.lengthOf(world.app.state.calls, 2);
+      }),
+    ),
+  );
+
+  it.live("opens another session for another sign-in, and ends only the old one's", () =>
+    signedInWorld((world) =>
+      Effect.gen(function* () {
+        const apps = yield* RemoteApps;
+        const { sessions, calls } = world.app.state;
+        const old = yield* Effect.forkChild(call("hang"));
+        yield* until(() => calls.length === 1);
+        assert.strictEqual(
+          (yield* apps.listTools(connection)).signInId,
+          world.keeper.kept.get(id)?.signInId,
+        );
+        assert.strictEqual(sessions.size, 1);
+
+        const next = signedInTo(world.app);
+        world.keeper.put(id, next);
+        const { signInId } = next;
+        assert.strictEqual(errorOf(yield* call("echo", "write", { signInId })), "answered");
+        assert.strictEqual(sessions.size, 2);
+        assert.strictEqual(errorOf(yield* Fiber.join(old)), "outcome_unknown");
+        assert.strictEqual((yield* apps.listTools(connection)).signInId, signInId);
+
+        // The end of the old one may come only now, and is none of the new one's business.
+        const underWay = yield* Effect.forkChild(
+          call("hang", "write", { signInId, timeoutMs: 400 }),
+        );
+        yield* until(() => calls.length === 3);
+        yield* apps.stop(connection, signInId);
+        yield* Effect.sleep(50);
+        assert.isUndefined(underWay.pollUnsafe());
+        assert.strictEqual(errorOf(yield* call("echo", "write", { signInId })), "answered");
+        assert.strictEqual(sessions.size, 2);
+        yield* apps.stop(connection, "another");
+        assert.strictEqual(errorOf(yield* Fiber.join(underWay)), "outcome_unknown");
+        yield* call("echo");
+        assert.strictEqual(sessions.size, 3);
+      }),
+    ),
+  );
+
+  it.live("sends no read again once its sign-in was ended, though it is still there", () =>
+    signedInWorld((world) =>
+      Effect.gen(function* () {
+        const apps = yield* RemoteApps;
+        const reading = yield* Effect.forkChild(call("hang", "read", { timeoutMs: 1_000 }));
+        yield* until(() => world.app.state.calls.length === 1);
+        yield* apps.stop(connection, "another");
+        assert.strictEqual(errorOf(yield* Fiber.join(reading)), "outcome_unknown");
+        assert.lengthOf(world.app.state.calls, 1);
+        assert.strictEqual(world.app.state.sessions.size, 1);
+      }),
+    ),
+  );
+
+  it.live.each(["the call that finds out", "a later list"] as const)(
+    "closes the session of a sign-in that the app ended, with %s",
+    (how) =>
+      signedInWorld((world) =>
+        Effect.gen(function* () {
+          const apps = yield* RemoteApps;
+          let open = 0;
+          world.app.state.intercept = (request, response) => {
+            if (request.method === "GET" && request.url === "/mcp") {
+              open += 1;
+              response.once("close", () => (open -= 1));
+            }
+            return false;
+          };
+          const atTheApp = yield* Effect.forkChild(call("hang", "write", { timeoutMs: 1_000 }));
+          yield* until(() => open === 1 && world.app.state.calls.length === 1);
+          if (how === "a later list") {
+            world.keeper.put(id, null);
+            assert.strictEqual(yield* reasonOf(apps.listTools(connection)), "signed_out");
+          } else {
+            world.app.state.accessTokens.clear();
+            world.app.state.refreshTokens.clear();
+            assert.strictEqual(errorOf(yield* call("echo")), "signed_out");
+          }
+          yield* until(() => open === 0);
+          // What the app had taken already may still be answered.
+          assert.isUndefined(atTheApp.pollUnsafe());
+
+          world.keeper.put(id, signedInTo(world.app));
+          assert.strictEqual(errorOf(yield* call("echo")), "answered");
+          yield* until(() => open === 1);
+          assert.strictEqual(world.app.state.sessions.size, 2);
+          assert.strictEqual(errorOf(yield* Fiber.join(atTheApp)), "outcome_unknown");
+        }),
+      ),
+  );
+
+  it.live("keeps no session that opens as the app is signed out and its caller leaves", () =>
+    signedInWorld((world) =>
+      Effect.gen(function* () {
+        const leaving = new AbortController();
+        let open = 0;
+        let isCleared = false;
+        world.app.state.intercept = (request, response, body) => {
+          if (request.method === "GET" && request.url === "/mcp") {
+            open += 1;
+            response.once("close", () => (open -= 1));
+          }
+          if (body.includes("notifications/initialized")) {
+            // The next to read is the stream of notices, which still gets the token.
+            world.keeper.control.onRead = () => {
+              world.keeper.control.onRead = undefined;
+              leaving.abort();
+              queueMicrotask(() => {
+                world.keeper.put(id, null);
+                isCleared = true;
+              });
+              return undefined;
+            };
+          }
+          return false;
+        };
+        const response = yield* call("echo", "write", { signal: leaving.signal });
+        assert.strictEqual(errorOf(response), "expired");
+        yield* until(() => isCleared);
+        yield* Effect.sleep(200);
+        assert.strictEqual(open, 0);
+        assert.lengthOf(world.app.state.calls, 0);
+      }),
+    ),
+  );
+
+  it.live("closes a session that opened while a list found the app signed out", () =>
+    signedInWorld((world) =>
+      Effect.gen(function* () {
+        const apps = yield* RemoteApps;
+        const look = Promise.withResolvers<void>();
+        let open = 0;
+        let isLooking = false;
+        world.app.state.intercept = (request, response) => {
+          if (request.method === "GET" && request.url === "/mcp") {
+            open += 1;
+            response.once("close", () => (open -= 1));
+          }
+          return false;
+        };
+        world.keeper.control.onRead = () => {
+          world.keeper.control.onRead = undefined;
+          isLooking = true;
+          return look.promise;
+        };
+        const listing = yield* Effect.forkChild(reasonOf(apps.listTools(connection)));
+        yield* until(() => isLooking);
+        assert.strictEqual(errorOf(yield* call("echo")), "answered");
+        yield* until(() => open === 1);
+        world.keeper.put(id, null);
+        look.resolve();
+        assert.strictEqual(yield* Fiber.join(listing), "signed_out");
+        yield* until(() => open === 0);
+      }),
+    ),
+  );
+
+  it.live("lists anew when another sign-in comes during a list", () =>
+    signedInWorld((world) =>
+      Effect.gen(function* () {
+        const apps = yield* RemoteApps;
+        let isListing = false;
+        world.app.state.intercept = (_request, _response, body) => {
+          const isFirst = !isListing && body.includes("tools/list");
+          isListing ||= isFirst;
+          return isFirst;
+        };
+        const listing = yield* Effect.forkChild(apps.listTools(connection));
+        yield* until(() => isListing);
+        const next = signedInTo(world.app);
+        world.keeper.put(id, next);
+        yield* apps.stop(connection, next.signInId);
+        assert.strictEqual((yield* Fiber.join(listing)).signInId, next.signInId);
+      }),
+    ),
+  );
+
+  it.live("gives a call no token of a sign-in that came while it waited for a renewal", () =>
+    signedInWorld((world) =>
+      Effect.gen(function* () {
+        // So that only the calls themselves wait for the renewal.
+        yield* call("echo");
+        const kept = world.keeper.kept.get(id);
+        assert.isDefined(kept?.oauth ?? undefined);
+        if (!kept?.oauth) return;
+        const old = { ...kept, oauth: { ...kept.oauth, refreshAt: 0 } };
+        world.keeper.put(id, old);
+        const renewal = holdRenewal(world, old);
+        const renewing = yield* Effect.forkChild(call("echo"));
+        yield* until(renewal.isAsked);
+        const waiting = yield* Effect.forkChild(call("echo"));
+        yield* Effect.sleep(50);
+        world.keeper.put(id, signedInTo(world.app));
+        renewal.answer();
+        assert.strictEqual(errorOf(yield* Fiber.join(waiting)), "expired");
+        assert.strictEqual(errorOf(yield* Fiber.join(renewing)), "expired");
+        assert.lengthOf(world.app.state.calls, 1);
+      }),
+    ),
+  );
+
+  it.live("asks whether a call may still leave, each time it would", () =>
+    signedInWorld((world) =>
+      Effect.gen(function* () {
+        assert.strictEqual(
+          errorOf(yield* call("echo", "write", { mayLeave: () => false })),
+          "expired",
+        );
+        world.app.state.accessTokens.clear();
+        let asked = 0;
+        const mayLeave = () => {
+          asked += 1;
+          return asked === 1;
+        };
+        // It is refused, and a change comes while the sign-in is renewed.
+        assert.strictEqual(errorOf(yield* call("echo", "write", { mayLeave })), "expired");
+        assert.strictEqual(asked, 2);
+        assert.deepStrictEqual(world.app.state.calls, []);
+        // Or the app has ended the session, and the change comes while another one opens.
+        world.app.state.sessions.clear();
+        asked = 0;
+        assert.strictEqual(errorOf(yield* call("echo", "read", { mayLeave })), "expired");
+        assert.strictEqual(asked, 2);
+        assert.deepStrictEqual(world.app.state.calls, []);
+        assert.strictEqual(
+          errorOf(yield* call("echo", "write", { mayLeave: () => true })),
+          "answered",
+        );
       }),
     ),
   );
@@ -1244,7 +1509,7 @@ describe("stopping and revoking", () => {
           signedInTo(world.app, { refreshToken: shared.oauth?.refreshToken ?? null }),
         );
         answers[1]?.();
-        assert.strictEqual(errorOf(yield* Fiber.join(calling)), "answered");
+        assert.strictEqual(errorOf(yield* Fiber.join(calling)), "expired");
         yield* Effect.sleep(100);
         assert.deepStrictEqual(world.app.state.revoked, []);
       }),
@@ -1267,9 +1532,11 @@ describe("stopping and revoking", () => {
         const working: Array<Fiber.Fiber<unknown, unknown>> = [];
         for (let steps = 0; steps < 60; steps += 1) {
           const ref = refOf(`connection-${steps}`);
-          world.keeper.put(ref.connectionId, signedInTo(world.app));
+          const fresh = signedInTo(world.app);
+          const { signInId } = fresh;
+          world.keeper.put(ref.connectionId, fresh);
           const calling = apps
-            .callTool({ connection: ref, tool: "echo", group: "read", arguments: {} })
+            .callTool({ connection: ref, signInId, tool: "echo", group: "read", arguments: {} })
             // Lets others go on after each step, so the disconnect comes at every one of them.
             .pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1));
           working.push(yield* Effect.forkChild(calling));
@@ -1343,7 +1610,7 @@ describe("stopping and revoking", () => {
         yield* until(() => world.app.state.revoked.length === 1);
         assert.deepStrictEqual(world.app.state.revoked, [old.oauth?.refreshToken]);
         assert.strictEqual(world.keeper.kept.get(id), kept);
-        yield* apps.revoke({ serverUrl: world.app.serverUrl, oauth: null });
+        yield* apps.revoke({ signInId: "gone", serverUrl: world.app.serverUrl, oauth: null });
         assert.strictEqual(errorOf(yield* call("echo")), "answered");
       }),
     ),

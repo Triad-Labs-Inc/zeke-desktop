@@ -25,6 +25,84 @@ export const startingRuleWords: Readonly<Record<ConnectionAccessRule, string>> =
 export const toolCountWords = (count: number): string =>
   count === 1 ? "1 tool" : `${count} tools`;
 
+const countWords: Readonly<Record<number, string>> = {
+  1: "One",
+  2: "Two",
+  3: "Three",
+  4: "Four",
+  5: "Five",
+};
+
+/** "Two new tools. They stay blocked until you look at them." */
+export const waitingWords = ({
+  waitingTools,
+  changedTools,
+}: Pick<ConnectionSummary, "waitingTools" | "changedTools">): string => {
+  const kind =
+    changedTools === 0 ? "new" : changedTools === waitingTools ? "changed" : "new or changed";
+  const count = countWords[waitingTools] ?? String(waitingTools);
+  return waitingTools === 1
+    ? `${count} ${kind} tool. It stays blocked until you look at it.`
+    : `${count} ${kind} tools. They stay blocked until you look at them.`;
+};
+
+/** What agents may do there, in a few words: "looks up, asks before changes". */
+const accessWords = ({
+  appId,
+  access: { read, write, delete: remove },
+}: Pick<ConnectionSummary, "appId" | "access">): string => {
+  if (appId === null) {
+    // Zeke has not sorted these tools, so it can't say what they do.
+    const [first, ...others] = [read, write, remove].filter((access) => access !== "none");
+    return first === undefined || first === "mixed" || others.some((access) => access !== first)
+      ? "set one by one"
+      : first === "ask"
+        ? "asks before everything"
+        : first === "allow"
+          ? "everything is allowed"
+          : "everything is blocked";
+  }
+  const reads = read !== "none" && read !== "block";
+  const changes = [write, remove].filter((access) => access !== "none" && access !== "block");
+  if (changes.length === 0) {
+    return !reads ? "everything is blocked" : read === "ask" ? "asks to look up" : "looks up only";
+  }
+  const changing = changes.every((access) => access === "ask")
+    ? "asks before changes"
+    : changes.every((access) => access === "allow")
+      ? "changes without asking"
+      : "asks before some changes";
+  return reads ? `${read === "ask" ? "asks to look up" : "looks up"}, ${changing}` : changing;
+};
+
+/** Where an unlisted app is, who is signed in and what agents may do, under a connection's name. */
+export const connectionLine = (
+  connection: Pick<ConnectionSummary, "accountLabel" | "appId" | "access" | "host">,
+): string => {
+  const access = accessWords(connection);
+  const known = [connection.host, connection.accountLabel].filter((words) => words !== null);
+  return known.length === 0
+    ? `${access.charAt(0).toUpperCase()}${access.slice(1)}`
+    : [...known, access].join(" · ");
+};
+
+/** Why a connection waits for the person; `null` while it works. */
+export const needsYouWords = (
+  connection: Pick<ConnectionSummary, "status" | "waitingTools" | "changedTools">,
+): string | null => {
+  switch (connection.status) {
+    case "signed_out":
+      return "Signed out. Agents can’t use it until you sign in.";
+    case "unreachable":
+      return "Didn’t answer. You may need your company network.";
+    case "needs_trust":
+      return "Its command isn’t trusted on this computer.";
+    case "ready":
+      return connection.waitingTools === 0 ? null : waitingWords(connection);
+  }
+  return connection.status satisfies never;
+};
+
 /** "Connected" beside a listed app, or that its connection waits for the person. */
 export const connectedWord = (
   connection: Pick<ConnectionSummary, "status" | "waitingTools">,

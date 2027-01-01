@@ -127,6 +127,12 @@ export const makeConnectionOps = (args: {
   const listActivityStmt = db.prepare(pageSql("connection_id = ? AND"));
   const pruneActivityStmt = db.prepare("DELETE FROM connection_activity WHERE started_at < ?");
   const deleteActivityStmt = db.prepare("DELETE FROM connection_activity WHERE connection_id = ?");
+  const listConnectionIdsStmt = db.prepare(
+    `SELECT connection_id FROM connection_projects
+      UNION SELECT connection_id FROM connection_thread_choices
+      UNION SELECT connection_id FROM connection_thread_allowances
+      UNION SELECT connection_id FROM connection_activity`,
+  );
   const loseUnfinishedStmt = db.prepare(
     "UPDATE connection_activity SET outcome = 'unknown', finished_at = ? WHERE finished_at IS NULL",
   );
@@ -370,6 +376,12 @@ export const makeConnectionOps = (args: {
         runOp("clear_connection_activity", () => {
           deleteActivityStmt.run(connectionId);
         }),
+
+      /** Every connection this workspace keeps anything about, those that are gone too. */
+      listKnownConnectionIds: (): ReadonlyArray<string> =>
+        runOp("list_known_connection_ids", () =>
+          listConnectionIdsStmt.all().map((row) => readTextColumn(dbPath, row.connection_id)),
+        ),
 
       /** Everything this workspace keeps about a connection, its activity too. */
       removeConnection: (connectionId: string): void =>

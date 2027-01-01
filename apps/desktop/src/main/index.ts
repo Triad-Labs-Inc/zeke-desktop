@@ -58,7 +58,9 @@ import {
   windowLayoutChannels,
   workspacesChannels,
 } from "../ipc.ts";
+import { readyApps } from "../connectionDirectory.ts";
 import { keepConnectionsToAccounts } from "./connections/connectionCleanup.ts";
+import { connectionsEnabled } from "./connections/connectionsEnabled.ts";
 import { ConnectionStore } from "./connections/ConnectionStore.ts";
 import { nodeConnectionFiles } from "./connections/connectionVault.ts";
 import { Accounts, defaultPendingSignInLifetime } from "./accounts/Accounts.ts";
@@ -190,7 +192,7 @@ import {
   ConnectionsCalls,
   type ConnectionsIpcHandlers,
 } from "./connections/connectionsIpcHandlers.ts";
-import { ConnectionsService } from "./connections/ConnectionsService.ts";
+import { connectionsLayer } from "./connections/liveConnections.ts";
 import { electronConnectionsListener } from "./connections/electronServices.ts";
 import { electronPinsListener } from "./pins/electronServices.ts";
 import { Pins } from "./pins/Pins.ts";
@@ -500,8 +502,9 @@ const servicesLayer = (
     Layer.provideMerge(cache),
   );
   // Per server and per account, like the sign-ins to Zeke they belong to.
+  const connectionsFolder = path.join(storage, "connections");
   const connections = ConnectionStore.layer.pipe(
-    Layer.provide([electronTokenCipher, nodeConnectionFiles(path.join(storage, "connections"))]),
+    Layer.provide([electronTokenCipher, nodeConnectionFiles(connectionsFolder)]),
   );
   const workspaces = Workspaces.layer.pipe(
     Layer.provide([
@@ -573,8 +576,17 @@ const servicesLayer = (
   const inbox = Inbox.layer.pipe(Layer.provide([server, electronInboxListener(appPageUrl())]));
   const search = Search.layer.pipe(Layer.provide(server));
   const connectedAgents = ConnectedAgentsCalls.layer.pipe(Layer.provide(server));
+  // Studio and Settings share this one.
+  const connectedApps = connectionsLayer({
+    isEnabled: connectionsEnabled && studioBootstrap.enabled,
+    directory: readyApps,
+    remote: { version: app.getVersion(), clientMetadataUrl: null },
+    folder: connectionsFolder,
+  }).pipe(
+    Layer.provide([Layer.succeed(StudioStore, studioBootstrap.store), electronSystemBrowser]),
+  );
   const connectionsCalls = ConnectionsCalls.layer.pipe(
-    Layer.provide([ConnectionsService.off, electronConnectionsListener(appPageUrl())]),
+    Layer.provide([connectedApps, electronConnectionsListener(appPageUrl())]),
   );
   // On top of `Live`, whose `PinsChanged` and `SavedItemsChanged` keep them live.
   const pins = Pins.layer.pipe(Layer.provide([server, electronPinsListener(appPageUrl())]));
@@ -637,7 +649,7 @@ const servicesLayer = (
     appPageUrl: appPageUrl(),
     boardPreviewPageUrl: pageUrlBesideApp(boardPreviewPageName),
     bootstrap: studioBootstrap,
-  }).pipe(Layer.provide(server));
+  }).pipe(Layer.provide([server, connectedApps]));
   // Publishing a Studio document into a Space: Studio's file and store, the
   // account's session, and the docs and Spaces lists it refreshes.
   const studioPublish = StudioPublish.layer.pipe(
