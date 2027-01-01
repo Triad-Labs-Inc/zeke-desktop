@@ -190,8 +190,9 @@ const withRule = (
     return shown === undefined ? stateOf(tool, current) === "known" : shown !== tool.fingerprint;
   });
   if (isOutOfDate) return undefined;
+  const known = variants?.all ?? catalog.filter((tool) => stateOf(tool, current) === "known");
   return {
-    rules: withGroupRule(rules, variants?.all ?? catalog, change, variants?.unknownVariantNames),
+    rules: withGroupRule(rules, known, change, variants?.unknownVariantNames),
   };
 };
 

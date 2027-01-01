@@ -515,20 +515,24 @@ export const makeLocalApps = (deps: {
         (place === undefined ? undefined : factsOf(connection)?.lists.get(keyOf(place))?.catalog) ??
         connection.catalog,
       /**
-       * All tool variants known across running projects, the saved catalog, and persisted
+       * All reviewed tool variants known across running projects, the saved catalog, and persisted
        * `acceptedGroups`, plus any accepted tool names whose variant group isn't recorded yet.
+       * Excludes unreviewed (`new` / `changed`) catalog entries and `retainedAccepted` tombstones
+       * so editing a group never clears an explicit override on an unreviewed or absent tool.
        */
       toolVariantsOf: (connection: Connection) => {
         const facts = factsOf(connection);
         const live = Array.from(facts?.lists.values() ?? [], ({ catalog }) => catalog);
         const replaced = facts?.replaced ?? new Set<string>();
         const retained = new Set(connection.retainedAccepted ?? []);
+        const listedKnown = [...connection.catalog, ...live.flat()].filter(
+          (tool) => stateOf(tool, connection) === "known",
+        );
         const all: Array<{ readonly name: string; readonly group: ConnectionToolGroup }> = [
-          ...connection.catalog,
-          ...live.flat(),
+          ...listedKnown,
         ];
         const seen = new Set(
-          [...connection.catalog, ...live.flat()].flatMap((tool) => [
+          listedKnown.flatMap((tool) => [
             `${tool.name}\0${tool.fingerprint}`,
             `${tool.name}\0${legacyFingerprintOfTool(tool)}`,
           ]),

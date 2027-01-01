@@ -49,7 +49,11 @@ export const withRuleChange = (
   }
   return {
     ...connection,
-    rules: withGroupRule(rules, [...tools, ...otherReviewedTools], change),
+    rules: withGroupRule(
+      rules,
+      [...tools.filter((tool) => tool.state === "known"), ...otherReviewedTools],
+      change,
+    ),
   };
 };
 

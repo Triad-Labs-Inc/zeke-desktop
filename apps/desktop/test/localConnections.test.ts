@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { type ConnectionToolResponse, type StudioScope } from "@zeke/shared";
+import { connectionRuleOf, type ConnectionToolResponse, type StudioScope } from "@zeke/shared";
 import { Clock, Deferred, Effect, Fiber, Logger, Predicate, Redacted } from "effect";
 import {
   existsSync,
@@ -1204,7 +1204,10 @@ describe("the tools of a connection in two projects", () => {
               .filter((t) => t.group === "delete")
               .map(({ name, fingerprint }) => ({ name, fingerprint })),
           });
-          assert.strictEqual(updated.rules.byGroup?.read?.["echo"], "block");
+          assert.strictEqual(
+            connectionRuleOf(updated.rules, { name: "echo", group: "read" }),
+            "block",
+          );
         }),
       ),
   );
@@ -1219,26 +1222,26 @@ describe("the tools of a connection in two projects", () => {
           writeFileSync(path.join(tool.folder, "quiet"), "");
           tool.offer({
             echo: { description: "Reads", annotations: { readOnlyHint: true } },
-            keep: {
+            swap: {
               description: "Writes",
               annotations: { readOnlyHint: false, destructiveHint: false },
             },
           });
           const connectionId = yield* addTool(world, tool.folder, [checkout]);
           const one = yield* startAgent(world, "one", checkout);
-          assert.deepStrictEqual(yield* namesFor(one.tools), ["tokens_echo", "tokens_keep"]);
+          assert.deepStrictEqual(yield* namesFor(one.tools), ["tokens_echo", "tokens_swap"]);
 
           // Remove `echo` from the single-project server; a call on a quiet server forces a live
           // re-list so `lookedAtNow` retains its history marker in `acceptedTools` and records it
           // in `retainedAccepted`.
           tool.offer({
-            keep: {
+            swap: {
               description: "Writes",
               annotations: { readOnlyHint: false, destructiveHint: false },
             },
           });
           assert.isNotNull(yield* echoIn(one.tools));
-          assert.deepStrictEqual(yield* namesFor(one.tools), ["tokens_keep"]);
+          assert.deepStrictEqual(yield* namesFor(one.tools), ["tokens_swap"]);
           const afterRemove = yield* world.store.get(scopeA.accountId, connectionId);
           const trustAfterRemove = afterRemove.trust;
           assert.isNotNull(trustAfterRemove);
@@ -1251,7 +1254,7 @@ describe("the tools of a connection in two projects", () => {
             trust: { ...trustAfterRemove, trustedAt: "2099-01-01T00:00:00.000Z" },
             rules: {
               groups: { read: "ask", write: "ask", delete: "ask" },
-              tools: { echo: "block" },
+              tools: { echo: "block", swap: "allow" },
             },
           }));
           // Settings must not show a phantom Read group or count the removed tool in summaries.
@@ -1272,9 +1275,53 @@ describe("the tools of a connection in two projects", () => {
 
           // Re-listing in the project without `echo` keeps it out of otherReviewedTools.
           const afterRestart = yield* startAgent(world, "two", checkout);
-          assert.deepStrictEqual(yield* namesFor(afterRestart.tools), ["tokens_keep"]);
+          assert.deepStrictEqual(yield* namesFor(afterRestart.tools), ["tokens_swap"]);
           const afterRelist = yield* world.settings.read(scopeA, connectionId);
           assert.isUndefined(afterRelist.otherReviewedTools);
+
+          // If `echo` later reappears as an unreviewed changed Write tool while its retained
+          // history marker can still return, allowing Write must keep `echo`'s explicit Block.
+          tool.offer({
+            echo: {
+              description: "Now writes",
+              annotations: { readOnlyHint: false, destructiveHint: false },
+            },
+            swap: {
+              description: "Writes",
+              annotations: { readOnlyHint: false, destructiveHint: false },
+            },
+          });
+          assert.isTrue(
+            (yield* Effect.promise(() => afterRestart.tools.call("tokens_swap", {}, signal))).ok,
+          );
+          const changedView = yield* world.settings.read(scopeA, connectionId);
+          const changedEcho = changedView.tools.find(({ name }) => name === "echo");
+          assert.strictEqual(changedEcho?.state, "changed");
+          assert.strictEqual(changedEcho?.group, "write");
+          const afterAllowWrite = yield* world.settings.setRule(scopeA, connectionId, {
+            kind: "group",
+            group: "write",
+            rule: "allow",
+            seen: changedView.tools
+              .filter((t) => t.group === "write")
+              .map(({ name, fingerprint }) => ({ name, fingerprint })),
+          });
+          assert.strictEqual(
+            connectionRuleOf(afterAllowWrite.rules, { name: "echo", group: "read" }),
+            "block",
+          );
+          // When the original reviewed Read version returns, it stays blocked.
+          tool.offer({
+            echo: { description: "Reads", annotations: { readOnlyHint: true } },
+            swap: {
+              description: "Writes",
+              annotations: { readOnlyHint: false, destructiveHint: false },
+            },
+          });
+          assert.isTrue(
+            (yield* Effect.promise(() => afterRestart.tools.call("tokens_swap", {}, signal))).ok,
+          );
+          assert.strictEqual(yield* echoIn(afterRestart.tools), "not_allowed");
         }),
       ),
   );
