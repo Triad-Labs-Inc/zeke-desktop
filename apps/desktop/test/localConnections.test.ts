@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { type ConnectionToolResponse, ConnectionView, type StudioScope } from "@zeke/shared";
-import { Clock, Deferred, Effect, Fiber, Logger, Predicate, Redacted, Schema } from "effect";
+import { type ConnectionToolResponse, type StudioScope } from "@zeke/shared";
+import { Clock, Deferred, Effect, Fiber, Logger, Predicate, Redacted } from "effect";
 import {
   existsSync,
   mkdirSync,
@@ -14,6 +14,7 @@ import {
 import path from "node:path";
 import { afterEach } from "vitest";
 import { summaryOf } from "../src/connectionSummary.ts";
+import { encodeConnectionView } from "../src/main/connections/connectionCatalog.ts";
 import { connectionFileName } from "../src/main/connections/connectionVault.ts";
 import type { LocalServerReviewed, LocalServerToReview } from "../src/localServersIpc.ts";
 import { ConnectionStoreFailed } from "../src/main/connections/ConnectionStore.ts";
@@ -1146,9 +1147,64 @@ describe("the tools of a connection in two projects", () => {
           }));
           const [listed] = yield* world.settings.list(scopeA);
           assert.isDefined(listed);
-          const summary = summaryOf(Schema.encodeSync(ConnectionView)(listed));
+          const summary = summaryOf(encodeConnectionView(listed));
           assert.strictEqual(summary.access.write, "ask");
           assert.strictEqual(summary.access.delete, "block");
+        }),
+      ),
+  );
+
+  it.live(
+    "preserves a single primary accepted review's group when another project lists an unreviewed variant first",
+    () =>
+      inLive((world) =>
+        Effect.gen(function* () {
+          const tool = makeTool();
+          const checkout = yield* makeProject(world, "Checkout");
+          const website = yield* makeProject(world, "Website");
+          tool.offer({ echo: { description: "Reads", annotations: { readOnlyHint: true } } });
+          const connectionId = yield* addTool(world, tool.folder, [checkout, website]);
+          // Simulate restart where localApps has no in-memory project lists yet, only the primary
+          // acceptedTools entry exists (no otherAccepted), and another project has listed an
+          // unreviewed Delete variant into the combined catalog.
+          const before = yield* world.store.get(scopeA.accountId, connectionId);
+          const readFp = before.acceptedTools["echo"];
+          assert.isDefined(readFp);
+          assert.isNotNull(before.trust);
+          const unreviewedDeleteFp = "c".repeat(64);
+          yield* world.store.update(scopeA.accountId, connectionId, () => ({
+            trust: { ...before.trust!, trustedAt: "2099-01-01T00:00:00.000Z" },
+            catalog: [
+              {
+                name: "echo",
+                title: "Echo",
+                description: "Deletes",
+                inputSchema: { type: "object" },
+                group: "delete",
+                fingerprint: unreviewedDeleteFp,
+              },
+            ],
+            acceptedTools: { echo: readFp },
+            otherAccepted: {},
+            acceptedGroups: { [readFp]: "read" },
+            rules: {
+              groups: { read: "allow", write: "ask", delete: "ask" },
+              tools: { echo: "block" },
+            },
+          }));
+          // Settings still sees the unloaded reviewed Read variant.
+          const view = yield* world.settings.read(scopeA, connectionId);
+          assert.deepStrictEqual(view.otherReviewedTools, [{ name: "echo", group: "read" }]);
+          // Changing the visible Delete group to Allow must preserve echo's Block for the unloaded Read variant.
+          const updated = yield* world.settings.setRule(scopeA, connectionId, {
+            kind: "group",
+            group: "delete",
+            rule: "allow",
+            seen: view.tools
+              .filter((t) => t.group === "delete")
+              .map(({ name, fingerprint }) => ({ name, fingerprint })),
+          });
+          assert.strictEqual(updated.rules.byGroup?.read?.["echo"], "block");
         }),
       ),
   );

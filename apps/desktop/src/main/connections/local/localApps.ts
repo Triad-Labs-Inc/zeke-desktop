@@ -486,10 +486,9 @@ export const makeLocalApps = (deps: {
        * `acceptedGroups`, plus any accepted tool names whose variant group isn't recorded yet.
        */
       toolVariantsOf: (connection: Connection) => {
-        const live = Array.from(
-          factsOf(connection)?.lists.values() ?? [],
-          ({ catalog }) => catalog,
-        );
+        const facts = factsOf(connection);
+        const live = Array.from(facts?.lists.values() ?? [], ({ catalog }) => catalog);
+        const replaced = facts?.replaced ?? new Set<string>();
         const all: Array<{ readonly name: string; readonly group: ConnectionToolGroup }> = [
           ...connection.catalog,
           ...live.flat(),
@@ -502,9 +501,13 @@ export const makeLocalApps = (deps: {
         );
         const unknownVariantNames = new Set<string>();
         const groups = connection.acceptedGroups ?? {};
-        for (const name of Object.keys(connection.otherAccepted ?? {})) {
+        const acceptedNames = new Set([
+          ...Object.keys(connection.acceptedTools),
+          ...Object.keys(connection.otherAccepted ?? {}),
+        ]);
+        for (const name of acceptedNames) {
           for (const fp of acceptedVersions(connection, name)) {
-            if (seen.has(`${name}\0${fp}`)) continue;
+            if (seen.has(`${name}\0${fp}`) || replaced.has(fp)) continue;
             const recorded = groups[fp];
             if (recorded !== undefined) {
               all.push({ name, group: recorded });
@@ -532,10 +535,9 @@ export const makeLocalApps = (deps: {
           string,
           { readonly name: string; readonly group: ConnectionToolGroup }
         >();
-        const live = Array.from(
-          factsOf(connection)?.lists.values() ?? [],
-          ({ catalog }) => catalog,
-        );
+        const facts = factsOf(connection);
+        const live = Array.from(facts?.lists.values() ?? [], ({ catalog }) => catalog);
+        const replaced = facts?.replaced ?? new Set<string>();
         const seen = new Set(
           [...connection.catalog, ...live.flat()].flatMap((tool) => [
             `${tool.name}\0${tool.fingerprint}`,
@@ -552,9 +554,13 @@ export const makeLocalApps = (deps: {
           }
         }
         const groups = connection.acceptedGroups ?? {};
-        for (const name of Object.keys(connection.otherAccepted ?? {})) {
+        const acceptedNames = new Set([
+          ...Object.keys(connection.acceptedTools),
+          ...Object.keys(connection.otherAccepted ?? {}),
+        ]);
+        for (const name of acceptedNames) {
           for (const fp of acceptedVersions(connection, name)) {
-            if (seen.has(`${name}\0${fp}`)) continue;
+            if (seen.has(`${name}\0${fp}`) || replaced.has(fp)) continue;
             const recorded = groups[fp];
             if (recorded !== undefined) {
               add(name, recorded);

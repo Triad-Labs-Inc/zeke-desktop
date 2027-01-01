@@ -124,13 +124,6 @@ export const ConnectionView = Schema.Struct({
   stillAsksInFullAccess: Schema.Boolean,
   rules: ConnectionRulesSchema,
   tools: Schema.Array(ConnectionToolView),
-  /**
-   * Reviewed tool variants from other projects of a local server whose group isn't already shown in
-   * `tools` (or hasn't loaded after restart), so summaries and Full access consent stay accurate.
-   */
-  otherReviewedTools: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ name: ToolName, group: ConnectionToolGroupSchema })),
-  ),
   /** The sign-in is kept in memory only, because this computer has no safe place for it. */
   endsWithApp: Schema.Boolean,
 });

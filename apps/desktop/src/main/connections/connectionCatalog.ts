@@ -1,6 +1,7 @@
-import type { ConnectionStatus, ConnectionToolState, ConnectionView } from "@zeke/shared";
+import { type ConnectionStatus, type ConnectionToolState, ConnectionView } from "@zeke/shared";
+import { Schema } from "effect";
 import type { DirectoryApp } from "../../connectionDirectory/directoryApp.ts";
-import type { SeenTool } from "../../connectionsIpc.ts";
+import type { ConnectionEncoded, OtherReviewedTool, SeenTool } from "../../connectionsIpc.ts";
 import type { Connection, ConnectionCatalogTool } from "./ConnectionStore.ts";
 import { canAgentsTake, fingerprintOfTool } from "./connectionTools.ts";
 import type { RemoteTool } from "./remote/remoteCalls.ts";
@@ -64,6 +65,23 @@ export const toolViewOf = (
   ...(canAgentsTake({ name, description, inputSchema }) ? {} : { isUnusable: true as const }),
 });
 
+export type DesktopConnectionView = ConnectionView & {
+  readonly otherReviewedTools?: ReadonlyArray<OtherReviewedTool>;
+};
+
+const encodeBaseView = Schema.encodeSync(ConnectionView);
+
+/** Encodes a desktop connection view for IPC, keeping window-only `otherReviewedTools` off the shared schema. */
+export const encodeConnectionView = ({
+  otherReviewedTools,
+  ...view
+}: DesktopConnectionView): ConnectionEncoded => ({
+  ...encodeBaseView(view),
+  ...(otherReviewedTools !== undefined && otherReviewedTools.length > 0
+    ? { otherReviewedTools }
+    : {}),
+});
+
 export const viewOf = (
   connection: Connection,
   now: {
@@ -71,9 +89,9 @@ export const viewOf = (
     readonly lastUsedAt: string | null;
     readonly projectIds: ReadonlyArray<string> | null;
     readonly endsWithApp: boolean;
-    readonly otherReviewedTools?: ConnectionView["otherReviewedTools"];
+    readonly otherReviewedTools?: ReadonlyArray<OtherReviewedTool>;
   },
-): ConnectionView => {
+): DesktopConnectionView => {
   const { otherReviewedTools, ...rest } = now;
   return {
     connectionId: connection.connectionId,

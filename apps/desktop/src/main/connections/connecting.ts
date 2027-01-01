@@ -1,4 +1,4 @@
-import { ConnectionServer, ConnectionView } from "@zeke/shared";
+import { ConnectionServer } from "@zeke/shared";
 import { connectionLimits, listedAppRules, unlistedAppRules } from "@zeke/shared/connectionRules";
 import { Context, Deferred, Effect, Fiber, Schema, Semaphore } from "effect";
 import type {
@@ -7,7 +7,14 @@ import type {
   ConnectingUpdate,
   LinkedAppChoice,
 } from "../../connectionsIpc.ts";
-import { acceptedToolsOf, catalogOf, type Directory, toolViewOf } from "./connectionCatalog.ts";
+import {
+  acceptedToolsOf,
+  catalogOf,
+  type DesktopConnectionView,
+  type Directory,
+  encodeConnectionView,
+  toolViewOf,
+} from "./connectionCatalog.ts";
 import { type ConnectionSignIns, sharesTokens } from "./connectionSignIns.ts";
 import { ConnectionsFailure, type ConnectionsScope } from "./ConnectionsService.ts";
 import {
@@ -81,7 +88,6 @@ const stopOf = (failed: RemoteSignInFailed | RemoteAppFailed): ConnectingStop =>
 };
 
 const isServer = Schema.is(ConnectionServer);
-const encodeView = Schema.encodeSync(ConnectionView);
 
 /** What a link's app is called when it gives no name itself. */
 const nameOfLink = (url: string): string =>
@@ -110,7 +116,7 @@ export const makeConnecting = (deps: {
   readonly viewIn: (
     scope: ConnectionsScope,
     connection: Connection,
-  ) => Effect.Effect<ConnectionView>;
+  ) => Effect.Effect<DesktopConnectionView>;
   /** After another sign-in took the place of a connection's `old` one, which nothing uses any more. */
   readonly signInChanged: (
     ref: ConnectionRef,
@@ -282,7 +288,7 @@ export const makeConnecting = (deps: {
         .viewIn(attempt.scope, connection)
         .pipe(
           Effect.flatMap((view) =>
-            tellEnd(attempt, { step: "connected", connection: encodeView(view) }),
+            tellEnd(attempt, { step: "connected", connection: encodeConnectionView(view) }),
           ),
         );
 

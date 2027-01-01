@@ -4,7 +4,6 @@ import {
   ConnectionId,
   ConnectionToolGroupSchema,
   ConnectionToolView,
-  ConnectionView,
   RemoteConnectionServer,
   StudioIsoTimestamp,
   StudioNonEmptyId,
@@ -42,6 +41,7 @@ import type {
 } from "../../localServersIpc.ts";
 import { Accounts } from "../accounts/Accounts.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
+import { type DesktopConnectionView, encodeConnectionView } from "./connectionCatalog.ts";
 import {
   type ConnectionsFailure,
   ConnectionsListener,
@@ -231,8 +231,6 @@ const decodeFile = Schema.decodeUnknownOption(
   Schema.Struct({ ...Named, file: Schema.String.check(Schema.isMaxLength(32_768)) }),
 );
 
-const encodeView = Schema.encodeSync(ConnectionView);
-
 type Answers<Value> = (input: unknown) => Effect.Effect<ConnectionsAnswer<Value>>;
 
 export interface ConnectionsIpcHandlers {
@@ -377,7 +375,7 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
       });
 
   const nothing = Effect.map(() => done(null));
-  const asView = Effect.map((view: ConnectionView) => done(encodeView(view)));
+  const asView = Effect.map((view: DesktopConnectionView) => done(encodeConnectionView(view)));
 
   /** An attempt that is over has nothing left to act on, which is not a lost connection. */
   const attemptOver = <Value>(
@@ -410,7 +408,7 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
         Effect.all([connections.list(scope), connections.directory, connections.storage(scope)]),
         ([list, apps, storage]): ConnectionsAnswer<ConnectionsOverview> =>
           done({
-            connections: list.map((view) => summaryOf(encodeView(view))),
+            connections: list.map((view) => summaryOf(encodeConnectionView(view))),
             apps,
             storage,
           }),
@@ -480,7 +478,7 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
             Effect.map(connections.read(scope, connectionId), (view) => ({
               status: "changed" as const,
               message: connectionsNotices.changed,
-              connection: encodeView(view),
+              connection: encodeConnectionView(view),
             })),
           ),
         ),
@@ -553,7 +551,7 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
         Effect.map((trusted): ConnectionsAnswer<LocalServerTrusted> =>
           done(
             trusted.kind === "trusted"
-              ? { kind: "trusted", connection: encodeView(trusted.connection) }
+              ? { kind: "trusted", connection: encodeConnectionView(trusted.connection) }
               : trusted,
           ),
         ),
