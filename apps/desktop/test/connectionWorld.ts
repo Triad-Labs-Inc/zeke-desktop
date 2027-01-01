@@ -144,6 +144,8 @@ export const makeOutside = () => {
     sent: [] as Array<SentCall>,
     /** Answers at once when set; otherwise the test answers each call. */
     reply: undefined as ((call: SentCall) => UpstreamAnswer) | undefined,
+    /** Runs while a call is on its way to the app, before it leaves. */
+    onItsWay: undefined as (() => Promise<unknown>) | undefined,
     activity: new Map<string, ConnectionActivityEntry & { readonly workspaceId: string }>(),
     /** Runs between a check and the call it lets through. */
     beforeSending: undefined as (() => void) | undefined,
@@ -205,8 +207,10 @@ export const makeOutside = () => {
         const app = state.apps.find((each) => each.connectionId === connectionId);
         return state.offered.get(connectionId) ?? app?.catalog.map(({ name }) => offer(name)) ?? [];
       },
-      callTool: (call, signal) =>
-        new Promise((resolve, reject) => {
+      callTool: async ({ mayLeave, ...call }, signal) => {
+        await state.onItsWay?.();
+        if (!mayLeave()) return { kind: "not_sent", error: "unavailable" };
+        return new Promise((resolve, reject) => {
           const sent: SentCall = {
             ...call,
             signal,
@@ -215,7 +219,8 @@ export const makeOutside = () => {
           };
           state.sent.push(sent);
           if (state.reply !== undefined) resolve(state.reply(sent));
-        }),
+        });
+      },
     },
     activity: {
       recordConnectionActivity: ({ workspaceId }, entry) =>

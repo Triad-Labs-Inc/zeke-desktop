@@ -124,12 +124,17 @@ export interface UpstreamPort {
   /**
    * Sends the call once, never again by itself. A rejection counts as `lost`. With any other
    * sign-in than `signInId` it is `not_sent`, looked at together with the token that goes out.
+   *
+   * Reaching the app can take a while. So `mayLeave` is asked in the very step in which the call
+   * goes out, each time it does, and after a no nothing may: the answer is `not_sent`. Until it
+   * said yes the call counts as one that never left.
    */
   readonly callTool: (
     call: UpstreamTarget & {
       readonly signInId: string | null;
       readonly tool: string;
       readonly arguments: Readonly<Record<string, unknown>>;
+      readonly mayLeave: () => boolean;
     },
     signal: AbortSignal,
   ) => Promise<UpstreamAnswer>;

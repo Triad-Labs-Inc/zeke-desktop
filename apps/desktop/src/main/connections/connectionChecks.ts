@@ -84,6 +84,7 @@ export interface ConnectionChecksDeps {
  * what was found or allowed for one counts for no other, which may act in another account.
  */
 export const isSameTool = (one: CalledTool, other: CalledTool): boolean =>
+  one.app.signInId !== null &&
   one.app.connectionId === other.app.connectionId &&
   one.app.signInId === other.app.signInId &&
   one.tool.name === other.tool.name &&
@@ -128,8 +129,15 @@ const reviewedToolsOf = (app: ConnectedApp): ReadonlyArray<ReviewedTool> => {
   });
 };
 
-const namesOf = (apps: ReadonlyArray<ConnectedApp>) =>
-  nameConnectionTools(apps.map((app) => ({ ...app, tools: reviewedToolsOf(app) })));
+const namesOf = (apps: ReadonlyArray<ConnectedApp>, onClash?: (agentName: string) => void) =>
+  nameConnectionTools(
+    apps.map((app) => ({ ...app, tools: reviewedToolsOf(app) })),
+    onClash,
+  );
+
+/** Without a sign-in to name, a call could reach any account, whatever the app is said to be. */
+const statusOf = ({ status, signInId }: ConnectedApp) =>
+  status === "ready" && signInId === null ? "signed_out" : status;
 
 const stateNow = (offered: ReadonlyArray<OfferedTool>, tool: ReviewedTool) => {
   const now = offered.find(({ name }) => name === tool.name);
@@ -300,11 +308,12 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
           called,
         );
       }
-      if (app.status !== "ready") {
+      const status = statusOf(app);
+      if (status !== "ready") {
         const refusal =
-          app.status === "signed_out"
+          status === "signed_out"
             ? refuse("signed_out", `${app.name} is signed out. The person can sign in in Settings.`)
-            : app.status === "needs_trust"
+            : status === "needs_trust"
               ? refuse("not_allowed", `The person hasn't allowed ${app.name} to start yet.`)
               : refuse("unavailable", `${app.name} can't be reached right now. Nothing was done.`);
         return no(refusal, called);
@@ -393,7 +402,7 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
         const apps = yield* inTime(appsOf(scope));
         const isOn = yield* inTime(makeIsOn(scope, standing));
         const usable = yield* Effect.forEach(
-          apps.filter((app) => app.status === "ready" && isOn(app)),
+          apps.filter((app) => statusOf(app) === "ready" && isOn(app)),
           (app) =>
             Effect.gen(function* () {
               if (!(yield* inTime(isInProject(scope, standing, app)))) return [];
@@ -402,7 +411,14 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
             }).pipe(Effect.orElseSucceed(() => [])),
           { concurrency: 8 },
         );
-        return listConnectionTools(namesOf(apps), usable.flat());
+        let clashes = 0;
+        const names = namesOf(apps, () => {
+          clashes += 1;
+        });
+        if (clashes > 0) {
+          yield* Effect.logWarning(`Connected tools left out, as names clash: ${clashes}`);
+        }
+        return listConnectionTools(names, usable.flat());
       }).pipe(Effect.orElseSucceed(() => ({ tools: [], notice: null }))),
   };
 };

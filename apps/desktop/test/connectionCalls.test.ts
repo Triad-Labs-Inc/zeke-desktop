@@ -1,7 +1,7 @@
 import { connectionToolIdentity, type ConnectionToolResponse } from "@zeke/shared";
 import { Effect } from "effect";
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { connectionApprovalOf } from "../src/connectionApproval.ts";
 import { StudioStoreIOError } from "../src/main/studio/store/StudioStore.ts";
 import {
@@ -87,6 +87,12 @@ const allEnded = (world: World) =>
 const allowWrites = (world: World) => {
   world.state.apps = [makeApp("linear", { rules: withRules({ write: "allow" }) })];
 };
+
+const breakOnce = () => {
+  throw new TypeError("private words");
+};
+
+const pause = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 describe("who may call what", () => {
   it("lets an allowed tool through, with the account and app from main's own records", () =>
@@ -224,6 +230,17 @@ describe("who may call what", () => {
       world.state.unreachable.add("linear");
       expect(await run.call("linear_find")).toMatchObject(refused("unavailable"));
       expect(await run.input.connectionTools?.catalog()).toEqual({ tools: [], notice: null });
+      expect(world.state.sent).toEqual([]);
+    }));
+
+  it("takes an app that names no sign-in for signed out", () =>
+    inWorld(async (world) => {
+      const run = await world.startRun();
+      const { response } = await askOne(world, run);
+      await world.change("linear", { signInId: null });
+      expect(await response).toMatchObject(refused("signed_out"));
+      expect(await run.call("linear_find")).toMatchObject(refused("signed_out"));
+      expect((await run.input.connectionTools?.catalog())?.tools).toEqual([]);
       expect(world.state.sent).toEqual([]);
     }));
 
@@ -708,6 +725,44 @@ describe("taking it back", () => {
       await askOne(world, run);
     }));
 
+  it("closes no question, and refuses no call, by a look that a change made old", () =>
+    inWorld(
+      async (world) => {
+        world.state.reply = () => answered("found");
+        const run = await world.startRun();
+        const { response, question } = await askOne(world, run);
+        world.state.stuckChat = run.chatId;
+        const looking = world.run(world.calls.changed("account"));
+        const finding = run.call("linear_find");
+        await pause();
+        world.state.stuckChat = undefined;
+        await world.run(world.calls.changed("account"));
+        await looking;
+        expect(await finding).toMatchObject({ ok: true });
+        await world.decide(question);
+        expect(await response).toMatchObject({ ok: true });
+      },
+      { portTimeoutMillis: 300 },
+    ));
+
+  it("looks at every question though telling the agents and one of the looks break", () =>
+    inWorld(async (world) => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      const run = await world.startRun();
+      const other = await world.startRun();
+      const kept = await askOne(world, run);
+      const { response } = await askOne(world, other);
+      vi.spyOn(world.supervisor, "tellConnectionCatalogChanged").mockImplementationOnce(breakOnce);
+      vi.spyOn(world.state.projects, "get").mockImplementationOnce(breakOnce);
+      await world.change("linear", { rules: withRules({ write: "block" }) });
+      expect(await response).toMatchObject(refused("not_allowed"));
+      expect((await world.questions(run.run.runId))[0]?.approvalId).toBe(kept.question.approvalId);
+      const logged = log.mock.calls.flat().map(String).join(" ");
+      log.mockRestore();
+      expect(logged.match(/broke off: TypeError/g)).toHaveLength(2);
+      expect(logged).not.toContain("private words");
+    }));
+
   it("ends a question though another one can't be checked", () =>
     inWorld(async (world) => {
       const [stuck, other] = [await world.startRun(), await world.startRun()];
@@ -766,6 +821,72 @@ describe("taking it back", () => {
       expect(await run.call("linear_find")).toMatchObject(refused("not_allowed"));
       expect(world.state.sent).toEqual([]);
       expect(world.outcomes()).toEqual(["blocked"]);
+    }));
+
+  it.each([
+    ["blocked", { rules: withRules({ write: "block" }) }, "not_allowed"],
+    ["disconnected", null, "not_found"],
+    ["signed in to anew, which asks again", { signInId: "second" }, "declined"],
+  ] as const)("holds a call back that is on its way as its app is %s", (_, change, error) =>
+    inWorld(async (world) => {
+      const run = await world.startRun();
+      allowWrites(world);
+      world.state.onItsWay = async () => {
+        world.state.onItsWay = undefined;
+        if (error === "declined") await world.change("linear", { rules: withRules({}) });
+        await world.change("linear", change);
+      };
+      const response = run.call("linear_create", { title: "Trip" });
+      if (error === "declined") {
+        const [question] = await world.questions(run.run.runId);
+        if (question !== undefined) await world.decide(question, "denied");
+      }
+      expect(await response).toMatchObject(refused(error));
+      expect(world.state.sent).toEqual([]);
+      expect(world.outcomes()).not.toContain("unknown");
+    }),
+  );
+
+  it("sends a call after all when what changed on its way doesn't matter, though not for ever", () =>
+    inWorld(async (world) => {
+      allowWrites(world);
+      world.state.reply = () => answered("made");
+      const run = await world.startRun();
+      let tries = 0;
+      world.state.onItsWay = async () => {
+        tries += 1;
+        if (tries < 3) await world.change("linear", { accountLabel: `ana ${tries}` });
+      };
+      expect(await run.call("linear_create", { title: "Trip" })).toMatchObject({ ok: true });
+      expect([tries, world.state.sent.length]).toEqual([3, 1]);
+      world.state.onItsWay = () => world.change("linear", {});
+      expect(await run.call("linear_create", { title: "Trip" })).toMatchObject(
+        refused("unavailable"),
+      );
+      expect(world.state.sent).toHaveLength(1);
+    }));
+
+  it("sends nothing for an agent that left, or a Stop, while the call was on its way", () =>
+    inWorld(async (world) => {
+      allowWrites(world);
+      const run = await world.startRun();
+      const onTheWay: Array<() => void> = [];
+      world.state.onItsWay = () => new Promise<void>((resolve) => onTheWay.push(resolve));
+      const leaving = new AbortController();
+      const response = run.call("linear_create", { title: "Trip" }, leaving.signal);
+      await waitFor(() => onTheWay.length === 1);
+      leaving.abort();
+      await expect(response).rejects.toThrow("call_cancelled");
+      await allEnded(world);
+      onTheWay[0]?.();
+      run.call("linear_create", { title: "Trip" }).catch(() => undefined);
+      await waitFor(() => onTheWay.length === 2);
+      await world.run(world.supervisor.cancelRun(run.run.runId, "user"));
+      onTheWay[1]?.();
+      await allEnded(world);
+      await pause();
+      expect(world.state.sent).toEqual([]);
+      expect(world.outcomes()).toEqual(["expired", "expired"]);
     }));
 
   it("lets a call that has left run to its end", () =>
@@ -1205,6 +1326,60 @@ describe("answers that get lost", () => {
       expect(await second).toMatchObject({ content: [{ text: "there" }] });
       world.state.sent[0]?.answer(answered("here"));
       expect(await first).toMatchObject({ content: [{ text: "here" }] });
+    }));
+
+  it("can cancel the call it makes when it could not join the one under way", () =>
+    inWorld(async (world) => {
+      allowWrites(world);
+      const run = await world.startRun();
+      const first = run.call("linear_create", { title: "Trip" });
+      await waitFor(() => world.state.sent.length === 1);
+      await world.change("linear", { signInId: "second", rules: withRules({ write: "ask" }) });
+      const leaving = new AbortController();
+      const { response } = await askOne(world, run, leaving.signal);
+      leaving.abort();
+      await expect(response).rejects.toThrow("call_cancelled");
+      await world.questions(run.run.runId, 0);
+      world.state.sent[0]?.answer(answered("here"));
+      expect(await first).toMatchObject({ content: [{ text: "here" }] });
+      expect(world.state.sent).toHaveLength(1);
+    }));
+
+  it("joins no call by a look that a change made old", () =>
+    inWorld(
+      async (world) => {
+        allowWrites(world);
+        const run = await world.startRun();
+        const create = () => run.call("linear_create", { title: "Trip" });
+        void create();
+        await waitFor(() => world.state.sent.length === 1);
+        world.state.stuckChat = run.chatId;
+        const second = create();
+        await pause();
+        world.state.stuckChat = undefined;
+        await world.change("linear", { signInId: "second" });
+        await waitFor(() => world.state.sent.length === 2);
+        world.state.sent[0]?.answer(answered("here"));
+        world.state.sent[1]?.answer(answered("there"));
+        expect(await second).toMatchObject({ content: [{ text: "there" }] });
+      },
+      { portTimeoutMillis: 300 },
+    ));
+
+  it("keeps the newer answer when the call it replaced ends after it", () =>
+    inWorld(async (world) => {
+      allowWrites(world);
+      const run = await world.startRun();
+      const first = await leaveOne(world, run, "linear_create");
+      await world.change("linear", { signInId: "second" });
+      (await leaveOne(world, run, "linear_create"))?.answer(answered("there"));
+      await pause();
+      first?.answer(answered("here"));
+      await allEnded(world);
+      expect(await run.call("linear_create", { title: "Trip" })).toMatchObject({
+        content: [{ text: "there" }],
+      });
+      expect(world.state.sent).toHaveLength(2);
     }));
 
   it("makes a call again that never left, or only looked something up", () =>

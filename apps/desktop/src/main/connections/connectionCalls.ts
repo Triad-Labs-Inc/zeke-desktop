@@ -9,7 +9,7 @@ import {
   type StudioApproval,
   type StudioScope,
 } from "@zeke/shared";
-import { Data, Deferred, Effect, Fiber, Schema } from "effect";
+import { Deferred, Effect, Fiber, Schema } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import { connectionApprovalRecord } from "../../connectionApproval.ts";
 import { safeErrorTag } from "../studio/runnerSupervisorControls.ts";
@@ -89,6 +89,8 @@ const defaultCallTimeoutMillis = 5 * 60_000;
 const maxShownArgumentsBytes = 64 * 1024;
 /** Kept for an agent that asks again after its answer got lost. */
 const maxKeptAnswerBytes = 64 * 1024;
+/** How often a call is checked again because something changed on its way to the app. */
+const maxTimesHeldBack = 5;
 
 const isArguments = (value: unknown): value is Readonly<Record<string, unknown>> => {
   if (typeof value !== "object" || value === null) return false;
@@ -163,9 +165,6 @@ const summaryOf = ({ app, tool }: CalledTool): string =>
       ? `The agent wants to change something in ${app.name}.`
       : `The agent wants to delete something in ${app.name}.`;
 
-/** Something changed between the check and the moment the call would have left. */
-class CheckIsOld extends Data.TaggedError("CheckIsOld")<{}> {}
-
 interface OpenCall {
   readonly key: string;
   readonly caller: ConnectionCaller;
@@ -181,6 +180,8 @@ interface OpenCall {
   isRunOver: boolean;
   answer: ConnectionToolResponse | undefined;
   isDelivered: boolean;
+  /** The same call was made anew, with another tool or sign-in, so its answer is of no use. */
+  isReplaced: boolean;
 }
 
 /** An answer nobody was there for, and the tool it is from. */
@@ -189,10 +190,19 @@ interface MissedAnswer {
   readonly called: CalledTool;
 }
 
+const notMade = refuse("unavailable", "Zeke couldn't make this call. Nothing was done.");
 const toolChanged = refuse(
   "expired",
   "The tool, or the app's sign-in, changed since the person was asked. Nothing was done.",
 );
+
+/** What breaks for one call must not keep the others from being looked at. */
+const logDefect = (each: Effect.Effect<void>) =>
+  each.pipe(
+    Effect.catchDefect((defect) =>
+      Effect.logError(`A change to connected apps broke off: ${safeErrorTag(defect)}`),
+    ),
+  );
 
 const nowIso = () => new Date().toISOString();
 
@@ -223,7 +233,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
     const keepIfMissed = (call: OpenCall) => {
       const { answer, caller, key, sent } = call;
       if (answer === undefined || sent === undefined) return;
-      if (call.isDelivered || call.isRunOver || call.waiting > 0) return;
+      if (call.isDelivered || call.isReplaced || call.isRunOver || call.waiting > 0) return;
       // A lookup whose answer got lost can simply be made again.
       if (!answer.ok && mayRetryConnectionCall(sent.tool.group)) return;
       const ofRun = missed.get(caller.runId) ?? new Map<string, MissedAnswer>();
@@ -247,6 +257,17 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       Deferred.doneUnsafe(call.done, Effect.succeed(answer));
     };
 
+    /** Checks a call once more, and again as long as something changes: an old look says nothing. */
+    const recheck = (call: OpenCall) =>
+      Effect.gen(function* () {
+        const { question } = call;
+        while (true) {
+          const checkedAt = changes;
+          const now = yield* checks.recheck(call.caller, call.agentToolName);
+          if (checkedAt === changes || call.question !== question) return now;
+        }
+      });
+
     const work = (call: OpenCall, args: Readonly<Record<string, unknown>>): Effect.Effect<void> => {
       const { caller } = call;
       const { scope, runId, chatId } = caller;
@@ -256,6 +277,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       let called: CalledTool | undefined;
       let asked: { readonly approvalId: string; readonly called: CalledTool } | undefined;
       let isApproved = false;
+      let timesHeldBack = 0;
 
       const record = (outcome: ConnectionActivityOutcome, finishedAt: string | null) => {
         if (called === undefined) return Effect.void;
@@ -305,6 +327,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         const argumentsBytes = Buffer.byteLength(canonical, "utf8");
         asked = { approvalId, called: about };
         call.question = asked;
+        call.refusal = undefined;
         return caller
           .ask({
             approvalId,
@@ -342,36 +365,46 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       const isOver = () =>
         isClosed || call.isRunOver || !deps.isScopeOpen(scope) || !caller.isActive();
 
-      /** Looks once more at the very moment the call leaves: nothing can take it back then. */
+      const withoutAnswer = (): UpstreamAnswer =>
+        call.sent === undefined ? { kind: "not_sent", error: "unavailable" } : { kind: "lost" };
+
+      /** Looks once more in the very step in which the call leaves: nothing can take it back then. */
       const send = (about: CalledTool, checkedAt: number) =>
-        Effect.tryPromise({
-          try: async (signal): Promise<UpstreamAnswer> => {
-            if (checkedAt !== changes || isOver()) throw new CheckIsOld();
-            call.sent = about;
-            try {
-              const answer = await upstream.callTool(
-                {
-                  accountId: scope.accountId,
-                  connectionId: about.app.connectionId,
-                  signInId: about.app.signInId,
-                  tool: about.tool.name,
-                  arguments: args,
-                },
-                signal,
-              );
-              if (answer.kind === "not_sent") call.sent = undefined;
-              return answer;
-            } catch {
-              return { kind: "lost" };
-            }
-          },
-          catch: () => new CheckIsOld(),
+        Effect.promise(async (signal): Promise<UpstreamAnswer | undefined> => {
+          let isHeldBack = false;
+          const mayLeave = () => {
+            // One that goes out again, as with a new token, may have nobody left who wants it.
+            const isWanted = call.sent === undefined || call.waiting > 0;
+            isHeldBack = signal.aborted || checkedAt !== changes || isOver() || !isWanted;
+            if (!isHeldBack) call.sent = about;
+            return !isHeldBack;
+          };
+          if (checkedAt !== changes || isOver()) return undefined;
+          try {
+            const answer = await upstream.callTool(
+              {
+                accountId: scope.accountId,
+                connectionId: about.app.connectionId,
+                signInId: about.app.signInId,
+                tool: about.tool.name,
+                arguments: args,
+                mayLeave,
+              },
+              signal,
+            );
+            if (answer.kind !== "not_sent") return answer;
+            call.sent = undefined;
+            if (!isHeldBack || timesHeldBack === maxTimesHeldBack) return answer;
+            timesHeldBack += 1;
+            return undefined;
+          } catch {
+            return withoutAnswer();
+          }
         }).pipe(
           Effect.timeoutOrElse({
             duration: callTimeoutMillis,
-            orElse: () => Effect.succeed<UpstreamAnswer>({ kind: "lost" }),
+            orElse: () => Effect.sync(withoutAnswer),
           }),
-          Effect.orElseSucceed(() => undefined),
         );
 
       const outcomeOf = (answer: UpstreamAnswer): ConnectionActivityOutcome => {
@@ -386,7 +419,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       const carryOut = Effect.gen(function* () {
         const kept = missed.get(runId)?.get(call.key);
         if (kept !== undefined) {
-          const now = yield* checks.recheck(caller, call.agentToolName);
+          const now = yield* recheck(call);
           if (now.kind === "refused") {
             called = now.called;
             return yield* turnDown(now.refusal);
@@ -405,6 +438,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
           }
           const checkedAt = changes;
           const checked = yield* checks.check(caller, call.agentToolName);
+          if (checkedAt !== changes) continue;
           called = asked?.called ?? (checked.kind === "cleared" ? checked : checked.called);
           if (checked.kind === "refused") return yield* turnDown(checked.refusal);
           const { app, tool, provider, decision } = checked;
@@ -412,7 +446,6 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
             yield* end("expired");
             return toolChanged;
           }
-          if (checkedAt !== changes) continue;
           if (decision.kind === "ask" && !isApproved) {
             if (isRecorded) {
               // Nothing left yet, and a line that is there can't take the question's ID any more.
@@ -449,13 +482,14 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
             yield* end(outcomeOf(answer), answer);
             return responseTo(answer, checked);
           }
+          if (call.waiting === 0) {
+            yield* end("expired");
+            return notMade;
+          }
         }
       });
 
-      const brokenOff = () =>
-        call.sent !== undefined
-          ? lostAnswer(call.sent)
-          : refuse("unavailable", "Zeke couldn't make this call. Nothing was done.");
+      const brokenOff = () => (call.sent !== undefined ? lostAnswer(call.sent) : notMade);
 
       return carryOut.pipe(
         Effect.catchDefect((defect) =>
@@ -482,6 +516,23 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         return call.fiber === undefined ? Effect.void : Fiber.interrupt(call.fiber);
       });
 
+    /** One who waited goes without an answer. What nobody waits for ends, unless it has left. */
+    const leave = (call: OpenCall) =>
+      Effect.suspend(() => {
+        call.waiting -= 1;
+        if (call.waiting === 0 && call.answer === undefined && call.sent === undefined) {
+          return giveUp(call);
+        }
+        keepIfMissed(call);
+        return Effect.void;
+      });
+
+    const deliver = (call: OpenCall) =>
+      Effect.sync(() => {
+        call.waiting -= 1;
+        call.isDelivered = true;
+      });
+
     /** For an uninterruptible region, where nobody can leave without being counted. */
     const waitFor = (
       call: OpenCall,
@@ -490,26 +541,10 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       Effect.suspend(() => {
         call.waiting += 1;
         return restore(Deferred.await(call.done));
-      }).pipe(
-        Effect.onExit((exit) =>
-          Effect.suspend(() => {
-            call.waiting -= 1;
-            if (exit["_tag"] === "Success") {
-              call.isDelivered = true;
-              return Effect.void;
-            }
-            if (call.waiting === 0 && call.answer === undefined && call.sent === undefined) {
-              return giveUp(call);
-            }
-            keepIfMissed(call);
-            return Effect.void;
-          }),
-        ),
-      );
+      }).pipe(Effect.onExit((exit) => (exit["_tag"] === "Success" ? deliver(call) : leave(call))));
 
     /** `undefined` when this would now be another call: of a changed tool, or with another sign-in. */
     const joinSent = (
-      caller: ConnectionCaller,
       joined: OpenCall,
       sent: CalledTool,
       restore: <A>(effect: Effect.Effect<A>) => Effect.Effect<A>,
@@ -518,7 +553,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       // Counted from the start, or its answer would be kept for the next one as well.
       joined.waiting += 1;
       return restore(
-        checks.recheck(caller, joined.agentToolName).pipe(
+        recheck(joined).pipe(
           Effect.flatMap((now) => {
             if (now.kind === "refused") return Effect.succeed(now.refusal);
             if (!isSameTool(now, sent)) return Effect.succeed(undefined);
@@ -528,11 +563,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         ),
       ).pipe(
         Effect.onExit((exit) =>
-          Effect.sync(() => {
-            joined.waiting -= 1;
-            if (exit["_tag"] === "Success" && isLetIn) joined.isDelivered = true;
-            else keepIfMissed(joined);
-          }),
+          exit["_tag"] === "Success" && isLetIn ? deliver(joined) : leave(joined),
         ),
       );
     };
@@ -559,11 +590,13 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         }
         const underWay = openCalls.get(key);
         if (underWay?.sent !== undefined) {
-          return joinSent(caller, underWay, underWay.sent, restore).pipe(
+          return joinSent(underWay, underWay.sent, restore).pipe(
             Effect.flatMap((answer) => {
               if (answer !== undefined) return Effect.succeed(answer);
               if (openCalls.get(key) === underWay) openCalls.delete(key);
-              return call(caller, agentToolName, args);
+              underWay.isReplaced = true;
+              // Within this region nothing could interrupt it, as it would restore the region.
+              return restore(call(caller, agentToolName, args));
             }),
           );
         }
@@ -581,6 +614,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
           isRunOver: false,
           answer: undefined,
           isDelivered: false,
+          isReplaced: false,
         };
         openCalls.set(key, opened);
         working.add(opened);
@@ -596,22 +630,26 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       Effect.suspend(() => {
         changes += 1;
         if (isClosed) return Effect.void;
-        supervisor.tellConnectionCatalogChanged?.(accountId);
-        return Effect.forEach(
+        const lookAtQuestions = Effect.forEach(
           Array.from(working).filter(({ caller }) => caller.scope.accountId === accountId),
           (each) => {
             const { question, caller } = each;
             if (question === undefined) return Effect.void;
-            return checks.recheck(caller, each.agentToolName).pipe(
+            return recheck(each).pipe(
               Effect.map((now) => {
+                if (each.question !== question) return;
                 if (now.kind === "cleared" && isSameTool(now, question.called)) return;
                 each.refusal = now.kind === "refused" ? now.refusal : toolChanged;
                 caller.takeBack(question.approvalId);
               }),
+              logDefect,
             );
           },
           { discard: true, concurrency: "unbounded" },
         );
+        return logDefect(
+          Effect.sync(() => supervisor.tellConnectionCatalogChanged?.(accountId)),
+        ).pipe(Effect.andThen(lookAtQuestions));
       });
 
     const allowForThread: ConnectionCalls["allowForThread"] = (scope, { runId, approvalId }) =>
@@ -623,10 +661,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
             sameStudioScope(caller.scope, scope),
         );
         const called = asking?.question?.called;
-        const now =
-          asking === undefined
-            ? undefined
-            : yield* checks.recheck(asking.caller, asking.agentToolName);
+        const now = asking === undefined ? undefined : yield* recheck(asking);
         // What was allowed would outlive a refusal, so it must be right at this moment.
         if (
           asking === undefined ||
