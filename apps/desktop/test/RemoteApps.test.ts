@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { ConnectionToolGroup } from "@zeke/shared/connectionRules";
-import { Effect, Fiber, Schema } from "effect";
+import { Effect, Fiber, Schema, Scheduler } from "effect";
 import { connect } from "node:net";
 import { openMcpSession } from "../src/main/connections/remote/mcpSdk.ts";
 import { RemoteApps, type RemoteAppsSettings } from "../src/main/connections/remote/RemoteApps.ts";
@@ -456,7 +456,62 @@ describe("an app that answers without a sign-in", () => {
   );
 });
 
+it.live.each([
+  [403, "not_an_app"],
+  [404, "not_an_app"],
+  [429, "unreachable"],
+] as const)("takes only a 401 for a wish to sign in, not a %i", ([status, reason]) =>
+  run((world) =>
+    Effect.gen(function* () {
+      world.app.state.intercept = (request, response) => {
+        if (request.url !== "/mcp") return false;
+        response.writeHead(status).end();
+        return true;
+      };
+      assert.strictEqual(yield* reasonOf(signIn(world)), reason);
+      assert.deepStrictEqual(world.app.state.requests, ["POST /mcp"]);
+    }),
+  ),
+);
+
 describe("renewing", () => {
+  it.live.each([0, 1e308])("renews on a refusal alone when tokens last %d seconds", (expiresIn) =>
+    run((world) =>
+      Effect.gen(function* () {
+        world.app.state.expiresIn = expiresIn;
+        yield* signIn(world);
+        assert.isNull(world.keeper.kept.get(id)?.oauth?.refreshAt);
+        assert.strictEqual(errorOf(yield* call("echo")), "answered");
+        assert.strictEqual(world.app.count("POST /token"), 1);
+      }),
+    ),
+  );
+
+  it.live("takes an empty refresh token for none", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        world.app.state.intercept = (request, response) => {
+          if (request.url !== "/token") return false;
+          const access = `access-${world.app.state.requests.length}`;
+          world.app.state.accessTokens.add(access);
+          const tokens = { access_token: access, refresh_token: "", token_type: "Bearer" };
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify(tokens));
+          return true;
+        };
+        yield* signIn(world);
+        assert.isNull(world.keeper.kept.get(id)?.oauth?.refreshToken);
+
+        const old = signedInTo(world.app, { refreshAt: 0 });
+        world.keeper.put(id, old);
+        assert.strictEqual(errorOf(yield* call("echo")), "answered");
+        const kept = world.keeper.kept.get(id)?.oauth;
+        assert.notStrictEqual(kept?.accessToken, old.oauth?.accessToken);
+        assert.strictEqual(kept?.refreshToken, old.oauth?.refreshToken);
+      }),
+    ),
+  );
+
   it.live("renews once for four calls at the end of a token, and saves before any uses it", () =>
     run((world) =>
       Effect.gen(function* () {
@@ -1148,6 +1203,115 @@ describe("stopping and revoking", () => {
         assert.strictEqual(world.keeper.kept.get(id)?.oauth?.accessToken, "new");
         yield* Effect.sleep(100);
         assert.deepStrictEqual(world.app.state.revoked, []);
+      }),
+    ),
+  );
+
+  it.live("leaves a token alone that is still in use, whichever sign-in is lost", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const shared = signedInTo(world.app, { refreshAt: 0 });
+        world.keeper.put(id, shared);
+        // This app gives the same refresh token each time.
+        const answers: Array<() => void> = [];
+        world.app.state.intercept = (request, response) => {
+          if (request.url !== "/token") return false;
+          answers.push(() => {
+            const access = `access-${answers.length}`;
+            world.app.state.accessTokens.add(access);
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(
+              JSON.stringify({
+                access_token: access,
+                refresh_token: shared.oauth?.refreshToken,
+                token_type: "Bearer",
+              }),
+            );
+          });
+          return true;
+        };
+        // A new sign-in that can't be saved, and then a renewal that another sign-in overtook.
+        world.keeper.control.failsToSave = true;
+        const signingIn = yield* Effect.forkChild(reasonOf(signIn(world)));
+        yield* until(() => answers.length === 1);
+        answers[0]?.();
+        assert.strictEqual(yield* Fiber.join(signingIn), "not_kept");
+        world.keeper.control.failsToSave = false;
+        const calling = yield* Effect.forkChild(call("echo"));
+        yield* until(() => answers.length === 2);
+        world.keeper.put(
+          id,
+          signedInTo(world.app, { refreshToken: shared.oauth?.refreshToken ?? null }),
+        );
+        answers[1]?.();
+        assert.strictEqual(errorOf(yield* Fiber.join(calling)), "answered");
+        yield* Effect.sleep(100);
+        assert.deepStrictEqual(world.app.state.revoked, []);
+      }),
+    ),
+  );
+
+  it.live("leaves no session open, wherever a call was when the disconnect came", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const apps = yield* RemoteApps;
+        let open = 0;
+        world.app.state.intercept = (request, response) => {
+          if (request.method === "GET" && request.url === "/mcp") {
+            open += 1;
+            response.once("close", () => (open -= 1));
+          }
+          return false;
+        };
+        const clear = hold(world, "onClear");
+        const working: Array<Fiber.Fiber<unknown, unknown>> = [];
+        for (let steps = 0; steps < 60; steps += 1) {
+          const ref = refOf(`connection-${steps}`);
+          world.keeper.put(ref.connectionId, signedInTo(world.app));
+          const calling = apps
+            .callTool({ connection: ref, tool: "echo", group: "read", arguments: {} })
+            // Lets others go on after each step, so the disconnect comes at every one of them.
+            .pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1));
+          working.push(yield* Effect.forkChild(calling));
+          for (let step = 0; step < steps; step += 1) yield* Effect.yieldNow;
+          working.push(yield* Effect.forkChild(apps.disconnect(ref)));
+          yield* Effect.yieldNow;
+        }
+        // Time for a session to open while the sign-ins are still there.
+        yield* Effect.sleep(300);
+        clear.release();
+        yield* Fiber.joinAll(working);
+        yield* Effect.sleep(50);
+        assert.strictEqual(open, 0);
+      }),
+    ),
+  );
+
+  it.live("says nothing of changed tools once stopped", () =>
+    signedInWorld((world) =>
+      Effect.gen(function* () {
+        const apps = yield* RemoteApps;
+        let tell: (() => void) | undefined;
+        world.app.state.intercept = (_request, response, body) => {
+          if (!body.includes('"slow"')) return false;
+          const notice = { jsonrpc: "2.0", method: "notifications/tools/list_changed" };
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.write(": open\n\n");
+          tell = () => void response.write(`data: ${JSON.stringify(notice)}\n\n`);
+          return true;
+        };
+        const calling = yield* Effect.forkChild(call("slow"));
+        yield* until(() => tell !== undefined);
+        yield* Effect.sleep(50);
+        // Another call finds the session ended and closes it, while the first still has its stream.
+        world.app.state.sessions.clear();
+        yield* call("echo");
+        tell?.();
+        yield* Effect.sleep(50);
+        yield* apps.stop(connection);
+        yield* Fiber.join(calling);
+        yield* Effect.sleep(400);
+        assert.deepStrictEqual(world.changed, []);
       }),
     ),
   );

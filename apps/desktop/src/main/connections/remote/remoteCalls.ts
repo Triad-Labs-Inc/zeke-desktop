@@ -356,14 +356,17 @@ export const makeRemoteCalls = (options: {
       ),
     );
 
-  const sessionOf = (connection: ConnectionRef) =>
+  /** For a caller that began in `life`: a later one is not theirs, and may be of a disconnect. */
+  const sessionOf = (connection: ConnectionRef, life: AbortSignal) =>
     Effect.suspend(() => {
       const { connectionId } = connection;
+      if (life.aborted) {
+        return Effect.fail(appFailed("signed_out"));
+      }
       const open = sessions.get(connectionId);
       if (open !== undefined) {
         return Effect.succeed(open);
       }
-      const life = lifeOf(connectionId);
       return sharedOpening(
         life,
         Effect.gen(function* () {
@@ -374,7 +377,12 @@ export const makeRemoteCalls = (options: {
                 serverUrl,
                 version: options.version,
                 fetch: signedFetch(connection, serverUrl, life).fetch,
-                onToolsChanged: () => options.toolsChanged(connection),
+                onToolsChanged: () => {
+                  // Whoever hears it lists the tools, which would open a session again.
+                  if (!life.aborted) {
+                    options.toolsChanged(connection);
+                  }
+                },
                 requestTimeoutMs: options.requestTimeoutMs,
                 signal: AbortSignal.any([signal, life]),
               }),
@@ -399,7 +407,7 @@ export const makeRemoteCalls = (options: {
       const life = lifeOf(connectionId);
       const hadSession = sessions.has(connectionId);
       const attempt = Effect.gen(function* () {
-        const session = yield* sessionOf(connection);
+        const session = yield* sessionOf(connection, life);
         return yield* Effect.tryPromise({
           try: (signal) => readTools(session, AbortSignal.any([signal, life])),
           catch: failedFrom,
@@ -494,7 +502,7 @@ export const makeRemoteCalls = (options: {
       }
       const attempt = Effect.gen(function* () {
         const session = yield* Effect.raceFirst(
-          sessionOf(call.connection),
+          sessionOf(call.connection, life),
           untilAborted(stopped).pipe(Effect.andThen(Effect.fail(appFailed("unreachable")))),
         );
         const ended = yield* Effect.promise((signal) =>

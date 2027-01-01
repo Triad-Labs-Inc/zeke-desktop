@@ -185,8 +185,12 @@ const askForChallenge = async (
       body: JSON.stringify(asked),
       signal: AbortSignal.any([limit, done.signal]),
     });
-    if (response.status >= 500) {
+    if (response.status >= 500 || response.status === 429) {
       throw new RemoteRequestError("unreachable");
+    }
+    // Only a 401 asks for a sign-in. A wrong path can answer 404 on a host that has one.
+    if (!response.ok && response.status !== 401) {
+      throw new NotAnApp();
     }
     if (response.ok && !(await isInitialized(response, asked, limit))) {
       throw limit.aborted ? new RemoteRequestError("stopped") : new NotAnApp();
@@ -348,10 +352,11 @@ export const codeFrom = (found: FoundSignIn, answer: URLSearchParams): string | 
 
 /** A little ahead, so that no request leaves with a token that ends on its way. */
 const refreshAtOf = (tokens: OAuthTokens, now: number): number | null => {
-  if (tokens.expires_in === undefined) {
+  const lifetime = (tokens.expires_in ?? 0) * 1_000;
+  // Some say 0 or `null` for no end. With a time already past, every request would renew first.
+  if (lifetime <= 0 || !Number.isFinite(lifetime)) {
     return null;
   }
-  const lifetime = Math.max(0, tokens.expires_in * 1_000);
   return now + lifetime - Math.min(60_000, lifetime / 5);
 };
 
@@ -398,7 +403,8 @@ export const signInFrom = async (
     clientAuthMethod:
       "token_endpoint_auth_method" in client ? (client.token_endpoint_auth_method ?? null) : null,
     accessToken: tokens.access_token,
-    refreshToken: tokens.refresh_token ?? null,
+    // Some send an empty one for none.
+    refreshToken: tokens.refresh_token || null,
     refreshAt: refreshAtOf(tokens, now()),
   };
 };
@@ -435,7 +441,7 @@ export const renewed = async (
   return {
     ...signIn,
     accessToken: tokens.access_token,
-    refreshToken: tokens.refresh_token ?? refreshToken,
+    refreshToken: tokens.refresh_token || refreshToken,
     refreshAt: refreshAtOf(tokens, now()),
   };
 };
@@ -491,12 +497,9 @@ export interface ListedTool {
   readonly inputSchema: Readonly<Record<string, unknown>>;
 }
 
-export interface SessionKeys {
+export interface McpSession {
   readonly sessionId: string | undefined;
   readonly protocolVersion: string | undefined;
-}
-
-export interface McpSession extends SessionKeys {
   readonly serverUrl: string;
   /** What the app calls itself, word for word, the best first. */
   readonly appNames: ReadonlyArray<string | undefined>;

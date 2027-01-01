@@ -60,7 +60,7 @@ export interface SignedInApp extends ConnectionRef {
 
 /** What a sign-in under way will replace: the one there when it began, however often we renew or clear it meanwhile. */
 export interface SignInPlace {
-  /** Not once `life` is over. `endOld` runs before anyone else can change the sign-in. */
+  /** Not once `life` is over. What is not saved is revoked. `endOld` runs before anyone else can change the sign-in. */
   readonly save: (
     signIn: RemoteSignIn,
     life: AbortSignal,
@@ -93,10 +93,9 @@ export interface RemoteTokens {
 }
 
 /** An app may hand out the same token again, which must then go on working. */
-const sharesTokens = (old: OAuthSignIn, fresh: OAuthSignIn | null) =>
-  fresh !== null &&
-  (old.accessToken === fresh.accessToken ||
-    (old.refreshToken !== null && old.refreshToken === fresh.refreshToken));
+const sharesTokens = (one: OAuthSignIn, other: OAuthSignIn) =>
+  one.accessToken === other.accessToken ||
+  (one.refreshToken !== null && one.refreshToken === other.refreshToken);
 
 const readFrom = (keeper: SignInKeeper["Service"]) => (app: SignedInApp) =>
   keeper.read(app).pipe(
@@ -146,8 +145,14 @@ export const makeRemoteTokens = (
 
     /** Renewed tokens that could not be saved. Read and changed under `changing` alone. */
     const unsaved = new Map<string, Renewed>();
-    const revokeLater = (signIn: OAuthSignIn | null | undefined) =>
-      Effect.forkIn(tryToRevoke(fetcher, signIn ?? null), scope).pipe(Effect.asVoid);
+    /** Unless one of `inUse` would end with it. */
+    const revokeLater = (
+      signIn: OAuthSignIn | null | undefined,
+      inUse: ReadonlyArray<OAuthSignIn | null>,
+    ) =>
+      !signIn || inUse.some((used) => used !== null && sharesTokens(signIn, used))
+        ? Effect.void
+        : Effect.forkIn(tryToRevoke(fetcher, signIn), scope).pipe(Effect.asVoid);
 
     /** Under `changing`: all of a connection that still works at the app. */
     const liveOf = (connection: ConnectionRef) =>
@@ -179,14 +184,15 @@ export const makeRemoteTokens = (
           save: (signIn, life, endOld) =>
             Effect.gen(function* () {
               const live = yield* liveOf(connection);
-              if (life.aborted) {
-                return yield* new SignInReplaced();
-              }
-              yield* keeper.save(connection, place.generation, signIn);
+              const save = life.aborted
+                ? Effect.fail(new SignInReplaced())
+                : keeper.save(connection, place.generation, signIn);
+              yield* save.pipe(Effect.tapError(() => revokeLater(signIn.oauth, live)));
               unsaved.delete(place.connectionId);
               yield* endOld;
-              const old = live.filter((oauth) => !sharesTokens(oauth, signIn.oauth));
-              return yield* Effect.forEach(old, revokeLater, { discard: true });
+              yield* Effect.forEach(live, (old) => revokeLater(old, [signIn.oauth]), {
+                discard: true,
+              });
             }).pipe(Effect.uninterruptible, Semaphore.withPermit(changing)),
         })),
       );
@@ -206,7 +212,7 @@ export const makeRemoteTokens = (
           return Effect.void;
         }
         const { connection, generation, serverUrl, oauth } = newest;
-        return revokeLater(older?.oauth).pipe(
+        return revokeLater(older?.oauth, [oauth]).pipe(
           Effect.andThen(
             change(
               connectionId,
@@ -221,7 +227,8 @@ export const makeRemoteTokens = (
                 return Effect.fail(appFailed("not_kept"));
               }),
             // Disconnected or signed in to anew. What the app gave out here would live on there.
-            SignInReplaced: () => revokeLater(oauth),
+            SignInReplaced: () =>
+              Effect.flatMap(liveOf(connection), (live) => revokeLater(oauth, live)),
           }),
         );
       }).pipe(Effect.uninterruptible, Semaphore.withPermit(changing));
@@ -232,7 +239,7 @@ export const makeRemoteTokens = (
         // While it is still kept, it must go on working.
         yield* keeper.clear(connection).pipe(Effect.mapError(() => new SignInKeeperFailed()));
         unsaved.delete(connection.connectionId);
-        yield* Effect.forEach(live, revokeLater, { discard: true });
+        yield* Effect.forEach(live, (old) => revokeLater(old, []), { discard: true });
       }).pipe(Effect.uninterruptible, Semaphore.withPermit(changing));
 
     yield* Effect.addFinalizer(() =>

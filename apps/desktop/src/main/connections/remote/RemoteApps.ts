@@ -221,7 +221,6 @@ const makeRemoteApps = (settings: RemoteAppsSettings) =>
             SignInReplaced: () => Effect.fail(signInFailed("replaced")),
             SignInKeeperFailed: () => Effect.fail(signInFailed("not_kept")),
           }),
-          Effect.tapError(() => Effect.forkIn(tryToRevoke(fetcher, oauth), scope)),
           Effect.uninterruptible,
         );
       }).pipe(Effect.scoped);
