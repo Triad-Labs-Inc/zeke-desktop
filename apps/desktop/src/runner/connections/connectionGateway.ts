@@ -51,6 +51,11 @@ export interface ConnectionGatewayHandle {
   readonly url: string;
   readonly token: string;
   readonly mcpServerConfig: AcpHttpMcpServerConfig;
+  /**
+   * Every tool an agent was given here, also one that is gone by now, as it may still hold it.
+   * By these a call is known as the gateway's; main says what becomes of it.
+   */
+  readonly givenTools: ReadonlySet<string>;
   /** Answers from now on for the run with this bridge, and for no other. */
   readonly serveRun: (
     bridge: AdapterConnectionToolsBridge,
@@ -191,6 +196,7 @@ export const startConnectionGateway = async (
 ): Promise<ConnectionGatewayHandle> => {
   let run: ServedRun | undefined;
   let lastTools: ConnectionCatalog["tools"] = [];
+  const givenTools = new Set<string>();
   /** The list changed, and no client was told yet. */
   let isListOld = false;
   const openCalls = new Map<
@@ -341,11 +347,14 @@ export const startConnectionGateway = async (
       case "ping":
         sendJson(res, 200, { jsonrpc: "2.0", id, result: {} });
         return;
-      case "tools/list":
+      case "tools/list": {
         // Before it asks, so that a change meanwhile is still told.
         isListOld = false;
-        sendJson(res, 200, { jsonrpc: "2.0", id, result: { tools: await listTools() } });
+        const tools = await listTools();
+        for (const { name } of tools) givenTools.add(name);
+        sendJson(res, 200, { jsonrpc: "2.0", id, result: { tools } });
         return;
+      }
       case "tools/call":
         await callTool(message, params, callKeyOf(id), req, res);
         return;
@@ -363,6 +372,7 @@ export const startConnectionGateway = async (
     url: server.url,
     token: server.token,
     mcpServerConfig: mcpServerConfigOf(serverName, server),
+    givenTools,
     serveRun: (bridge, options) => {
       serveRun(bridge, options);
       // A client that kept its session still has the earlier run's tools.

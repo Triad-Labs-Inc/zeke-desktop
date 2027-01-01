@@ -56,7 +56,7 @@ import { extractShellCommandText, hasExecuteCommandInput } from "./toolCallText.
 export interface AcpPermissionContext {
   readonly studioMcpActive: boolean;
   readonly registeredMcpServerName: string | null;
-  readonly gateway?: Pick<RunGateway, "name" | "toolNames">;
+  readonly gateway?: Pick<RunGateway, "name" | "givenTools">;
 }
 
 type StudioToolBridges = Pick<AdapterRunInput, "documentOps" | "zekeTools">;
@@ -497,12 +497,7 @@ export const handleAcpPermissionRequest = async (
   }
 
   const { gateway } = context;
-  if (
-    gateway !== undefined &&
-    // Main is asked what the run may call, so only for a request that could be one.
-    JSON.stringify(params).includes(gateway.name) &&
-    isVerifiedGatewayCall(params, gateway.name, await gateway.toolNames())
-  ) {
+  if (gateway !== undefined && isVerifiedGatewayCall(params, gateway.name, gateway.givenTools)) {
     return allowResult();
   }
 

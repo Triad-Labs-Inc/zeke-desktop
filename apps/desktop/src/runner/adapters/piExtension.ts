@@ -158,7 +158,8 @@ const toToolResult = (result, server, tool) => ({
 
 export default async function zekeStudioPiExtension(pi) {
   const registeredDocTools = new Set();
-  // By the name Pi has them under, with what was last registered.
+  // By the name Pi has them under, with what was last registered. A withdrawn one stays, with no
+  // "said": the model may still hold it, and main says what becomes of a call.
   const appTools = new Map();
   const selfPath = import.meta.url.startsWith("file://")
     ? NodePath.resolve(new URL(import.meta.url).pathname)
@@ -242,9 +243,9 @@ export default async function zekeStudioPiExtension(pi) {
       const offered = new Map(
         listed.map((tool) => [GATEWAY_NAME + "_" + tool.name, { tool, said: JSON.stringify(tool) }]),
       );
-      for (const [name, { definition }] of appTools) {
-        if (offered.has(name)) continue;
-        appTools.delete(name);
+      for (const [name, { said, definition }] of appTools) {
+        if (offered.has(name) || said === undefined) continue;
+        appTools.set(name, { definition });
         pi.registerTool({ ...definition, exposure: "hidden" });
       }
       for (const [name, { tool, said }] of offered) {

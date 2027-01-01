@@ -79,8 +79,8 @@ export interface RunGateway {
   readonly url: string;
   readonly token: string;
   readonly mcpServerConfig: AcpHttpMcpServerConfig;
-  /** What the run may call right now, by the names the gateway gives. */
-  readonly toolNames: () => Promise<ReadonlySet<string>>;
+  /** As in `ConnectionGatewayHandle`. */
+  readonly givenTools: ReadonlySet<string>;
   readonly close: () => Promise<void>;
 }
 
@@ -92,10 +92,8 @@ export const startRunGateway = async (
   signal: AbortSignal,
 ): Promise<RunGateway | undefined> => {
   if (readOnly === true || connectionTools === undefined || signal.aborted) return undefined;
-  const toolNames = async () =>
-    new Set((await connectionTools.catalog()).tools.map((tool) => tool.name));
-  if ((await toolNames()).size === 0) return undefined;
-  const { url, token, mcpServerConfig, close } = await startConnectionGateway(
+  if ((await connectionTools.catalog()).tools.length === 0) return undefined;
+  const { url, token, mcpServerConfig, givenTools, close } = await startConnectionGateway(
     {
       catalog: connectionTools.catalog,
       onChanged: connectionTools.onChanged,
@@ -103,7 +101,7 @@ export const startRunGateway = async (
     },
     { signal, serverName: name },
   );
-  return { name, url, token, mcpServerConfig, toolNames, close };
+  return { name, url, token, mcpServerConfig, givenTools, close };
 };
 
 /** The gateway's own name of the tool a step calls, in any of the ways agents write one. */

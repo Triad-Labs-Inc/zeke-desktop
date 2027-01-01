@@ -652,6 +652,7 @@ interface CodexTurn {
   /** Calls a tool at the address Codex loaded the thread with. */
   readonly callTool: (turnId?: string) => Promise<unknown>;
   /** Codex's own question about a call, and what it was told. */
+  readonly listTools: () => Promise<unknown>;
   readonly question: (
     serverName: string,
     meta: Readonly<Record<string, unknown>>,
@@ -724,6 +725,7 @@ const longLivedCodex = (
             threadId,
             turnId,
             send,
+            listTools: () => askCodexGateway(loaded.get(threadId), "tools/list"),
             callTool: (from = turnId) => callCodexTool(loaded.get(threadId), threadId, from),
             question: (serverName, meta) =>
               new Promise((resolve) => {
@@ -764,7 +766,11 @@ const gatewayOf = (servers: unknown): readonly [string, unknown] => {
   return [name, at(servers, name)];
 };
 
-const callCodexTool = async (servers: unknown, threadId: string, turnId: string) => {
+const askCodexGateway = async (
+  servers: unknown,
+  method: string,
+  params: Readonly<Record<string, unknown>> = {},
+) => {
   const [, server] = gatewayOf(servers);
   const response = await fetch(text(at(server, "url")), {
     method: "POST",
@@ -773,25 +779,20 @@ const callCodexTool = async (servers: unknown, threadId: string, turnId: string)
       Accept: "application/json",
       Authorization: text(at(server, "http_headers", "Authorization")),
     },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: "linear_find",
-        arguments: { text: "spring" },
-        _meta: {
-          threadId,
-          "x-codex-turn-metadata": { thread_id: threadId, turn_id: turnId },
-        },
-      },
-    }),
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   }).catch(() => undefined);
   if (response === undefined) return "closed";
   const body = await response.text();
   const json = body.split("\n").find((line) => /^(?:data: )?\{/u.test(line)) ?? "{}";
   return at(JSON.parse(json.replace(/^data: /u, "")), "result");
 };
+
+const callCodexTool = (servers: unknown, threadId: string, turnId: string) =>
+  askCodexGateway(servers, "tools/call", {
+    name: "linear_find",
+    arguments: { text: "spring" },
+    _meta: { threadId, "x-codex-turn-metadata": { thread_id: threadId, turn_id: turnId } },
+  });
 
 const methodsOf = (requests: ReadonlyArray<{ readonly method: string }>) =>
   requests.map(({ method }) => method).filter((method) => method.startsWith("thread/"));
@@ -854,7 +855,8 @@ describe("connected apps' tools in Codex", () => {
     const answers: Array<unknown> = [];
     const lookAlikes: Array<unknown> = [];
     const { adapter, loaded } = longLivedCodex(
-      async ({ threadId, turnId, send, question }) => {
+      async ({ threadId, turnId, send, listTools, question }) => {
+        await listTools();
         const meta = { codex_approval_kind: "mcp_tool_call", tool_name: "linear_find" };
         answers.push(await question("zeke_apps", meta));
         if (mode !== "full_access") {
@@ -910,6 +912,30 @@ describe("connected apps' tools in Codex", () => {
       call: { name: "mcp__zeke_apps__linear_find" },
     });
     expect(JSON.stringify(steps)).not.toContain("secret words");
+  });
+
+  it("are known by what the gateway gave, also once an app can't be reached", async () => {
+    const apps = makeApps(["linear_find"]);
+    const actions: Array<unknown> = [];
+    const { adapter } = longLivedCodex(async ({ listTools, question }) => {
+      const ask = async (tool_name: string) => {
+        const meta = { codex_approval_kind: "mcp_tool_call", tool_name };
+        actions.push(at(await question("zeke_gateway", meta), "action"));
+      };
+      await listTools();
+      apps.change(["notion_read"]);
+      await ask("notion_read");
+      await listTools();
+      apps.change([]);
+      await ask("linear_find");
+      await ask("notion_read");
+    });
+    const { input } = makeInput("codex", "supervised", { connectionTools: apps.bridge });
+    await (
+      await adapter.startRun(input)
+    ).done;
+    adapter.dispose?.();
+    expect(actions).toEqual(["decline", "accept", "accept"]);
   });
 
   it("keep a thread's address for its next run, and fork the thread when they change", async () => {

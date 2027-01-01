@@ -1047,7 +1047,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
   readonly signal: AbortSignal;
   readonly request: OpenCodePermissionRequestPayload;
   readonly studioMcpActive: boolean;
-  readonly gateway?: Pick<RunGateway, "name" | "toolNames"> | undefined;
+  readonly gateway?: Pick<RunGateway, "name" | "givenTools"> | undefined;
 }): Promise<"once" | "reject"> => {
   const { input, signal, request, studioMcpActive, gateway } = options;
   if (signal.aborted || input.abortSignal.aborted) {
@@ -1061,7 +1061,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
   if (
     gateway !== undefined &&
     namesOpenCodeGateway(request, gateway) &&
-    (await gateway.toolNames()).has(request.permission.slice(gateway.name.length + 1))
+    gateway.givenTools.has(request.permission.slice(gateway.name.length + 1))
   ) {
     return "once";
   }

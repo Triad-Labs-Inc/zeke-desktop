@@ -475,11 +475,16 @@ const startRun = async (
   const { steps, emitter } = recordSteps(input.emitter);
   const handle = await agent.adapter.startRun({ ...input, emitter, ...over });
   await until(() => agent.prompts() > promptsBefore || endings.length > 0);
+  await Promise.all(agent.registered.map(listTools));
   return { handle, asked, shown, endings, steps };
 };
 
-/** Calls the tool as an agent's MCP client would, but waits for ever. */
-const callTool = ({ url, token }: Registered) => {
+/** Asks the gateway as an agent's MCP client would, but waits for ever. */
+const askGateway = (
+  { url, token }: Registered,
+  method: string,
+  params: Readonly<Record<string, unknown>> = {},
+) => {
   const request = httpRequest(url, {
     method: "POST",
     headers: {
@@ -497,10 +502,14 @@ const callTool = ({ url, token }: Registered) => {
       response.on("end", () => resolve(text));
     });
   });
-  const params = { name: "linear_find", arguments: { text: "spring" } };
-  request.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params }));
+  request.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }));
   return { answer, giveUp: () => request.destroy() };
 };
+
+const callTool = (gateway: Registered) =>
+  askGateway(gateway, "tools/call", { name: "linear_find", arguments: { text: "spring" } });
+
+const listTools = (gateway: Registered) => askGateway(gateway, "tools/list").answer;
 
 const only = (registered: ReadonlyArray<Registered>): Registered => {
   expect(registered).toHaveLength(1);
@@ -655,6 +664,23 @@ describe.each(eachAgent)("connected apps in %s", (_name, makeAgent) => {
     expect(await agent.asks("zeke_gateway", "linear_find")).toBe("no");
     expect(await agent.asks(only(agent.registered).name, "delete_everything")).toBe("no");
     expect(run.asked).toHaveLength(2);
+    agent.endTurn("completes");
+    await run.handle.done;
+  });
+
+  it("knows each tool its gateway gave, also once the app can't be reached", async () => {
+    const agent = await makeAgent();
+    const apps = makeApps();
+    const run = await startRun(agent, { connectionTools: apps.tools });
+    const gateway = only(agent.registered);
+    apps.change(["notion_read"]);
+    expect(await agent.asks(gateway.name, "notion_read")).toBe("no");
+    expect(run.asked).toHaveLength(1);
+    await listTools(gateway);
+    apps.change([]);
+    expect(await agent.asks(gateway.name, "linear_find")).toBe("once");
+    expect(await agent.asks(gateway.name, "notion_read")).toBe("once");
+    expect(run.asked).toHaveLength(1);
     agent.endTurn("completes");
     await run.handle.done;
   });
@@ -1075,7 +1101,8 @@ describe("connected apps in Pi", () => {
     apps.change(["linear_find", "linear_new"]);
     await until(() => pi.tools.has("zeke_gateway_linear_new"));
     expect(pi.tools.get("zeke_gateway_linear_make")?.exposure).toBe("hidden");
-    expect(await pi.isAsked("zeke_gateway_linear_make")).toBe(true);
+    // The model may still hold it.
+    expect(await pi.isAsked("zeke_gateway_linear_make")).toBe(false);
     apps.calls[0]?.answer();
     expect(await answer).toMatchObject({ content: [{ type: "text", text: "found" }] });
 
