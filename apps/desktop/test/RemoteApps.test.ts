@@ -753,6 +753,35 @@ describe("calling a tool", () => {
     ),
   );
 
+  it.live("uses a token that can't be renewed until the app refuses it", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        world.keeper.put(id, signedInTo(world.app, { refreshToken: null, refreshAt: 0 }));
+        assert.strictEqual(errorOf(yield* call("echo")), "answered");
+        world.app.state.accessTokens.clear();
+        assert.strictEqual(errorOf(yield* call("echo")), "signed_out");
+        assert.strictEqual(world.app.count("POST /token"), 0);
+      }),
+    ),
+  );
+
+  it.live("keeps the outcome unknown when sending a lost read again was refused", () =>
+    signedInWorld((world) =>
+      Effect.gen(function* () {
+        let sent = 0;
+        world.app.state.intercept = (_request, response, body) => {
+          if (!body.includes("tools/call")) return false;
+          sent += 1;
+          if (sent === 1) response.destroy();
+          else response.writeHead(403).end();
+          return true;
+        };
+        assert.strictEqual(errorOf(yield* call("echo", "read")), "outcome_unknown");
+        assert.strictEqual(sent, 2);
+      }),
+    ),
+  );
+
   it.live("says that nothing was done when the app refused or was not reached", () =>
     signedInWorld((world) =>
       Effect.gen(function* () {

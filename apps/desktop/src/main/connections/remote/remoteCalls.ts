@@ -519,7 +519,11 @@ export const makeRemoteCalls = (options: {
       const isWorthAnother =
         ended.kind === "lost" || (ended.kind === "not_run" && ended.isSessionOver);
       if (mayRetry && isWorthAnother && !stopped.aborted) {
-        ended = yield* attempt;
+        const again = yield* attempt;
+        // That the second one never ran says nothing about the first.
+        if (ended.kind !== "lost" || again.kind !== "not_run") {
+          ended = again;
+        }
       }
       if (ended.kind === "answered" || ended.kind === "not_run") {
         return ended.response;

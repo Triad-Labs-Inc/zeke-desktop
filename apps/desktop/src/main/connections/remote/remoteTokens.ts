@@ -47,7 +47,11 @@ type Refused = { readonly token: string | null } | null;
 
 const isUsable = ({ oauth }: RemoteSignIn, refused: Refused, now: number) =>
   (refused === null || (oauth?.accessToken ?? null) !== refused.token) &&
-  (oauth === null || oauth.refreshAt === null || now < oauth.refreshAt);
+  (oauth === null ||
+    // One that can't be renewed is good until the app refuses it.
+    oauth.refreshToken === null ||
+    oauth.refreshAt === null ||
+    now < oauth.refreshAt);
 
 /** A sign-in counts only for the address it was made for, even if the connection has another by now. */
 export interface SignedInApp extends ConnectionRef {
