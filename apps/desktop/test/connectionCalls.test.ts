@@ -512,6 +512,40 @@ describe("asking the person", () => {
       await waitFor(async () => (await world.runOf(run.run.runId))?.status === "running");
     }));
 
+  it("goes on waiting too when saving that fails at first", () => {
+    let failures = 0;
+    return inWorld(
+      async (world) => {
+        const run = await world.startRun();
+        await askOne(world, run);
+        const own = askOwn(run);
+        const open = await world.questions(run.run.runId, 2);
+        const theirs = open.find(({ approvalId }) => approvalId === "own");
+        if (theirs === undefined) throw new Error("no approval");
+        await world.decide(theirs);
+        await own;
+        failures = 2;
+        run.input.emitter.emitApprovalSettled("own");
+        await waitFor(() => failures === 0);
+        await waitFor(
+          async () => (await world.runOf(run.run.runId))?.status === "waiting_approval",
+        );
+        expect(await world.questions(run.run.runId, 1)).toHaveLength(1);
+      },
+      {
+        overrideStore: ({ transitionRun }) => ({
+          transitionRun: (scope, input) => {
+            if (input.to !== "waiting_approval" || failures === 0) {
+              return transitionRun(scope, input);
+            }
+            failures -= 1;
+            return Effect.fail(busy);
+          },
+        }),
+      },
+    );
+  });
+
   it("goes on waiting too when that approval settles only on a second try", () => {
     let failures = 0;
     return inWorld(
@@ -1016,6 +1050,42 @@ describe("calls that end early", () => {
       },
       { overrideStore: () => ({ expireApproval: () => Effect.fail(busy) }) },
     ));
+
+  it.each(["listApprovals", "transitionRun"] as const)(
+    "lets the run complete with a question open though %s fails at first",
+    (operation) => {
+      let failures = 2;
+      const failing = <A, E>(isOne: boolean, work: Effect.Effect<A, E>) =>
+        Effect.suspend((): Effect.Effect<A, E | StudioStoreIOError> => {
+          if (!isOne || failures === 2) return work;
+          failures += 1;
+          return Effect.fail(busy);
+        });
+      return inWorld(
+        async (world) => {
+          const run = await world.startRun();
+          const { response } = await askOne(world, run);
+          failures = 0;
+          run.input.emitter.emitTerminal({ status: "completed" });
+          await expect(response).rejects.toThrow("run_completed");
+          await waitFor(async () => (await world.runOf(run.run.runId))?.finishedAt !== null);
+          expect((await world.runOf(run.run.runId))?.status).toBe("completed");
+          expect(failures).toBe(2);
+        },
+        {
+          overrideStore: ({ listApprovals, transitionRun }) => ({
+            listApprovals: (...args) =>
+              failing(operation === "listApprovals", listApprovals(...args)),
+            transitionRun: (scope, input) =>
+              failing(
+                operation === "transitionRun" && input.to === "running",
+                transitionRun(scope, input),
+              ),
+          }),
+        },
+      );
+    },
+  );
 
   it("doesn't let a run complete over an open approval of its harness", () =>
     inWorld(async (world) => {

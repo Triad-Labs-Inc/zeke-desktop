@@ -196,8 +196,8 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const emitStateChanged = () => notify({ kind: "state_changed", state: currentState() });
 
     /** Ends what a run asked connected apps for, with its open questions; every run's without `runId`. */
-    const endConnectionCalls = (runId?: string): ReadonlySet<string> => {
-      const ended = mainQuestions.end(runId);
+    const endConnectionCalls = (runId?: string): void => {
+      mainQuestions.end(runId);
       for (const [requestId, request] of Array.from(connectionRequests)) {
         if (runId !== undefined && request.runId !== runId) continue;
         connectionRequests.delete(requestId);
@@ -206,11 +206,11 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       for (const id of runId === undefined ? Array.from(activeRuns.keys()) : [runId]) {
         connectionHandler?.runEnded(id);
       }
-      return ended;
     };
 
     const completeRun = (runId: string) => {
       endConnectionCalls(runId);
+      mainQuestions.forget(runId);
       overflowedRuns.delete(runId);
       if (activeRuns.delete(runId)) {
         emitStateChanged();
@@ -306,13 +306,22 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       isStopped: isShuttingDownOrStopped,
       commit: (track, payload) =>
         runPromise(
-          commitRunPayload(
-            store,
-            track,
-            payload,
-            sessionPolicyProvider,
-            isPausedByLimit,
-            limitToSave,
+          (payload["_tag"] === "RunTerminal" && payload.status === "completed"
+            ? mainQuestions.beforeCompletion(track)
+            : Effect.succeed(true)
+          ).pipe(
+            Effect.flatMap((isReady) =>
+              isReady
+                ? commitRunPayload(
+                    store,
+                    track,
+                    payload,
+                    sessionPolicyProvider,
+                    isPausedByLimit,
+                    limitToSave,
+                  )
+                : Effect.succeed({ outcome: "retryable_error" as const }),
+            ),
           ),
         ),
       onCommitted: (track, payload, detail) => {
@@ -327,7 +336,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           ...(detail !== undefined ? { detail } : {}),
         });
         if (payload["_tag"] === "ApprovalSettled") {
-          void enqueueCommit(() => mainQuestions.afterSettled(track));
+          void mainQuestions.afterSettled(track);
         }
       },
       onPermanentError: (track, payload) => {
@@ -779,10 +788,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             }
           }
           if (track !== undefined && payloadToCommit["_tag"] === "RunTerminal") {
-            const ended = endConnectionCalls(track.runId);
-            if (payloadToCommit.status === "completed") {
-              await mainQuestions.beforeCompletion(track, ended);
-            }
+            endConnectionCalls(track.runId);
           }
           await ackTracker.commitRunEvent(messageEpoch, seq, track, payloadToCommit);
           return;
@@ -1051,6 +1057,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         await drainRunCalls();
         overflowedRuns.clear();
         ackTracker.clearAll();
+        mainQuestions.forget();
         await pgids.killAll();
 
         const remaining = Array.from(activeRuns.values());

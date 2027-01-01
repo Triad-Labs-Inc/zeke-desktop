@@ -6,10 +6,14 @@ import type {
   MainQuestionAnswer,
   SupervisedStudioEvent,
 } from "./runnerSupervisorTypes.ts";
-import { StudioInvalidTransitionError, type StudioStoreService } from "./store/StudioStore.ts";
+import {
+  StudioInvalidTransitionError,
+  StudioStoreIOError,
+  type StudioStoreService,
+} from "./store/StudioStore.ts";
 
-/** Before each new try to close a question's row. After the last, the end of the run does it. */
-const closeAgainAfterMillis = [50, 500, 5_000, 30_000];
+/** Before each new try to save what a question changed. After the last, the end of the run does it. */
+const tryAgainAfterMillis = [50, 500, 5_000, 30_000];
 
 /**
  * Questions that main asks the person for a run, about calls it holds back itself. They are
@@ -31,6 +35,8 @@ export const makeRunnerMainQuestions = (deps: {
     string,
     { readonly track: ActiveRunTrack; readonly answer: Deferred.Deferred<MainQuestionAnswer> }
   >();
+  /** Questions of runs that are ending, by the run, until it is saved that it is over. */
+  const letGo = new Map<string, string>();
 
   const isOpen = (approvalId: string): boolean => {
     const question = open.get(approvalId);
@@ -100,7 +106,7 @@ export const makeRunnerMainQuestions = (deps: {
   const closeInTurn = async (
     approvalId: string,
     track: ActiveRunTrack,
-    waits: ReadonlyArray<number> = closeAgainAfterMillis,
+    waits: ReadonlyArray<number> = tryAgainAfterMillis,
   ): Promise<void> => {
     await enqueueCommit(async () => {
       // Gone when its run ended first.
@@ -117,6 +123,43 @@ export const makeRunnerMainQuestions = (deps: {
       }
     });
   };
+
+  /** An approval of the harness that settles sets the run to work, though main may still ask. */
+  const afterSettled = (
+    track: ActiveRunTrack,
+    waits: ReadonlyArray<number> = tryAgainAfterMillis,
+  ): Promise<void> =>
+    enqueueCommit(async () => {
+      const { scope, chatId, runId } = track;
+      const isAsking = Array.from(open).some(
+        ([approvalId, question]) => question.track.runId === runId && isOpen(approvalId),
+      );
+      if (!isAsking) return;
+      try {
+        const run = await runPromise(
+          store.listApprovals(scope, { runId, pendingOnly: true }).pipe(
+            Effect.flatMap((approvals) =>
+              approvals.some(({ approvalId }) => isOpen(approvalId))
+                ? store.transitionRun(scope, { runId, to: "waiting_approval" })
+                : Effect.succeed(undefined),
+            ),
+            Effect.catchIf(
+              (error) => error instanceof StudioInvalidTransitionError,
+              () => Effect.succeed(undefined),
+            ),
+          ),
+        );
+        if (run !== undefined) {
+          notify({ kind: "committed", scope, chatId, runId, detail: { kind: "run_updated", run } });
+        }
+      } catch (error) {
+        const [wait, ...later] = waits;
+        if (wait !== undefined) {
+          setTimeout(() => void afterSettled(track, later), wait).unref();
+        }
+        throw error;
+      }
+    });
 
   return {
     ask: (
@@ -155,55 +198,42 @@ export const makeRunnerMainQuestions = (deps: {
       return question !== undefined && Deferred.doneUnsafe(question.answer, Effect.succeed(answer));
     },
 
-    /** Lets go of a run's questions, or of all, and says which. */
-    end: (runId?: string): ReadonlySet<string> => {
-      const ended = new Set<string>();
+    /** Lets go of a run's questions, or of all. */
+    end: (runId?: string): void => {
       for (const [approvalId, { track, answer }] of Array.from(open)) {
         if (runId !== undefined && track.runId !== runId) continue;
         open.delete(approvalId);
-        ended.add(approvalId);
+        letGo.set(approvalId, track.runId);
         Deferred.doneUnsafe(answer, Effect.succeed("ended"));
       }
-      return ended;
     },
 
     /**
      * A run that waits for the person can't complete. When it waited only for questions that
-     * just `ended`, its agent has moved on; an approval of the harness still holds it back.
+     * `end` let go of, its agent has moved on; an approval of the harness still holds it back.
+     * Part of saving that it completed: `false` when the store failed and both must be tried again.
      */
-    beforeCompletion: async (
-      { scope, runId }: ActiveRunTrack,
-      ended: ReadonlySet<string>,
-    ): Promise<void> => {
-      if (ended.size === 0) return;
-      await runPromise(
-        store.listApprovals(scope, { runId, pendingOnly: true }).pipe(
+    beforeCompletion: ({ scope, runId }: ActiveRunTrack): Effect.Effect<boolean> =>
+      Effect.suspend(() => {
+        if (!Array.from(letGo.values()).includes(runId)) return Effect.succeed(true);
+        return store.listApprovals(scope, { runId, pendingOnly: true }).pipe(
           Effect.flatMap((approvals) =>
-            approvals.every(({ approvalId }) => ended.has(approvalId))
+            approvals.every(({ approvalId }) => letGo.has(approvalId))
               ? store.transitionRun(scope, { runId, to: "running" })
               : Effect.void,
           ),
-          Effect.ignore,
-        ),
-      );
-    },
+          Effect.as(true),
+          Effect.catch((error) => Effect.succeed(!(error instanceof StudioStoreIOError))),
+        );
+      }),
 
-    /** An approval of the harness that settles sets the run to work, though main may still ask. */
-    afterSettled: async (track: ActiveRunTrack): Promise<void> => {
-      const { scope, chatId, runId } = track;
-      const run = await runPromise(
-        store.listApprovals(scope, { runId, pendingOnly: true }).pipe(
-          Effect.flatMap((approvals) =>
-            approvals.some(({ approvalId }) => isOpen(approvalId))
-              ? store.transitionRun(scope, { runId, to: "waiting_approval" })
-              : Effect.succeed(undefined),
-          ),
-          Effect.orElseSucceed(() => undefined),
-        ),
-      );
-      if (run !== undefined) {
-        notify({ kind: "committed", scope, chatId, runId, detail: { kind: "run_updated", run } });
+    /** The run is over, and that is saved; or all are. */
+    forget: (runId?: string): void => {
+      for (const [approvalId, of] of Array.from(letGo)) {
+        if (runId === undefined || of === runId) letGo.delete(approvalId);
       }
     },
+
+    afterSettled,
   };
 };
