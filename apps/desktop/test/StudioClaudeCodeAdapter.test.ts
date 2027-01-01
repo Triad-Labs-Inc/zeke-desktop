@@ -564,7 +564,7 @@ describe("Claude Code SDK Adapter", () => {
     const adapter = makeClaudeCodeAdapter({
       discoveryDeps: readyClaudeDeps(),
       queryRunner: ({ prompt, options }) => {
-        calls.push({ prompt, resume: options.resume });
+        calls.push({ prompt: typeof prompt === "string" ? prompt : "", resume: options.resume });
         if (options.resume === "missing-native-ref") {
           return (async function* () {
             yield {
@@ -862,6 +862,12 @@ describe("Claude Code SDK Adapter", () => {
         outgoing.push(decoded);
         if (decoded.payload["_tag"] === "RunTerminal") {
           doneDeferred.resolve();
+        }
+        if (decoded.payload["_tag"] === "connection_catalog_request") {
+          const { requestId, runId } = decoded.payload;
+          const catalog = { tools: [], notice: null };
+          const payload = { _tag: "connection_catalog_response", requestId, runId, catalog };
+          sendMain({ protocolVersion: 1, epoch: 1, seq: 4, payload });
         }
       },
       onMessage: (handler) => {

@@ -23,6 +23,11 @@ import {
 } from "./cliDiscovery.ts";
 import { sharedAgentServerId } from "../../studio/sharedAgentServers.ts";
 import {
+  type CodexConnectionGateway,
+  readCodexConnectionOffer,
+  serveCodexConnections,
+} from "./codexConnectionGateway.ts";
+import {
   codexAccountProbeTimeoutMillis,
   codexDidNotAnswer,
   probeCodexAccount,
@@ -53,7 +58,11 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
-import { codexConfigWithoutOwnSetup, readOnlyCodexPolicy } from "./codexReadOnly.ts";
+import {
+  codexConfigWithoutOwnSetup,
+  readOnlyCodexPolicy,
+  withCodexConfig,
+} from "./codexReadOnly.ts";
 import { hasStudioTools, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   startStudioDocumentMcpHttpServer,
@@ -152,12 +161,19 @@ interface PooledCodexServer {
    * thread's server stays open, for Codex will only ever call this same address.
    */
   readonly toolServers: Map<string, StudioDocumentMcpHttpServerHandle>;
+  /** The same for the gateway to the person's connected apps, from a thread's first turn on. */
+  readonly connectionGateways: Map<string, CodexConnectionGateway>;
   /** The config each thread this daemon loaded was opened with (`threadConfigKeyOf`). */
   readonly threadConfigs: Map<string, string>;
 }
 
-const threadConfigKeyOf = (config: Readonly<Record<string, unknown>> | undefined): string =>
-  canonicalJsonStringify(config ?? null);
+const threadConfigKeyOf = (
+  config: Readonly<Record<string, unknown>> | undefined,
+  connectionsKey: string | undefined,
+): string => canonicalJsonStringify([config ?? null, connectionsKey ?? null]);
+
+/** Of a thread that Codex may or may not have loaded: no config has this key, so it is forked. */
+const unknownThreadConfig = "unknown";
 
 interface PoolEntry {
   readonly canonicalCodexHome: string;
@@ -244,6 +260,10 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         void toolServer.close().catch(() => undefined);
       }
       server.toolServers.clear();
+      for (const gateway of server.connectionGateways.values()) {
+        void gateway.handle.close().catch(() => undefined);
+      }
+      server.connectionGateways.clear();
       resolveRetire();
     }
   };
@@ -327,6 +347,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         poolEntry: entryRef,
         retirePromise: undefined,
         toolServers: new Map(),
+        connectionGateways: new Map(),
         threadConfigs: new Map(),
       };
       serverInstance = server;
@@ -842,6 +863,12 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         resolveTurnStartSettled = resolve;
       });
       let docMcpServer: StudioDocumentMcpHttpServerHandle | undefined;
+      let connectionGateway: CodexConnectionGateway | undefined;
+      const endConnections = () => {
+        if (input.connectionTools !== undefined) {
+          connectionGateway?.handle.endRun(input.connectionTools);
+        }
+      };
       let cancelPromise: Promise<void> | undefined;
       let terminalEmitted = false;
 
@@ -865,6 +892,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           cancelController.abort("cancelled");
         }
         docMcpServer?.endRun(input);
+        endConnections();
         cancelPromise = (async () => {
           // Await any in-flight `turn/start` gate first so either `done` completes the
           // pre-ack interrupt/retire path OR `confirmTurnId` populates `activeController.turnId`
@@ -995,12 +1023,49 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             threadConfig = held.value.config;
           }
 
+          const resumedGateway =
+            input.nativeSessionRef === null
+              ? undefined
+              : server.connectionGateways.get(input.nativeSessionRef);
+          const racedOffer = await raceWithAbort(
+            readCodexConnectionOffer(server.transport, input, rpcTimeoutMillis, resumedGateway),
+            cancelController.signal,
+          );
+          if (racedOffer.aborted || isCancelled()) {
+            emitTerminalOnce({ status: "cancelled" });
+            return;
+          }
+          const offer = racedOffer.value;
+
           const loadedConfig =
             input.nativeSessionRef === null
               ? undefined
               : server.threadConfigs.get(input.nativeSessionRef);
-          const threadConfigKey = threadConfigKeyOf(threadConfig);
-          const reopen = loadedConfig !== undefined && loadedConfig !== threadConfigKey;
+          const threadConfigKey = threadConfigKeyOf(threadConfig, offer?.key);
+          const reopen =
+            loadedConfig !== undefined &&
+            (loadedConfig !== threadConfigKey ||
+              // Closed when the thread was forked; Codex still has the old address.
+              (offer !== undefined && resumedGateway === undefined));
+
+          if (offer !== undefined) {
+            connectionGateway = await serveCodexConnections(
+              offer,
+              reopen ? undefined : resumedGateway,
+              {
+                signal: cancelController.signal,
+                refusalFor: async (meta) => {
+                  await turnStartSettled;
+                  return codexToolCallRefusal(
+                    meta,
+                    activeController?.threadId ?? "",
+                    activeController?.turnId,
+                  );
+                },
+              },
+            );
+            threadConfig = withCodexConfig(threadConfig ?? {}, connectionGateway.config);
+          }
 
           if (hasStudioTools(input) && input.nativeSessionRef !== null) {
             const resumedId = input.nativeSessionRef;
@@ -1031,6 +1096,14 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
                   docMcpServer.token,
                 )
               : undefined;
+          if (input.nativeSessionRef !== null && loadedConfig === undefined) {
+            // A run that is stopped while Codex loads the thread may leave it with that run's config
+            // all the same. A gateway that came with it is closed by then, at an address Codex keeps.
+            server.threadConfigs.set(
+              input.nativeSessionRef,
+              offer === undefined ? threadConfigKey : unknownThreadConfig,
+            );
+          }
           const opened = await openOrResumeCodexThread({
             transport: server.transport,
             input,
@@ -1087,6 +1160,19 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             return;
           }
 
+          // Only now is the thread the one in use: a run that ends before leaves the old one its
+          // gateway, and its own is closed below.
+          if (connectionGateway !== undefined && server.retirePromise === undefined) {
+            server.connectionGateways.set(opened.threadId, connectionGateway);
+          }
+          if (resumedGateway !== undefined && opened.threadId !== input.nativeSessionRef) {
+            // Nobody goes on with the old thread, whose sub-agents were refused anyway.
+            server.connectionGateways.delete(input.nativeSessionRef ?? "");
+            if (resumedGateway !== connectionGateway) {
+              await resumedGateway.handle.close().catch(() => undefined);
+            }
+          }
+
           const effectivePrompt = resolveEffectivePrompt(input, opened.fellBackToFreshSession);
           const resolvedOptions = resolveCodexTurnOptions({
             modelId: input.target.model,
@@ -1129,6 +1215,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             isUserCancelled: isCancelled,
             fileChangePathsByItemId: new Map(),
             streamedAgentMessageIds: new Set(),
+            connections: offer,
             hasUnkeyedAgentDelta: false,
             turnId: undefined,
             settled: false,
@@ -1351,6 +1438,13 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         } finally {
           input.abortSignal.removeEventListener("abort", onOuterAbort);
           docMcpServer?.endRun(input);
+          endConnections();
+          if (
+            connectionGateway !== undefined &&
+            ![...(activeServer?.connectionGateways.values() ?? [])].includes(connectionGateway)
+          ) {
+            await connectionGateway.handle.close().catch(() => undefined);
+          }
           if (
             docMcpServer !== undefined &&
             ![...(activeServer?.toolServers.values() ?? [])].includes(docMcpServer)

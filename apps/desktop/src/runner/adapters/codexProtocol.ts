@@ -820,9 +820,20 @@ export const validateCodexAdditionalPermissions = (
   return { ok: true };
 };
 
+/** A step that is a call to one of the person's connected apps, by its server's name. */
+const isCodexGatewayCall = (
+  item: Record<string, unknown>,
+  gatewayName: string | undefined,
+): item is Record<string, unknown> & { readonly tool: string } =>
+  gatewayName !== undefined &&
+  item.type === "mcpToolCall" &&
+  item.server === gatewayName &&
+  typeof item.tool === "string";
+
 export const mapCodexItemActivity = (
   item: Record<string, unknown>,
   status: "running" | "completed" | "failed",
+  gatewayName?: string,
 ): StudioActivityItem | null => {
   const itemType = typeof item.type === "string" ? item.type.trim() : "";
   if (itemType === "agentMessage" || itemType === "userMessage" || itemType.length === 0) {
@@ -868,6 +879,8 @@ export const mapCodexItemActivity = (
   } else if (itemType === "webSearch") {
     const query = typeof item.query === "string" ? item.query.trim() : "";
     rawTitle = query.length > 0 ? `WebSearch · ${firstSingleLine(query)}` : "Searching the web";
+  } else if (isCodexGatewayCall(item, gatewayName)) {
+    rawTitle = item.tool;
   }
 
   const itemStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
@@ -893,12 +906,18 @@ export const mapCodexItemActivity = (
 };
 
 /** The call a step stands for, when it is one to a tool Studio gave this thread, either way it does. */
-export const codexToolCallOf = (item: Record<string, unknown>): AdapterToolCall | undefined =>
-  typeof item.tool === "string" &&
-  (item.type === "dynamicToolCall" ||
-    (item.type === "mcpToolCall" && item.server === studioDocumentMcpServerName))
+export const codexToolCallOf = (
+  item: Record<string, unknown>,
+  gatewayName?: string,
+): AdapterToolCall | undefined => {
+  // By its whole name, as an app can name a tool like one of Zeke's. Its arguments stay out.
+  if (isCodexGatewayCall(item, gatewayName)) return { name: `mcp__${gatewayName}__${item.tool}` };
+  return typeof item.tool === "string" &&
+    (item.type === "dynamicToolCall" ||
+      (item.type === "mcpToolCall" && item.server === studioDocumentMcpServerName))
     ? { name: item.tool, input: item.arguments }
     : undefined;
+};
 
 const authErrorPattern =
   /unauthorized|not logged in|login required|authentication[_\s-]?failed|auth(?:entication)?\s+(?:expired|invalid|required)|token\s+expired|signed\s*out|re-?authenticate|invalid\s+api\s+key|\b401\b/i;
@@ -989,12 +1008,14 @@ export const buildCodexMcpServerConfig = (
   serverName: string,
   url: string,
   token: string,
+  more: Readonly<Record<string, unknown>> = {},
 ): Readonly<Record<string, unknown>> => ({
   mcp_servers: {
     [serverName]: {
       url,
       http_headers: { Authorization: `Bearer ${token}` },
       default_tools_approval_mode: "approve",
+      ...more,
     },
   },
 });

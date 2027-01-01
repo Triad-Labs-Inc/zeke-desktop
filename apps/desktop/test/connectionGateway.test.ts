@@ -2,10 +2,17 @@ import type { ConnectionCatalog, ConnectionToolResponse } from "@zeke/shared";
 import { request as httpRequest } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  type CodexConnectionGateway,
+  readCodexConnectionOffer,
+  serveCodexConnections,
+} from "../src/runner/adapters/codexConnectionGateway.ts";
+import {
   type ConnectionGatewayHandle,
+  freeGatewayName,
   startConnectionGateway,
 } from "../src/runner/connections/connectionGateway.ts";
 import type { AdapterConnectionToolsBridge } from "../src/runner/HarnessAdapter.ts";
+import { makeCodexRunInput } from "./studioCodexTestHelpers.ts";
 import { waitFor } from "./studioRunnerTestHelpers.ts";
 
 const open: Array<ConnectionGatewayHandle> = [];
@@ -446,5 +453,60 @@ describe("an address that serves several runs", () => {
     stop.abort();
     expect(await (await post(gateway, callOf(2))).text()).toContain("no longer active");
     expect(calls).toHaveLength(1);
+  });
+});
+
+/** The tools Codex gets as it loads a thread with this gateway. */
+const toolsAt = async ({ handle }: CodexConnectionGateway) => {
+  const answer: unknown = await (await post(handle, { id: 1, method: "tools/list" })).json();
+  return JSON.stringify(answer).match(/linear_\w+/gu);
+};
+
+describe("the tools of a Codex thread", () => {
+  it("are those its key was made from, also for the thread's next run", async () => {
+    const transport = { request: async () => ({ config: {} }) };
+    const options = { signal: new AbortController().signal, refusalFor: async () => null };
+    const none = { tools: [], notice: null };
+    const offerOf = async (
+      { bridge }: ReturnType<typeof makeBridge>,
+      current?: CodexConnectionGateway,
+    ) => {
+      const input = { ...makeCodexRunInput({ workDir: "/tmp" }), connectionTools: bridge };
+      const offer = await readCodexConnectionOffer(transport, input, 1_000, current);
+      if (offer === undefined) throw new Error("no offer");
+      return offer;
+    };
+
+    const first = makeBridge(["linear_find", "linear_create"]);
+    const firstOffer = await offerOf(first);
+    const gateway = await serveCodexConnections(firstOffer, undefined, options);
+    open.push(gateway.handle);
+    first.change(none);
+    expect(await toolsAt(gateway)).toEqual(["linear_find", "linear_create"]);
+
+    const second = makeBridge(["linear_find", "linear_create"]);
+    const secondOffer = await offerOf(second, gateway);
+    expect(secondOffer.key).toBe(firstOffer.key);
+    expect(await serveCodexConnections(secondOffer, gateway, options)).toBe(gateway);
+    second.change(none);
+    expect(await toolsAt(gateway)).toEqual(["linear_find", "linear_create"]);
+    gateway.handle.endRun(second.bridge);
+    expect(await toolsAt(gateway)).toEqual(["linear_find", "linear_create"]);
+
+    // A change meanwhile is the next run's to see, which then has another key.
+    second.change({ tools: secondOffer.tools.slice(0, 1), notice: null });
+    expect((await offerOf(second, gateway)).key).not.toBe(firstOffer.key);
+  });
+});
+
+describe("the gateway's name", () => {
+  it("is never one that an agent could write like a server the person has", () => {
+    expect(freeGatewayName([])).toBe("zeke_gateway");
+    expect(freeGatewayName(["linear", "zeke"])).toBe("zeke_gateway");
+    for (const theirs of ["zeke_gateway", "Zeke-Gateway", "zeke.gateway", "zeke_gateway__x"]) {
+      expect(freeGatewayName([theirs])).toBe("zeke_apps");
+    }
+    expect(freeGatewayName(["zeke_gateway", "zeke-apps"])).toBe("zeke_apps_2");
+    expect(freeGatewayName(undefined)).toMatch(/^zeke_[0-9a-f]{7}$/u);
   });
 });
