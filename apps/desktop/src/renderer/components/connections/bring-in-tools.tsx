@@ -108,7 +108,11 @@ export function BringInTools({
   /** Opens the form for one that needs something first, with all that was safe to take. */
   onAdd: (start: AddStart) => void;
   /** Starts the sign-in to an app in Zeke's directory. */
-  onConnectListed: (appId: string, opener: HTMLElement, from: FromSetup) => void;
+  onConnectListed: (
+    app: { readonly appId: string; readonly isReadOnly: boolean },
+    opener: HTMLElement,
+    from: FromSetup,
+  ) => void;
   onOpenConnection: (connectionId: string) => void;
   onBack: () => void;
 }) {
@@ -266,8 +270,8 @@ export function BringInTools({
         <RowsCard>
           <FactRow
             icon={CheckIcon}
-            title="Nothing to bring in"
-            detail="Your agents have no tools of their own on this computer."
+            title="Nothing to bring in to your projects"
+            detail="Your agents have no tools set up for them on this computer."
           />
         </RowsCard>
       ) : null}
@@ -533,10 +537,14 @@ function StayingRow({
   onlyIn: OnlyIn | null;
   isDisabled: boolean;
   onAdd: (start: AddStart) => void;
-  onConnectListed: (appId: string, opener: HTMLElement, from: FromSetup) => void;
+  onConnectListed: (
+    app: { readonly appId: string; readonly isReadOnly: boolean },
+    opener: HTMLElement,
+    from: FromSetup,
+  ) => void;
   onOpenConnection: (connectionId: string) => void;
 }) {
-  const { candidateId, name, appId, server } = candidate;
+  const { candidateId, name, appId, isReadOnly, server } = candidate;
   const row = (icon: typeof XIcon, detail: string, end: ReactNode, namesAgent: boolean) => (
     <li>
       <FactRow
@@ -560,7 +568,7 @@ function StayingRow({
           aria-label={`Connect ${name}`}
           onClick={(event) => {
             if (appId !== null) {
-              onConnectListed(appId, event.currentTarget, { candidateId, onlyIn });
+              onConnectListed({ appId, isReadOnly }, event.currentTarget, { candidateId, onlyIn });
             } else if (server["_tag"] === "remote") {
               onAdd({ way: "link", link: server.url ?? "", candidateId, onlyIn });
             }

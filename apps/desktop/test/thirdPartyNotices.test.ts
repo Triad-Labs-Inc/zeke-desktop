@@ -93,4 +93,16 @@ describe("the third-party notices", () => {
     expect(printed.match(/Same/g)).toHaveLength(1);
     expect(printed).toContain("c 1.0.0 (MIT)\n\nOther\n");
   });
+
+  it("says what makers ask for the use of their marks", () => {
+    const printed = thirdPartyNoticesText([]);
+    for (const words of [
+      "Airtable and the Airtable trademark are registered trademarks of Formagrid Inc dba Airtable.",
+      "ClickUp is a trademark and service mark of Mango Technologies, Inc. DBA ClickUp, registered in the U.S. and in other countries.",
+      "The Intercom name and logos are the trademarks or service marks of Intercom, Inc. or its affiliates in the U.S. and other countries.",
+      "Vercel, the Vercel design, Next.js and related marks, designs and logos are trademarks or registered trademarks of Vercel, Inc. or its affiliates in the US and other countries.",
+    ]) {
+      expect(printed).toContain(words);
+    }
+  });
 });

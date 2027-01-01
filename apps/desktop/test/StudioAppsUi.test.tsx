@@ -1214,7 +1214,8 @@ describe("an app's question", () => {
       ],
     });
     const card = await question();
-    expect(card.querySelector("img, a")).toBeNull();
+    // The app's own logo is the only picture.
+    expect(card.querySelector("img[src=x], img[onerror], a")).toBeNull();
     expect(within(card).getByText("pay[U+202E]evil[U+200B]co")).toBeTruthy();
     expect(card.textContent).not.toContain("x".repeat(300));
     const more = within(card).getByRole("button", { name: "Show all 5,000 characters" });
@@ -1650,7 +1651,7 @@ describe("what a thread keeps of its apps", () => {
   it("keeps the answers, and what happened with nobody asked", async () => {
     const approved = askToCreate({ status: "settled", decision: "approved" });
     const letGo = { ...approved, approvalId: "let-go", decisionNote: connectionLetGo };
-    const { user } = await openThread(
+    const { zeke, user } = await openThread(
       {
         runs: done,
         approvals: [
@@ -1671,6 +1672,7 @@ describe("what a thread keeps of its apps", () => {
             didInApp({ title: "Delete comment", outcome: "blocked", isBlockedNow: true }),
           ],
         }),
+        connections: { readConnection: () => answered(connected[0]!) },
       },
     );
     const kept = await screen.findByRole("list", { name: "Answered requests" });
@@ -1687,6 +1689,10 @@ describe("what a thread keeps of its apps", () => {
     expect(alone.textContent).not.toContain("List issues");
     await user.click(within(alone).getByRole("button", { name: /^Change what agents may do/ }));
     expect(await screen.findByRole("heading", { level: 1, name: "Linear" })).toBeTruthy();
+    // Nobody sees suggestions there, so nothing was looked through for them.
+    expect(zeke.connectionCalls.some(({ name }) => name === "getConnectionSuggestions")).toBe(
+      false,
+    );
   });
 
   it("says that a lost answer may or may not have happened", async () => {

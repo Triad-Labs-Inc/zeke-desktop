@@ -250,7 +250,11 @@ export const makeOutside = () => {
             state.activity.set(activityId, { ...entry, outcome, finishedAt, details });
         }),
     },
-    workspaces: { opened: () => Effect.void, closing: () => Effect.void },
+    workspaces: {
+      opened: () => Effect.void,
+      closing: () => Effect.void,
+      inOpen: (_, work) => work,
+    },
   };
   /** Changes an app as the person does in Settings, and tells whoever follows. */
   const change = (connectionId: string, more: Partial<ConnectedApp> | null) => {

@@ -1,5 +1,5 @@
 import type { ConnectionStatus, ConnectionToolState, ConnectionView } from "@zeke/shared";
-import type { DirectoryApp } from "../../connectionDirectory.ts";
+import type { DirectoryApp } from "../../connectionDirectory/directoryApp.ts";
 import type { SeenTool } from "../../connectionsIpc.ts";
 import type { Connection, ConnectionCatalogTool } from "./ConnectionStore.ts";
 import { canAgentsTake, fingerprintOfTool } from "./connectionTools.ts";

@@ -108,6 +108,8 @@ export interface ConnectionImportCandidate {
   readonly existing: { readonly connectionId: string; readonly isInWorkspace: boolean } | null;
   /** The entry in Zeke's directory with exactly this address. */
   readonly appId: string | null;
+  /** That address is the one where the app itself refuses changes. */
+  readonly isReadOnly: boolean;
   /** Whether `bringInFromAgents` takes it as it is. */
   readonly canImport: boolean;
 }

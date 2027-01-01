@@ -1,0 +1,226 @@
+import { awaitingCheck, type DirectoryApp, sorted } from "./directoryApp.ts";
+
+const readOn = "2026-12-31";
+const category = "Customers";
+
+const stripe: DirectoryApp = {
+  appId: "stripe",
+  name: "Stripe",
+  maker: "Stripe",
+  url: "https://mcp.stripe.com",
+  state: awaitingCheck,
+  source: { urls: ["https://docs.stripe.com/mcp"], readOn },
+  category,
+  summary: "Payments, customers and refunds",
+  about:
+    "Your agents can look up a payment and the customer behind it, and tell you what happened.",
+  thing: "A payment",
+  words: ["payments", "refunds", "invoices", "subscriptions", "charges", "billing", "payouts"],
+  topics: {
+    read: "payments, customers, balances and Stripe’s documentation",
+  },
+  tryAsking: ["“Why did this customer’s payment fail?”", "“Which refunds did we make this week?”"],
+  // `stripe_api_write`, which can refund, and its Treasury tools move money. They, its
+  // company-forming one and `stripe_analytics`, which runs SQL that Stripe doesn't say only
+  // reads, are left out on purpose: unknown, they stay blocked until the person looks at them.
+  tools: [
+    ...sorted("read", {
+      stripe_api_search: "Find what Stripe can do",
+      stripe_api_details: "Read how one part of Stripe works",
+      stripe_api_read: "Look up payments, customers and more",
+      get_stripe_account_info: "Read your account’s details",
+      stripe_directory_search: "Search businesses on Stripe",
+      get_balance_summary: "Read your balance",
+      search_stripe_documentation: "Search Stripe’s documentation",
+      stripe_implementation_planner: "Plan how to use Stripe",
+    }),
+    ...sorted("write", { send_stripe_feedback: "Send feedback to Stripe" }),
+  ],
+  links: ["dashboard.stripe.com"],
+  packages: {
+    names: [
+      "stripe",
+      "@stripe/stripe-js",
+      "@stripe/react-stripe-js",
+      "@stripe/stripe-react-native",
+      "stripe/stripe-php",
+      "github.com/stripe/stripe-go",
+    ],
+    says: "takes its payments with Stripe",
+  },
+};
+
+const intercom: DirectoryApp = {
+  appId: "intercom",
+  name: "Intercom",
+  maker: "Intercom",
+  // Workspaces hosted in the EU have mcp.eu.intercom.com; those in Australia have none.
+  url: "https://mcp.intercom.com/mcp",
+  state: awaitingCheck,
+  source: { urls: ["https://developers.intercom.com/docs/guides/mcp"], readOn },
+  category,
+  summary: "Conversations and contacts",
+  about: "Your agents can read what customers wrote, and who they are.",
+  thing: "A conversation",
+  // Customers ask for refunds there: board "Search by purpose" lists it for "refund".
+  words: [
+    "support",
+    "help desk",
+    "customers",
+    "tickets",
+    "inbox",
+    "chats",
+    "help articles",
+    "complaints",
+    "refund requests",
+  ],
+  topics: { read: "conversations, contacts, companies and help articles" },
+  tryAsking: [
+    "“What are customers saying about the new checkout?”",
+    "“Draft a help article from these answers.”",
+  ],
+  tools: [
+    ...sorted("read", {
+      search: "Search Intercom",
+      fetch: "Read a search result",
+      search_conversations: "Search conversations",
+      get_conversation: "Read a conversation",
+      search_contacts: "Search contacts",
+      get_contact: "Read a contact",
+      list_companies: "List companies",
+      get_company: "Read a company",
+      list_articles: "List help articles",
+      search_articles: "Search help articles",
+      get_article: "Read a help article",
+      list_audiences: "List audiences",
+      list_admins: "List teammates",
+      list_teams: "List teams",
+      get_operator_response: "Read Operator’s answer",
+      get_proposal_details: "Read a proposed change",
+    }),
+    ...sorted("write", {
+      create_article: "Create a help article",
+      update_article: "Edit a help article",
+      add_internal_note: "Add a note for your team",
+      update_conversation: "Change a conversation",
+      send_operator_message: "Ask Operator",
+      reject_proposals: "Reject proposed changes",
+      submit_mcp_feedback: "Send feedback to Intercom",
+    }),
+    // What a proposal does is only in the proposal, so it may delete.
+    ...sorted("delete", { apply_proposals: "Carry out proposed changes" }),
+  ],
+  trademark:
+    "The Intercom name and logos are the trademarks or service marks of Intercom, Inc. or its affiliates in the U.S. and other countries.",
+  links: ["app.intercom.com"],
+  packages: {
+    names: ["@intercom/messenger-js-sdk", "react-use-intercom", "intercom-client"],
+    says: "talks to its customers with Intercom",
+  },
+};
+
+const attio: DirectoryApp = {
+  appId: "attio",
+  name: "Attio",
+  maker: "Attio",
+  url: "https://mcp.attio.com/mcp",
+  state: awaitingCheck,
+  source: { urls: ["https://docs.attio.com/mcp/overview"], readOn },
+  category,
+  summary: "People, companies and deals",
+  about: "Your agents can look up a person, a company or a deal, and keep them up to date.",
+  thing: "A record",
+  words: ["crm", "sales", "contacts", "customers", "leads", "pipeline", "accounts"],
+  topics: {
+    read: "records, lists, notes, emails, meetings and more",
+    delete: "views, comments, tasks and merged records",
+  },
+  tryAsking: ["“Who do we know at this company?”", "“Which deals went quiet this month?”"],
+  tools: [
+    ...sorted("read", {
+      "list-objects": "List kinds of records",
+      "search-records": "Search records",
+      "list-records": "List records",
+      "get-records-by-ids": "Read records",
+      "list-attribute-definitions": "List a record’s fields",
+      "list-activities": "List activities",
+      "list-activity-attribute-definitions": "List an activity’s fields",
+      "list-activity-records": "Read what was logged",
+      "list-lists": "List your lists",
+      "list-list-attribute-definitions": "List a list’s fields",
+      "list-records-in-list": "Read a list",
+      "list-views": "List views",
+      "get-view": "Read a view",
+      "list-comments": "Read comments",
+      "list-comment-replies": "Read replies",
+      "search-notes-by-metadata": "Find notes",
+      "semantic-search-notes": "Search notes by topic",
+      "get-note-body": "Read a note",
+      "list-tasks": "List tasks",
+      "search-meetings": "Search meetings",
+      "search-call-recordings-by-metadata": "Find call recordings",
+      "semantic-search-call-recordings": "Search calls by topic",
+      "get-call-recording": "Read a call’s transcript",
+      "search-emails-by-metadata": "Find emails",
+      "semantic-search-emails": "Search emails by topic",
+      "get-email-content": "Read an email",
+      "list-workspace-members": "List members",
+      "list-workspace-teams": "List teams",
+      "run-basic-report": "Run a report",
+      "query-particle-sql": "Look up data with SQL",
+    }),
+    ...sorted("write", {
+      "create-record": "Create a record",
+      "upsert-record": "Create or update a record",
+      "update-record": "Update a record",
+      "create-activity-record": "Log an activity",
+      "update-activity-record": "Change a logged activity",
+      "upsert-activity-record": "Log or change an activity",
+      "add-record-to-list": "Add a record to a list",
+      "update-list": "Change a list",
+      "update-list-entry-by-id": "Change a list entry",
+      "update-list-entry-by-record-id": "Change a record’s list entry",
+      "update-data-model": "Change fields and kinds of records",
+      "create-view": "Create a view",
+      "update-view": "Change a view",
+      "create-comment": "Write a comment",
+      "create-note": "Write a note",
+      "update-note": "Add to a note",
+      "create-task": "Create a task",
+      "update-task": "Change a task",
+      "update-meeting": "Link records to a meeting",
+    }),
+    ...sorted("delete", {
+      "merge-records": "Merge two records",
+      "delete-view": "Delete a view",
+      "delete-comment": "Delete a comment",
+      "delete-task": "Delete a task",
+    }),
+  ],
+  links: ["app.attio.com"],
+};
+
+const hubspot: DirectoryApp = {
+  appId: "hubspot",
+  name: "HubSpot",
+  maker: "HubSpot",
+  url: "https://mcp.hubspot.com",
+  state: { kind: "unsupported", reason: "no_registration" },
+  source: {
+    urls: [
+      "https://developers.hubspot.com/docs/apps/developer-platform/build-apps/integrate-with-the-remote-hubspot-mcp-server",
+    ],
+    readOn,
+  },
+  category,
+  summary: "Contacts, deals and tickets",
+  about: "Your agents can look up a contact, a deal or a ticket.",
+  thing: "A contact",
+  words: ["crm", "sales", "marketing", "customers", "leads", "support"],
+  topics: {},
+  tryAsking: [],
+  tools: [],
+  links: ["app.hubspot.com"],
+};
+
+export const customerApps: ReadonlyArray<DirectoryApp> = [stripe, intercom, attio, hubspot];

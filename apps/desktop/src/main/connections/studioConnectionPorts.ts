@@ -95,11 +95,11 @@ export const makeStudioConnectionPorts = (deps: {
     /** Connections whose projects are saved and they themselves maybe not yet. */
     const beingMade = new Set<string>();
 
-    const inOpen = <A>(
+    const inOpen = <A, E>(
       scope: StudioScope,
-      work: Effect.Effect<A, StudioStoreError>,
-    ): Effect.Effect<A, StudioStoreError | WorkspaceClosed> =>
-      Effect.suspend((): Effect.Effect<A, StudioStoreError | WorkspaceClosed> =>
+      work: Effect.Effect<A, E>,
+    ): Effect.Effect<A, E | WorkspaceClosed> =>
+      Effect.suspend((): Effect.Effect<A, E | WorkspaceClosed> =>
         open.has(scopeKeyOf(scope)) ? work : Effect.fail(new WorkspaceClosed()),
       );
 
@@ -261,6 +261,7 @@ export const makeStudioConnectionPorts = (deps: {
           Effect.sync(() => void open.delete(scopeKeyOf(scope))).pipe(
             Effect.andThen(local.endIn(scope)),
           ),
+        inOpen,
         projectGone: (scope, projectId) =>
           // Studio's lock is held here, and the keychain may take its time to answer the rest.
           local

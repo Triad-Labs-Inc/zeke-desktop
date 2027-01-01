@@ -822,12 +822,15 @@ export const makeThreadTalkOps = (args: {
   );
   // Zeke writes the words of a run that goes on from another, and one stopped before its agent
   // had it was taken back.
-  const listTypedStmt = db.prepare(
-    `SELECT m.content, m.created_at, m.seq, m.run_id FROM messages m JOIN runs r ON r.run_id = m.run_id
+  const typedInChat = `FROM messages m JOIN runs r ON r.run_id = m.run_id
       WHERE m.chat_id = ? AND m.role = 'user' AND m.content <> ''
         AND r.origin = 'studio' AND r.recovery_of_run_id IS NULL
-        AND NOT (r.started_at IS NULL AND r.error_code IS '${studioUserStopErrorCode}')
-      ORDER BY m.seq DESC`,
+        AND NOT (r.started_at IS NULL AND r.error_code IS '${studioUserStopErrorCode}')`;
+  const listTypedStmt = db.prepare(
+    `SELECT m.content, m.created_at, m.seq, m.run_id ${typedInChat} ORDER BY m.seq DESC`,
+  );
+  const listTypedTextsStmt = db.prepare(
+    `SELECT m.content ${typedInChat} AND m.created_at >= ? ORDER BY m.seq DESC LIMIT ?`,
   );
   // Only the person's: a turn that messages woke, or a limit's end, can go on from one whose
   // agent never got the words, and nobody asked for those again.
@@ -1247,6 +1250,17 @@ export const makeThreadTalkOps = (args: {
             runs: runsOf.get(readTextColumn(dbPath, row.run_id, "corrupt_run_id")) ?? [],
           }));
         }),
+
+      /** Of `listTypedMessages` only the words, `since` a moment on (ISO), and `limit` at most. */
+      listTypedTexts: (
+        chatId: string,
+        { since, limit }: { readonly since: string; readonly limit: number },
+      ): ReadonlyArray<string> =>
+        runOp("list_typed_texts", () =>
+          listTypedTextsStmt
+            .all(chatId, since, limit)
+            .map((row) => readTextColumn(dbPath, row.content, "corrupt_message_content")),
+        ),
 
       /** The person went on in a thread without typing: Continue, or Retry. */
       notePersonSpoke: (chatId: string): void =>

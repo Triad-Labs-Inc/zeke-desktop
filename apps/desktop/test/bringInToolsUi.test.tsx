@@ -78,6 +78,7 @@ const found = (
   blockedBy: [],
   existing: null,
   appId: null,
+  isReadOnly: false,
   canImport: true,
   ...more,
 });
@@ -361,6 +362,42 @@ describe("Bringing in what agents have already", () => {
     expect(await screen.findByText("Not read.")).toBeTruthy();
   });
 
+  it("connects an app that an agent can only look things up in no wider, unless asked to", async () => {
+    const { user, callsTo } = await openReview(
+      {
+        reviewAgentSetups: () =>
+          reviewOf(
+            remote("Reader", "https://mcp.linear.example/mcp/readonly", {
+              appId: "linear",
+              isReadOnly: true,
+            }),
+            linear,
+          ),
+        startConnecting: () => answered(null),
+      },
+      [],
+    );
+    for (const [button, picked] of [
+      ["Connect Reader", "Look up only"],
+      ["Connect Linear", "Look up and change"],
+    ] as const) {
+      await user.click(await screen.findByRole("button", { name: button }));
+      const dialog = await screen.findByRole("dialog", { name: "Connect Linear" });
+      expect(
+        within(dialog).getByRole("radio", { checked: true }).getAttribute("aria-labelledby"),
+      ).toBe(within(dialog).getByText(picked).id);
+      await user.click(within(dialog).getByRole("button", { name: "Open Linear" }));
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: /Linear|browser/ })).toBeNull(),
+      );
+    }
+    expect(callsTo("startConnecting").map(({ args }) => args[3])).toEqual([
+      { kind: "app", appId: "linear", access: "read", candidateId: "found-Reader" },
+      { kind: "app", appId: "linear", access: "all", candidateId: "found-Linear" },
+    ]);
+  });
+
   it("reads again when the settings changed meanwhile", async () => {
     let now = reviewOf(tokens);
     const { user } = await openReview({
@@ -564,12 +601,12 @@ describe("Bringing in what agents have already", () => {
 
   it("says beforehand that an app which got a key may have no sign-in Zeke can use", () => {
     const withKey = { leftOut: [{ kind: "header", name: "X-API-Key" }] } as const;
-    const onlyInBrowser = "Zeke connects only to apps you can sign in to in a browser.";
-    expect(wordsFor({ ...rota, ...withKey })).toContain(onlyInBrowser);
+    const noKeys = "Zeke can’t use keys, but you can try signing in instead.";
+    expect(wordsFor({ ...rota, ...withKey })).toContain(noKeys);
     expect(wordsFor({ ...rota, ...withKey })).toContain("Left out: X-API-Key.");
-    expect(wordsFor(rota)).not.toContain(onlyInBrowser);
+    expect(wordsFor(rota)).not.toContain(noKeys);
     // It is known of a listed one that it has one.
-    expect(wordsFor({ ...linear, ...withKey })).not.toContain(onlyInBrowser);
+    expect(wordsFor({ ...linear, ...withKey })).not.toContain(noKeys);
   });
 
   it("gives an unlisted app's link to the form, and connects nothing by itself", async () => {
@@ -633,7 +670,7 @@ describe("Bringing in what agents have already", () => {
       showAgentSetup: () => ({ status: "error", message: "It is gone." }),
     });
     expect(await screen.findByText("There is a mistake in ~/.codex/config.toml.")).toBeTruthy();
-    expect(screen.queryByText("Nothing to bring in")).toBeNull();
+    expect(screen.queryByText("Nothing to bring in to your projects")).toBeNull();
     await user.click(screen.getByRole("button", { name: /^Show ~\/\.codex/ }));
     expect((await screen.findByRole("alert")).textContent).toBe("It is gone.");
     expect(callsTo("showAgentSetup")[0]?.args[2]).toBe("~/.codex/config.toml");
@@ -665,7 +702,7 @@ describe("Bringing in what agents have already", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("No.");
     answer = reviewOf();
     await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByText("Nothing to bring in")).toBeTruthy();
+    expect(await screen.findByText("Nothing to bring in to your projects")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Back to Connections" }));
     await waitFor(() =>
       expect(focused()).toBe(screen.getByRole("button", { name: "Bring in tools" })),

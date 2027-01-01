@@ -82,7 +82,11 @@ const toolAt = (name: string) => ({ type: "http", url: `https://${name}.example.
 
 const knowledge: ImportKnowledge = {
   listedApps: [
-    { appId: "tracker", url: "https://mcp.example.com/mcp" },
+    {
+      appId: "tracker",
+      url: "https://mcp.example.com/mcp",
+      readOnlyUrl: "https://mcp.example.com/mcp?read_only=true",
+    },
     { appId: "twin", url: "https://twin.example.com/mcp" },
     { appId: "twin-with-slash", url: "https://twin.example.com/mcp/" },
   ],
@@ -366,7 +370,7 @@ describe("ConnectionImports", () => {
           assert.notInclude(said, "Elsewhere");
 
           const tracker = named(review, "Tracker");
-          assert.strictEqual(tracker.appId, "tracker");
+          assert.deepInclude(tracker, { appId: "tracker", isReadOnly: false });
           assert.isTrue(tracker.canImport);
           assert.deepStrictEqual(tracker.needs, ["sign_in"]);
           assert.deepStrictEqual(
@@ -754,6 +758,63 @@ describe("ConnectionImports", () => {
       }),
     );
   });
+
+  it.effect("knows a listed app at its address for reading, and leaves it there", () => {
+    const world = makeWorld();
+    const url = "https://mcp.example.com/mcp?read_only=true";
+    world.atHome(".claude.json", {
+      mcpServers: {
+        Keyed: { type: "http", url: `${url}&api_key=hunter2` },
+        Reader: { type: "http", url },
+        Other: { type: "http", url: "https://mcp.example.com/mcp?read_only=false" },
+      },
+    });
+    return withImports(world, ({ imports, store }) =>
+      Effect.gen(function* () {
+        const review = yield* imports.review(scopeA, []);
+        assert.notInclude(JSON.stringify(review), "hunter2");
+        // The one with a key of its own comes in without it, as the same app.
+        const [reader, other, ...rest] = review.candidates.toSorted(
+          (a, b) => b.sources.length - a.sources.length,
+        );
+        assert.lengthOf(rest, 0);
+        assert.deepInclude(reader, { appId: "tracker", isReadOnly: true, canImport: true });
+        assert.deepInclude(other, { appId: null, isReadOnly: false, canImport: false });
+        yield* imports.import(
+          scopeA,
+          review.candidates.map(({ candidateId }) => candidateId),
+        );
+        const added = yield* store.list(scopeA.accountId);
+        assert.deepStrictEqual(
+          added.map(({ appId, server }) => [appId, server]),
+          [["tracker", { _tag: "remote", url }]],
+        );
+        const again = yield* imports.review(scopeA, []);
+        assert.strictEqual(
+          again.candidates.find(({ appId }) => appId !== null)?.existing?.connectionId,
+          added[0]?.connectionId,
+        );
+      }),
+    );
+  });
+
+  it.effect.each(["&api_key=hunter2", "&write", "&write=true", "#write"])(
+    "doesn't take a listed address with %s after it for the listed one",
+    (more) => {
+      const world = makeWorld();
+      world.atHome(".claude.json", {
+        mcpServers: {
+          Reader: { type: "http", url: `https://mcp.example.com/mcp?read_only=true${more}` },
+        },
+      });
+      return withImports(world, ({ imports }) =>
+        Effect.gen(function* () {
+          const review = yield* imports.review(scopeA, []);
+          assert.deepInclude(named(review, "Reader"), { appId: null, canImport: false });
+        }),
+      );
+    },
+  );
 
   it.effect("takes only what is the same for the same, and no wider than it was set up", () => {
     const world = makeWorld();

@@ -1,10 +1,5 @@
+import { connectionMarks, type ConnectionMarkFiles } from "../../lib/connectionMarks.ts";
 import { cn } from "../../lib/utils.ts";
-
-/** Drawn on a 24-pixel square. Paper's own sheets; a plug for any app Zeke has no mark of. */
-const marks: Readonly<Record<string, string>> = {
-  paper: "M4 4h12v12H4zM8 16v4h12V8h-4",
-};
-const plug = "M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5";
 
 const sizes = {
   line: { tile: "size-5 rounded-sm", drawing: "size-3" },
@@ -25,25 +20,49 @@ export function ConnectionMark({
   /** `line`: beside one line of text. `small`: in a menu. `page`: at the top of the app's page. */
   size?: keyof typeof sizes;
 }) {
+  const mark = appId === null ? undefined : connectionMarks[appId];
+  const { tile, drawing } = sizes[size];
   return (
     <span
       className={cn(
         "flex shrink-0 items-center justify-center rounded-md border bg-quiet-button text-foreground",
-        sizes[size].tile,
+        tile,
       )}
     >
-      <svg
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={1.9}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        className={sizes[size].drawing}
-      >
-        <path d={(appId === null ? undefined : marks[appId]) ?? plug} />
-      </svg>
+      {mark === undefined ? (
+        <svg
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.9}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className={drawing}
+        >
+          <path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5" />
+        </svg>
+      ) : (
+        <MarkImage mark={mark} className={mark.hasOwnSpace ? "size-full" : drawing} />
+      )}
     </span>
+  );
+}
+
+function MarkImage({
+  mark: { file, darkFile },
+  className,
+}: {
+  mark: ConnectionMarkFiles;
+  className: string;
+}) {
+  const shared = cn(className, "object-contain");
+  return darkFile === undefined ? (
+    <img src={file} alt="" className={shared} />
+  ) : (
+    <>
+      <img src={file} alt="" className={cn(shared, "dark:hidden")} />
+      <img src={darkFile} alt="" className={cn(shared, "hidden dark:block")} />
+    </>
   );
 }

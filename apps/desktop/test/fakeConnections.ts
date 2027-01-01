@@ -1,5 +1,5 @@
 import type { ConnectionToolGroup } from "@zeke/shared/connectionRules";
-import { type DirectoryApp, readyApps } from "../src/connectionDirectory.ts";
+import type { DirectoryApp } from "../src/connectionDirectory/directoryApp.ts";
 import type {
   ConnectionEncoded,
   ConnectionsAnswer,
@@ -46,6 +46,10 @@ export function fakeConnectionsApi({ connections = {} }: FakeConnectionsOptions)
     getConnections: async (...args) => {
       record("getConnections", args);
       return (await connections.getConnections?.(...args)) ?? off;
+    },
+    getConnectionSuggestions: async (...args) => {
+      record("getConnectionSuggestions", args);
+      return (await connections.getConnectionSuggestions?.(...args)) ?? off;
     },
     startConnecting: async (...args) => {
       record("startConnecting", args);
@@ -216,27 +220,45 @@ export const fakeConnection = (more: Partial<ConnectionEncoded> = {}): Connectio
   ...more,
 });
 
-/** An app that isn't in the directory yet, for what only such an app has. */
-export const linearApp: DirectoryApp = {
+const triedApp: DirectoryApp = {
   appId: "linear",
   name: "Linear",
   maker: "Linear",
   url: "https://mcp.linear.example/mcp",
-  isReady: true,
-  checkedIn: "December 2026",
+  state: { kind: "ready", checkedIn: "December 2026" },
+  source: { urls: ["https://linear.example/docs/mcp"], readOn: "2026-12-31" },
   category: "Plan and write",
   summary: "Find, create and update issues",
   about: "Your agents can find the issue they work on, and keep it up to date as they go.",
   thing: "An issue",
+  words: ["bugs", "tickets"],
   topics: { read: "issues, projects and comments" },
   tryAsking: ["“What is left before the launch?”"],
-  canLimitToReading: true,
+  links: ["linear.example"],
   tools: linearTools.map(({ name, title, group }) => ({ name, title, group })),
+};
+
+/** Listed apps that were tried, which no real one has to be. This one can refuse changes. */
+export const linearApp: DirectoryApp = {
+  ...triedApp,
+  readOnlyUrl: "https://mcp.linear.example/mcp/readonly",
+  packages: { names: ["@linear/sdk"], says: "works with Linear" },
+};
+
+export const boardApp: DirectoryApp = {
+  ...triedApp,
+  appId: "board",
+  name: "Board",
+  maker: "Board",
+  summary: "Draw on a whiteboard",
+  words: [],
+  topics: {},
+  tools: [{ name: "draw", title: "Draw", group: "write" }],
 };
 
 export const overviewOf = (
   connections: ReadonlyArray<ConnectionEncoded>,
-  apps: ReadonlyArray<DirectoryApp> = [...readyApps, linearApp],
+  apps: ReadonlyArray<DirectoryApp> = [boardApp, linearApp],
   storage: ConnectionsStorage = connections.some((one) => one.endsWithApp)
     ? "ends_with_app"
     : "kept",

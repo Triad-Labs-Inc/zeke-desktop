@@ -59,7 +59,6 @@ import {
   windowLayoutChannels,
   workspacesChannels,
 } from "../ipc.ts";
-import { readyApps } from "../connectionDirectory.ts";
 import { keepConnectionsToAccounts } from "./connections/connectionCleanup.ts";
 import { connectionsEnabled } from "./connections/connectionsEnabled.ts";
 import { ConnectionStore } from "./connections/ConnectionStore.ts";
@@ -194,6 +193,8 @@ import {
   type ConnectionsIpcHandlers,
 } from "./connections/connectionsIpcHandlers.ts";
 import { connectionsLayer } from "./connections/liveConnections.ts";
+import { offeredApps } from "./connections/offeredApps.ts";
+import { ConnectionSuggester } from "./connections/suggestions/ConnectionSuggester.ts";
 import { electronConnectionsListener } from "./connections/electronServices.ts";
 import { electronPinsListener } from "./pins/electronServices.ts";
 import { Pins } from "./pins/Pins.ts";
@@ -584,7 +585,7 @@ const servicesLayer = (
   // Studio and Settings share this one.
   const connectedApps = connectionsLayer({
     isEnabled: connectionsEnabled && studioBootstrap.enabled,
-    directory: readyApps,
+    directory: offeredApps(build, process.env),
     remote: { version: app.getVersion(), clientMetadataUrl: null },
     folder: connectionsFolder,
     agentSetups: { home: homedir(), environment: process.env },
@@ -598,7 +599,17 @@ const servicesLayer = (
     ]),
   );
   const connectionsCalls = ConnectionsCalls.layer.pipe(
-    Layer.provide([connectedApps, electronConnectionsListener(appPageUrl())]),
+    Layer.provide([
+      connectedApps,
+      ConnectionSuggester.layer.pipe(
+        Layer.provide([
+          connectedApps,
+          studioDirectories,
+          Layer.succeed(StudioStore, studioBootstrap.store),
+        ]),
+      ),
+      electronConnectionsListener(appPageUrl()),
+    ]),
   );
   // On top of `Live`, whose `PinsChanged` and `SavedItemsChanged` keep them live.
   const pins = Pins.layer.pipe(Layer.provide([server, electronPinsListener(appPageUrl())]));

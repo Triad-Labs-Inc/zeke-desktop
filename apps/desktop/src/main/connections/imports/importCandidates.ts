@@ -16,7 +16,12 @@ import { inEffect } from "./inEffect.ts";
 /** What other parts of Connections know, and this one must not decide by itself. */
 export interface ImportKnowledge {
   /** Zeke's directory. */
-  readonly listedApps: ReadonlyArray<{ readonly appId: string; readonly url: string }>;
+  readonly listedApps: ReadonlyArray<{
+    readonly appId: string;
+    readonly url: string;
+    /** Set up there, it is the same app, and stays there. */
+    readonly readOnlyUrl?: string;
+  }>;
 }
 
 export interface KnownConnection {
@@ -62,8 +67,8 @@ const needsOf = ({ server, leftOut, complete }: DescribedServer): Array<Connecti
 type Described = FoundServer & { readonly described: DescribedServer };
 
 /**
- * The same with its whole address when that is one Zeke lists: then nothing in it is the person's.
- * One with more in its query than the listed address stays as it is.
+ * The same with its whole address, query too, when that is one Zeke lists: then nothing in it is
+ * the person's. One with more in its query than the listed address stays as it is.
  */
 const atListedAddress = (
   described: DescribedServer,
@@ -152,7 +157,11 @@ export const importCandidatesOf = (input: {
   readonly knowledge: ImportKnowledge;
 }): ReadonlyArray<FoundCandidate> => {
   const { connections, knowledge, servers, workspaceId } = input;
-  const addresses = knowledge.listedApps.map(({ url }) => url);
+  const listed = knowledge.listedApps.flatMap(({ appId, url, readOnlyUrl }) => [
+    { appId, url, isReadOnly: false },
+    ...(readOnlyUrl === undefined ? [] : [{ appId, url: readOnlyUrl, isReadOnly: true }]),
+  ]);
+  const addresses = listed.map(({ url }) => url);
   const namesakesOf = Map.groupBy(servers, ({ provider, nameMark }) => `${provider} ${nameMark}`);
   const groups = new Map<string, [Placed, ...Array<Placed>]>();
   for (const found of servers) {
@@ -189,7 +198,7 @@ export const importCandidatesOf = (input: {
     const leftOut = [...best.described.leftOut, ...others.values()];
     const existing = connections.find((one) => isSameSetup(best.described, one.server));
     // Connecting goes to the listed address, so nothing that only looks like it will do.
-    const app = knowledge.listedApps.find(({ url }) => isExactlyAt(best.described, url));
+    const app = listed.find(({ url }) => isExactlyAt(best.described, url));
     const isForAll = counting.some(
       ({ level, isOff }) => level === "user" && (isOff !== true || inUse.length === 0),
     );
@@ -242,6 +251,7 @@ export const importCandidatesOf = (input: {
                 isInWorkspace: existing.workspaceIds.includes(workspaceId),
               },
         appId: app?.appId ?? null,
+        isReadOnly: app?.isReadOnly === true,
         canImport: complete !== null && blockedBy.length === 0 && existing === undefined,
       },
     };

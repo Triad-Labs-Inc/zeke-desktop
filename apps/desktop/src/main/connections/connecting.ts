@@ -12,13 +12,13 @@ import { type ConnectionSignIns, sharesTokens } from "./connectionSignIns.ts";
 import { ConnectionsFailure, type ConnectionsScope } from "./ConnectionsService.ts";
 import {
   type Connection,
-  type ConnectionCatalogTool,
   type ConnectionSecrets,
   ConnectionSignInReplaced,
   type ConnectionStoreService,
   type NewConnection,
 } from "./ConnectionStore.ts";
 import type { RemoteAppsService, RemoteSignInFailed } from "./remote/RemoteApps.ts";
+import type { RemoteTool } from "./remote/remoteCalls.ts";
 import type { RemoteAppFailed } from "./remote/remoteTokens.ts";
 import { type ConnectionRef, SignInReplaced } from "./remote/SignInKeeper.ts";
 import type { StudioConnectionPorts } from "./studioConnectionPorts.ts";
@@ -216,7 +216,7 @@ export const makeConnecting = (deps: {
     const replaceSignIn = (
       attempt: Attempt,
       connectionId: string,
-      catalogFor: (appId: string | null) => ReadonlyArray<ConnectionCatalogTool>,
+      tools: ReadonlyArray<RemoteTool>,
     ) => {
       const { accountId } = attempt.scope;
       return Effect.gen(function* () {
@@ -227,7 +227,10 @@ export const makeConnecting = (deps: {
               Effect.flatMap(({ generation: before, signIn: old }) =>
                 store.saveSignIn(accountId, connectionId, before, signIn).pipe(
                   Effect.map((generation) => ({
-                    value: sharesTokens(old, signIn) ? null : old,
+                    value: {
+                      replaced: sharesTokens(old, signIn) ? null : old,
+                      isFirst: before === 0 && old === null,
+                    },
                     connectionId,
                     generation,
                   })),
@@ -241,10 +244,19 @@ export const makeConnecting = (deps: {
           )
           .pipe(
             // The old session could go on answering for the old account.
-            Effect.flatMap((old) => deps.signInChanged({ accountId, connectionId }, old)),
-            Effect.andThen(
+            Effect.tap(({ replaced }) => deps.signInChanged({ accountId, connectionId }, replaced)),
+            Effect.flatMap(({ isFirst }) =>
               store
-                .update(accountId, connectionId, ({ appId }) => ({ catalog: catalogFor(appId) }))
+                .update(accountId, connectionId, ({ appId, acceptedTools, catalog: before }) => {
+                  const catalog = catalogOf(directory, appId, tools);
+                  // A listed app brought over from an agent's setup is connected only now. Later,
+                  // nothing counts as looked at just because Zeke has sorted it since.
+                  const isConnectedNow =
+                    isFirst && before.length === 0 && Object.keys(acceptedTools).length === 0;
+                  return appId !== null && isConnectedNow
+                    ? { catalog, acceptedTools: acceptedByDirectory(directory, appId, catalog) }
+                    : { catalog };
+                })
                 // The sign-in counts. The tools are listed, and saved, again with the next use.
                 .pipe(Effect.catch(() => store.get(accountId, connectionId))),
             ),
@@ -305,9 +317,7 @@ export const makeConnecting = (deps: {
             break;
           }
           case "connection":
-            yield* replaceSignIn(attempt, target.connectionId, (appId) =>
-              catalogOf(directory, appId, tools),
-            );
+            yield* replaceSignIn(attempt, target.connectionId, tools);
             break;
           case "link": {
             attempt.foundUrl = target.url;
@@ -400,10 +410,11 @@ export const makeConnecting = (deps: {
             : yield* failure("not_saved");
         }
         const app = directory.find(({ appId }) => appId === target.appId);
-        // Nothing holds an app to reading yet, so it would get more than the person chose.
-        return app === undefined || target.access === "read"
+        // Without an address where the app itself refuses changes, it would get more than was chosen.
+        const url = target.access === "read" ? app?.readOnlyUrl : app?.url;
+        return app === undefined || url === undefined
           ? yield* failure("not_saved")
-          : { kind: "app", appId: app.appId, name: app.name, url: app.url };
+          : { kind: "app", appId: app.appId, name: app.name, url };
       });
 
     return {

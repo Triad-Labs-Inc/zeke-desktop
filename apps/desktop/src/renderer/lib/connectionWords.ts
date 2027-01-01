@@ -1,5 +1,6 @@
 import type { ConnectionAccessRule, ConnectionToolGroup } from "@zeke/shared/connectionRules";
-import type { ConnectionSummary } from "../../connectionsIpc.ts";
+import type { DirectoryApp } from "../../connectionDirectory/directoryApp.ts";
+import type { ConnectionSuggestionReason, ConnectionSummary } from "../../connectionsIpc.ts";
 
 /** The words of Settings › Connections. */
 
@@ -31,6 +32,11 @@ const countWords: Readonly<Record<number, string>> = {
   3: "Three",
   4: "Four",
   5: "Five",
+  6: "Six",
+  7: "Seven",
+  8: "Eight",
+  9: "Nine",
+  10: "Ten",
 };
 
 /** "Two new tools. They stay blocked until you look at them." */
@@ -131,3 +137,19 @@ export const connectedWord = (
   connection: Pick<ConnectionSummary, "status" | "waitingTools">,
 ): string =>
   connection.status === "ready" && connection.waitingTools === 0 ? "Connected" : "Needs you";
+
+/** Why an app is suggested, or `null` without a project to say it of. */
+export const suggestionWords = (
+  { name, packages }: Pick<DirectoryApp, "name" | "packages">,
+  reason: ConnectionSuggestionReason,
+  projectName: string | null,
+): string | null => {
+  if (projectName === null) {
+    return null;
+  }
+  if (reason.kind === "pasted_links") {
+    const count = countWords[reason.count]?.toLowerCase() ?? String(reason.count);
+    return `You pasted ${count} ${name} links in this project this week`;
+  }
+  return packages === undefined ? null : `${projectName} ${packages.says}`;
+};

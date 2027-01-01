@@ -86,6 +86,21 @@ export function RowsCard({ className, children }: { className?: string; children
   return <SettingsCard className={cn("gap-0 divide-y py-0", className)}>{children}</SettingsCard>;
 }
 
+/** Says how many apps a search finds, for whom can't see it. `null` while nothing is searched for. */
+export function FoundCount({ count }: { count: number | null }) {
+  return (
+    <span role="status" className="sr-only">
+      {count === null
+        ? ""
+        : count === 0
+          ? "No apps found"
+          : count === 1
+            ? "1 app found"
+            : `${count} apps found`}
+    </span>
+  );
+}
+
 /** The words of a row: its title over a quieter line. */
 export function RowWords({
   title,
