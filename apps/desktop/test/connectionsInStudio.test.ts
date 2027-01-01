@@ -6,7 +6,7 @@ import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
-import { answered, makeApp, makeOutside } from "./connectionWorld.ts";
+import { agentNameOf, answered, makeApp, makeOutside } from "./connectionWorld.ts";
 import { cleanupTempDirs, makeBaseTarget, waitForEffect } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
@@ -63,7 +63,16 @@ const makeWorld = (hasApps = true) => {
   });
   const toolsOf = (runId: string) =>
     waitForEffect(() => Effect.sync(() => runs.some((run) => run.runId === runId))).pipe(
-      Effect.map(() => runs.find((run) => run.runId === runId)?.connectionTools),
+      Effect.map(() => {
+        const tools = runs.find((run) => run.runId === runId)?.connectionTools;
+        return tools === undefined
+          ? undefined
+          : {
+              ...tools,
+              call: (tool: string, args: unknown, signal: AbortSignal) =>
+                tools.call(agentNameOf(tool), args, signal),
+            };
+      }),
     );
   return { harness, outside, runs, toolsOf };
 };

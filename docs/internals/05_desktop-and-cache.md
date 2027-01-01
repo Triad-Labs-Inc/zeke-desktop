@@ -648,7 +648,9 @@
   ([connectionCalls.ts](../../apps/desktop/src/main/connections/connectionCalls.ts)): a yes can come
   minutes later, so it only lets the call through to the same checks again, for the same tool and
   arguments. The question is main's own approval and never reaches the runner, which could otherwise
-  answer it. A thread that an agent started has no app and no wider mode than the thread it came
+  answer it. A yes, also one for the whole thread, ends with the sign-in it was given for (`signInId`),
+  as the next one may be to another account; a renewed token is the same sign-in. A thread that an
+  agent started has no app and no wider mode than the thread it came
   from, or starting one would be a way around a no.
 - **A call that has left for an app is never taken back or repeated by Zeke.** The app may do it
   whatever happens here, so a Stop or a disconnect lets it end, and without an answer its outcome is

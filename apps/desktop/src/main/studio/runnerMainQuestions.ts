@@ -6,7 +6,10 @@ import type {
   MainQuestionAnswer,
   SupervisedStudioEvent,
 } from "./runnerSupervisorTypes.ts";
-import type { StudioStoreService } from "./store/StudioStore.ts";
+import { StudioInvalidTransitionError, type StudioStoreService } from "./store/StudioStore.ts";
+
+/** Before each new try to close a question's row. After the last, the end of the run does it. */
+const closeAgainAfterMillis = [50, 500, 5_000, 30_000];
 
 /**
  * Questions that main asks the person for a run, about calls it holds back itself. They are
@@ -23,6 +26,7 @@ export const makeRunnerMainQuestions = (deps: {
   readonly notify: (event: SupervisedStudioEvent) => void;
 }) => {
   const { store, runPromise, enqueueCommit, notify } = deps;
+  /** Until its row is closed: one that is answered, or that nobody waits for, may still be here. */
   const open = new Map<
     string,
     { readonly track: ActiveRunTrack; readonly answer: Deferred.Deferred<MainQuestionAnswer> }
@@ -56,8 +60,6 @@ export const makeRunnerMainQuestions = (deps: {
   /** The run works on, unless it waits for another answer. */
   const close = (approvalId: string, { scope, chatId, runId }: ActiveRunTrack) =>
     Effect.gen(function* () {
-      // Gone when its run ended first.
-      if (!open.delete(approvalId)) return;
       const asked = yield* store.getApproval(scope, approvalId);
       if (asked === undefined) return;
       const approval =
@@ -69,11 +71,18 @@ export const makeRunnerMainQuestions = (deps: {
       const working = yield* Effect.gen(function* () {
         const others = yield* store.listApprovals(scope, { runId, pendingOnly: true });
         const run = yield* store.getRun(scope, runId);
-        return others.length === 0 && run?.status === "waiting_approval"
+        // One that only failed to close holds nothing back.
+        const isWaiting = others.some((one) => !open.has(one.approvalId) || isOpen(one.approvalId));
+        return !isWaiting && run?.status === "waiting_approval"
           ? yield* store.transitionRun(scope, { runId, to: "running" })
           : undefined;
-        // A Stop may come first, and the card must leave the screen all the same.
-      }).pipe(Effect.orElseSucceed(() => undefined));
+      }).pipe(
+        Effect.catchIf(
+          // A Stop may come first, and the card must leave the screen all the same.
+          (error) => error instanceof StudioInvalidTransitionError,
+          () => Effect.succeed(undefined),
+        ),
+      );
       notify({
         kind: "committed",
         scope,
@@ -86,6 +95,28 @@ export const makeRunnerMainQuestions = (deps: {
         },
       });
     });
+
+  /** Once in the commit chain, and if that fails again later, for which nobody waits. */
+  const closeInTurn = async (
+    approvalId: string,
+    track: ActiveRunTrack,
+    waits: ReadonlyArray<number> = closeAgainAfterMillis,
+  ): Promise<void> => {
+    await enqueueCommit(async () => {
+      // Gone when its run ended first.
+      if (!open.has(approvalId)) return;
+      try {
+        await runPromise(close(approvalId, track));
+        open.delete(approvalId);
+      } catch (error) {
+        const [wait, ...later] = waits;
+        if (wait !== undefined) {
+          setTimeout(() => void closeInTurn(approvalId, track, later), wait).unref();
+        }
+        throw error;
+      }
+    });
+  };
 
   return {
     ask: (
@@ -111,7 +142,7 @@ export const makeRunnerMainQuestions = (deps: {
           Effect.onExit(() => {
             // At once, so that a yes from now on is refused rather than saved for nothing.
             Deferred.doneUnsafe(answer, Effect.succeed("ended"));
-            return Effect.promise(() => enqueueCommit(() => runPromise(close(approvalId, track))));
+            return Effect.promise(() => closeInTurn(approvalId, track));
           }),
         );
       }),
@@ -163,7 +194,7 @@ export const makeRunnerMainQuestions = (deps: {
       const run = await runPromise(
         store.listApprovals(scope, { runId, pendingOnly: true }).pipe(
           Effect.flatMap((approvals) =>
-            approvals.some(({ approvalId }) => open.has(approvalId))
+            approvals.some(({ approvalId }) => isOpen(approvalId))
               ? store.transitionRun(scope, { runId, to: "waiting_approval" })
               : Effect.succeed(undefined),
           ),

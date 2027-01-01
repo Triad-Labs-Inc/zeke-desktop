@@ -16,6 +16,7 @@ import {
   type StudioScope,
 } from "@zeke/shared";
 import { Data, Effect } from "effect";
+import { createHash } from "node:crypto";
 import type { StudioStoreService } from "../studio/store/StudioStore.ts";
 import type { ConnectedApp, ConnectionDirectoryPort, UpstreamPort } from "./connectionPorts.ts";
 import {
@@ -78,11 +79,21 @@ export interface ConnectionChecksDeps {
   readonly portTimeoutMillis?: number;
 }
 
-/** Whether both are the same tool of the same connection, reading as it did. */
+/**
+ * Whether both are the same tool, reading as it did, of the same connection and the same sign-in:
+ * what was found or allowed for one counts for no other, which may act in another account.
+ */
 export const isSameTool = (one: CalledTool, other: CalledTool): boolean =>
   one.app.connectionId === other.app.connectionId &&
+  one.app.signInId === other.app.signInId &&
   one.tool.name === other.tool.name &&
   one.tool.fingerprint === other.tool.fingerprint;
+
+/** What "Allow for this thread" is kept under, so that it ends with the sign-in it was given for. */
+export const allowanceOf = ({ app, tool }: Pick<CalledTool, "app" | "tool">): string =>
+  createHash("sha256")
+    .update(JSON.stringify([app.signInId, tool.fingerprint]))
+    .digest("hex");
 
 export const runIsOver = refuse("not_found", "This run is no longer active. Nothing was done.");
 const cantCheck: CheckedCall = {
@@ -310,7 +321,7 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
           (each) =>
             each.connectionId === app.connectionId &&
             each.toolName === tool.name &&
-            each.fingerprint === tool.fingerprint,
+            each.fingerprint === allowanceOf(called),
         ),
       };
       const decide = (toolState: ConnectionCallFacts["toolState"]): CheckedCall => {

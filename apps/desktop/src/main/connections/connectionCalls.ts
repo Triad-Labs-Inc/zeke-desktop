@@ -24,6 +24,7 @@ import {
 } from "../studio/store/StudioStore.ts";
 import { callKeyOf } from "../studio/studioCallKey.ts";
 import {
+  allowanceOf,
   type CalledTool,
   type ConnectionChecksDeps,
   type ConnectionRefusal,
@@ -40,7 +41,7 @@ import type { ConnectionPorts, PortError, UpstreamAnswer } from "./connectionPor
  *
  * A call is one piece of work however many requests wait for it. Agents send a call again when
  * they lose patience, and the same run, tool and arguments then join the call under way, or a
- * write would happen twice. Before it has left for the app, the work ends when nobody waits any
+ * write would happen twice; one that has left already only if they may still make it. Before it has left for the app, the work ends when nobody waits any
  * more. After that it always runs to its end, as the app may do it in any case, and an answer
  * nobody was there for goes to the next one who asks the same. Once an answer was handed over,
  * the same call again is a new one, and is checked and asked about as such: an agent may well
@@ -190,7 +191,7 @@ interface MissedAnswer {
 
 const toolChanged = refuse(
   "expired",
-  "The tool changed since the person was asked. Nothing was done.",
+  "The tool, or the app's sign-in, changed since the person was asked. Nothing was done.",
 );
 
 const nowIso = () => new Date().toISOString();
@@ -352,6 +353,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
                 {
                   accountId: scope.accountId,
                   connectionId: about.app.connectionId,
+                  signInId: about.app.signInId,
                   tool: about.tool.name,
                   arguments: args,
                 },
@@ -505,6 +507,36 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         ),
       );
 
+    /** `undefined` when this would now be another call: of a changed tool, or with another sign-in. */
+    const joinSent = (
+      caller: ConnectionCaller,
+      joined: OpenCall,
+      sent: CalledTool,
+      restore: <A>(effect: Effect.Effect<A>) => Effect.Effect<A>,
+    ): Effect.Effect<ConnectionToolResponse | undefined> => {
+      let isLetIn = false;
+      // Counted from the start, or its answer would be kept for the next one as well.
+      joined.waiting += 1;
+      return restore(
+        checks.recheck(caller, joined.agentToolName).pipe(
+          Effect.flatMap((now) => {
+            if (now.kind === "refused") return Effect.succeed(now.refusal);
+            if (!isSameTool(now, sent)) return Effect.succeed(undefined);
+            isLetIn = true;
+            return Deferred.await(joined.done);
+          }),
+        ),
+      ).pipe(
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            joined.waiting -= 1;
+            if (exit["_tag"] === "Success" && isLetIn) joined.isDelivered = true;
+            else keepIfMissed(joined);
+          }),
+        ),
+      );
+    };
+
     const call: ConnectionCallHandler["call"] = (caller, agentToolName, args) =>
       Effect.uninterruptibleMask((restore) => {
         if (isClosed || !caller.isActive()) return Effect.succeed(runIsOver);
@@ -526,6 +558,15 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
           );
         }
         const underWay = openCalls.get(key);
+        if (underWay?.sent !== undefined) {
+          return joinSent(caller, underWay, underWay.sent, restore).pipe(
+            Effect.flatMap((answer) => {
+              if (answer !== undefined) return Effect.succeed(answer);
+              if (openCalls.get(key) === underWay) openCalls.delete(key);
+              return call(caller, agentToolName, args);
+            }),
+          );
+        }
         if (underWay !== undefined) return waitFor(underWay, restore);
         const opened: OpenCall = {
           key,
@@ -614,7 +655,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
               chatId: asking.caller.chatId,
               connectionId: called.app.connectionId,
               toolName: called.tool.name,
-              fingerprint: called.tool.fingerprint,
+              fingerprint: allowanceOf(called),
             }),
           )
           .pipe(

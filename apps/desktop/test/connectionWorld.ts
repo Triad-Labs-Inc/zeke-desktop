@@ -19,7 +19,11 @@ import type {
   ConnectionPorts,
   UpstreamAnswer,
 } from "../src/main/connections/connectionPorts.ts";
-import { fingerprintOfTool, type OfferedTool } from "../src/main/connections/connectionTools.ts";
+import {
+  fingerprintOfTool,
+  nameConnectionTools,
+  type OfferedTool,
+} from "../src/main/connections/connectionTools.ts";
 import type {
   CommittedRunEventDetail,
   RunnerProcessFactory,
@@ -67,6 +71,7 @@ export const makeApp = (
   appId: connectionId,
   name: connectionId,
   accountLabel: null,
+  signInId: "first",
   status: "ready",
   workspaceIds: [home.workspaceId],
   rules: listedAppRules,
@@ -77,6 +82,14 @@ export const makeApp = (
   ...more,
 });
 
+/** What agents call a tool of `makeApp`'s apps, which tests write as `linear_create`. */
+export const agentNameOf = (written: string): string => {
+  const [connectionId = "", ...words] = written.split("_");
+  const tool = { name: words.join("_"), title: "", group: "read" as const, fingerprint: "" };
+  const [name] = nameConnectionTools([{ ...makeApp(connectionId), tools: [tool] }]).keys();
+  return name ?? written;
+};
+
 export const withRules = (
   rules: Partial<ConnectionRules["groups"]>,
   tools: ConnectionRules["tools"] = {},
@@ -85,6 +98,7 @@ export const withRules = (
 interface SentCall {
   readonly accountId: string;
   readonly connectionId: string;
+  readonly signInId: string | null;
   readonly tool: string;
   readonly arguments: Readonly<Record<string, unknown>>;
   readonly signal: AbortSignal;
@@ -368,7 +382,7 @@ export const inWorld = (
                 run: started.run,
                 input,
                 call: (tool, args = {}, signal = new AbortController().signal) =>
-                  tools.call(tool, args, signal),
+                  tools.call(agentNameOf(tool), args, signal),
               };
             },
             runOf: (runId, scope = home) => run(store.getRun(scope, runId)),

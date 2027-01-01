@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { connectionApprovalOf } from "../src/connectionApproval.ts";
 import { StudioStoreIOError } from "../src/main/studio/store/StudioStore.ts";
 import {
+  agentNameOf,
   answered,
   home,
   inWorld,
@@ -23,6 +24,7 @@ afterEach(cleanupTempDirs);
 const refused = (error: string) => ({ ok: false, error });
 /** How an answer to a question that is no longer open fails. */
 const tooLate = { _tag: "StudioInvalidTransitionError" };
+const busy = new StudioStoreIOError({ dbPath: "db", operation: "close", code: "SQLITE_BUSY" });
 const text = (response: ConnectionToolResponse) => JSON.stringify(response);
 
 /** One question, open, for a call that changes something. */
@@ -132,8 +134,8 @@ describe("who may call what", () => {
       expect(await there.call("notion_find")).toMatchObject({ ok: true });
       expect(await there.call("linear_find")).toMatchObject(refused("not_found"));
       expect((await here.input.connectionTools?.catalog())?.tools.map(({ name }) => name)).toEqual([
-        "linear_find",
-        "linear_create",
+        agentNameOf("linear_find"),
+        agentNameOf("linear_create"),
       ]);
     }));
 
@@ -155,7 +157,7 @@ describe("who may call what", () => {
               ask: () => Effect.succeed("approved" as const),
               takeBack: () => {},
             },
-            "linear_find",
+            agentNameOf("linear_find"),
             {},
           ),
         );
@@ -676,6 +678,36 @@ describe("taking it back", () => {
       expect(world.state.sent).toEqual([]);
     }));
 
+  it("ends a yes, and one for the thread, with the sign-in it was given for", () =>
+    inWorld(async (world) => {
+      world.state.reply = () => answered("made");
+      const run = await world.startRun();
+      const renew = () => world.change("linear", { accountLabel: "ana" });
+      const first = await askOne(world, run);
+      await renew();
+      expect(await isAsking(world, run)).toBe(true);
+      await world.change("linear", { signInId: "second" });
+      expect(await first.response).toMatchObject(refused("expired"));
+      await expect(world.decide(first.question)).rejects.toMatchObject(tooLate);
+
+      const second = await askOne(world, run);
+      // Nobody told of this one yet.
+      world.state.apps = world.state.apps.map((app) => ({ ...app, signInId: "third" }));
+      await world.decide(second.question);
+      expect(await second.response).toMatchObject(refused("expired"));
+      expect(world.state.sent).toEqual([]);
+
+      const third = await askOne(world, run);
+      const { approvalId } = third.question;
+      await world.run(world.calls.allowForThread(home, { runId: run.run.runId, approvalId }));
+      expect(await third.response).toMatchObject({ ok: true });
+      await renew();
+      expect(await run.call("linear_create", { title: "Next" })).toMatchObject({ ok: true });
+      expect(world.state.sent.map(({ signInId }) => signInId)).toEqual(["third", "third"]);
+      await world.change("linear", { signInId: "fourth" });
+      await askOne(world, run);
+    }));
+
   it("ends a question though another one can't be checked", () =>
     inWorld(async (world) => {
       const [stuck, other] = [await world.startRun(), await world.startRun()];
@@ -801,6 +833,68 @@ describe("calls that end early", () => {
       await expect(world.decide(question)).rejects.toMatchObject(tooLate);
       expect(world.state.sent).toEqual([]);
     }));
+
+  it.each(["settleApproval", "transitionRun"] as const)(
+    "closes a question after all when %s fails at first",
+    (operation) => {
+      let failures = 2;
+      const failing = <A, E>(isOne: boolean, work: Effect.Effect<A, E>) =>
+        Effect.suspend((): Effect.Effect<A, E | StudioStoreIOError> => {
+          if (!isOne || failures === 2) return work;
+          failures += 1;
+          return Effect.fail(busy);
+        });
+      return inWorld(
+        async (world) => {
+          const run = await world.startRun();
+          const { response, question } = await askOne(world, run);
+          failures = 0;
+          await world.decide(question, "denied");
+          // The agent need not wait for that.
+          expect(await response).toMatchObject(refused("declined"));
+          await expect(world.decide(question)).rejects.toMatchObject(tooLate);
+          await waitFor(async () => (await world.runOf(run.run.runId))?.status === "running");
+          await waitFor(() =>
+            world.told.some(
+              (detail) =>
+                detail.kind === "approval_updated" &&
+                detail.approval.status === "settled" &&
+                detail.run?.status === "running",
+            ),
+          );
+          expect(failures).toBe(2);
+        },
+        {
+          overrideStore: ({ settleApproval, transitionRun }) => ({
+            settleApproval: (...args) =>
+              failing(operation === "settleApproval", settleApproval(...args)),
+            transitionRun: (scope, input) =>
+              failing(
+                operation === "transitionRun" && input.to === "running",
+                transitionRun(scope, input),
+              ),
+          }),
+        },
+      );
+    },
+  );
+
+  it("lets the run complete though its question could not be closed", () =>
+    inWorld(
+      async (world) => {
+        const run = await world.startRun();
+        const leaving = new AbortController();
+        const { response } = await askOne(world, run, leaving.signal);
+        leaving.abort();
+        await expect(response).rejects.toThrow("call_cancelled");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect((await world.runOf(run.run.runId))?.status).toBe("waiting_approval");
+        run.input.emitter.emitTerminal({ status: "completed" });
+        await waitFor(async () => (await world.runOf(run.run.runId))?.finishedAt !== null);
+        expect((await world.runOf(run.run.runId))?.status).toBe("completed");
+      },
+      { overrideStore: () => ({ expireApproval: () => Effect.fail(busy) }) },
+    ));
 
   it("doesn't let a run complete over an open approval of its harness", () =>
     inWorld(async (world) => {
@@ -1039,17 +1133,78 @@ describe("answers that get lost", () => {
       expect(world.state.sent).toHaveLength(1);
     }));
 
-  it("gives no answer of one connection for another", () =>
+  it("gives no answer of one sign-in for another", () =>
     inWorld(async (world) => {
       allowWrites(world);
       const run = await world.startRun();
       (await leaveOne(world, run, "linear_create"))?.answer(answered("made"));
       await allEnded(world);
-      world.state.apps = world.state.apps.map((app) => ({ ...app, connectionId: "second" }));
+      await world.change("linear", { signInId: "second" });
       world.state.reply = () => answered("made there");
       expect(await run.call("linear_create", { title: "Trip" })).toMatchObject({
         content: [{ text: "made there" }],
       });
+    }));
+
+  it.each([
+    ["disconnected", null, "not_found"],
+    ["blocked", { rules: withRules({ write: "block" }) }, "not_allowed"],
+    ["signed out", { status: "signed_out" }, "signed_out"],
+  ] as const)("lets nobody join a call that has left once it is %s", (_, change, error) =>
+    inWorld(async (world) => {
+      allowWrites(world);
+      const before = world.state.apps;
+      const run = await world.startRun();
+      const create = (signal?: AbortSignal) => run.call("linear_create", { title: "Trip" }, signal);
+      const leaving = new AbortController();
+      const first = create(leaving.signal);
+      await waitFor(() => world.state.sent.length === 1);
+      await world.change("linear", change);
+      expect(await create()).toMatchObject(refused(error));
+      leaving.abort();
+      await expect(first).rejects.toThrow("call_cancelled");
+      world.state.apps = before;
+      const again = create();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      world.state.sent[0]?.answer(answered("made"));
+      expect(await again).toMatchObject({ content: [{ text: "made" }] });
+      expect(world.state.sent).toHaveLength(1);
+      // It was handed over, so this is a new one.
+      world.state.reply = () => answered("made again");
+      expect(await create()).toMatchObject({ content: [{ text: "made again" }] });
+    }),
+  );
+
+  it("keeps the answer of a call that has left from those who could not join it", () =>
+    inWorld(async (world) => {
+      allowWrites(world);
+      const run = await world.startRun();
+      const sent = await leaveOne(world, run, "linear_create");
+      const create = () => run.call("linear_create", { title: "Trip" });
+      await world.change("linear", { rules: withRules({ write: "block" }) });
+      expect(await create()).toMatchObject(refused("not_allowed"));
+      sent?.answer(answered("made"));
+      await allEnded(world);
+      allowWrites(world);
+      expect(await create()).toMatchObject({ content: [{ text: "made" }] });
+      expect(world.state.sent).toHaveLength(1);
+    }));
+
+  it("makes a call of its own with another sign-in, though the same one is under way", () =>
+    inWorld(async (world) => {
+      allowWrites(world);
+      const run = await world.startRun();
+      const create = () => run.call("linear_create", { title: "Trip" });
+      const first = create();
+      await waitFor(() => world.state.sent.length === 1);
+      await world.change("linear", { signInId: "second" });
+      const second = create();
+      await waitFor(() => world.state.sent.length === 2);
+      expect(world.state.sent.map(({ signInId }) => signInId)).toEqual(["first", "second"]);
+      world.state.sent[1]?.answer(answered("there"));
+      expect(await second).toMatchObject({ content: [{ text: "there" }] });
+      world.state.sent[0]?.answer(answered("here"));
+      expect(await first).toMatchObject({ content: [{ text: "here" }] });
     }));
 
   it("makes a call again that never left, or only looked something up", () =>

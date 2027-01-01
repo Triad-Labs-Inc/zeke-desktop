@@ -25,6 +25,11 @@ export interface ConnectedApp {
   readonly appId: string | null;
   readonly name: string;
   readonly accountLabel: string | null;
+  /**
+   * Which sign-in it has, `null` for none. Stays as it is while that one is renewed, and is another
+   * once the person signs in again, as that may be to another account.
+   */
+  readonly signInId: string | null;
   readonly status: ConnectionStatus;
   /** The workspaces it may be used in. */
   readonly workspaceIds: ReadonlyArray<string>;
@@ -116,9 +121,13 @@ export interface UpstreamPort {
     target: UpstreamTarget,
     signal: AbortSignal,
   ) => Promise<ReadonlyArray<OfferedTool>>;
-  /** Sends the call once, never again by itself. A rejection counts as `lost`. */
+  /**
+   * Sends the call once, never again by itself. A rejection counts as `lost`. With any other
+   * sign-in than `signInId` it is `not_sent`, looked at together with the token that goes out.
+   */
   readonly callTool: (
     call: UpstreamTarget & {
+      readonly signInId: string | null;
       readonly tool: string;
       readonly arguments: Readonly<Record<string, unknown>>;
     },
