@@ -221,7 +221,7 @@ export const sortFind = (candidate: ConnectionImportCandidate): SortedFind => {
           kind: "app",
           detail: [
             mayOnlyTakeKey(candidate)
-              ? "Its agent may use a key for it. Zeke connects only to apps you can sign in to in a browser."
+              ? "Your agent may use a key for this app. Zeke can’t use keys, but you can try signing in instead."
               : "It’s an app you sign in to. Connect it in Zeke for one sign-in across all agents.",
             ...(leftOut === null ? [] : [leftOut]),
           ].join(" "),

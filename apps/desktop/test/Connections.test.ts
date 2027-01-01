@@ -1,7 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ConnectionView } from "@zeke/shared";
 import { Deferred, Effect, Fiber, Layer, Queue, Schema, Stream } from "effect";
-import type { ConnectionEncoded, ConnectionsAnswer } from "../src/connectionsIpc.ts";
+import type {
+  ConnectionEncoded,
+  ConnectionsAnswer,
+  ConnectionSuggestions,
+} from "../src/connectionsIpc.ts";
 import { summaryOf } from "../src/connectionSummary.ts";
 import { IpcChannel } from "../src/ipc.ts";
 import type { LocalServerDetails, LocalServerReviewed } from "../src/localServersIpc.ts";
@@ -18,6 +22,7 @@ import {
   ConnectionsListener,
   ConnectionsService,
 } from "../src/main/connections/ConnectionsService.ts";
+import { ConnectionSuggester } from "../src/main/connections/suggestions/ConnectionSuggester.ts";
 import { ada, grace, makeWorld, sealForTest, settle, waitForView } from "./accountsFakes.ts";
 import { answered, fakeConnection, fingerprintOf, linearApp } from "./fakeConnections.ts";
 import { makeWorkspacesWorld, waitForWorkspaces, workspacesLayer } from "./workspacesFakes.ts";
@@ -48,6 +53,7 @@ interface Answers {
   readonly isEnabled?: boolean;
   /** How a start goes, for one that takes its time or fails alone. */
   readonly start?: (attemptId: string) => Effect.Effect<void, ConnectionsFailure>;
+  readonly suggest?: () => Effect.Effect<ConnectionSuggestions | null>;
 }
 
 /** Ada with two workspaces, the first selected, and a service that notes what it is asked. */
@@ -56,6 +62,7 @@ const setUp = ({
   failure,
   isEnabled = true,
   start = () => Effect.void,
+  suggest = () => Effect.succeed(null),
 }: Answers = {}) => {
   const world = makeWorld();
   world.file.contents = JSON.stringify({
@@ -83,7 +90,7 @@ const setUp = ({
           ConnectionsService,
           ConnectionsService.of({
             isEnabled: Effect.succeed(isEnabled),
-            directory: Effect.succeed([linearApp, { ...linearApp, appId: "soon", isReady: false }]),
+            directory: Effect.succeed([linearApp, { ...linearApp, appId: "new" }]),
             list: doing("list", [view]),
             read: (...args) =>
               Effect.sync(() => {
@@ -123,6 +130,16 @@ const setUp = ({
               showFile: doing("showFile", undefined),
             },
             events,
+          }),
+        ),
+        Layer.succeed(
+          ConnectionSuggester,
+          ConnectionSuggester.of({
+            suggest: (...args) =>
+              Effect.suspend(() => {
+                asked.push({ call: "suggest", args });
+                return suggest();
+              }),
           }),
         ),
         Layer.succeed(
@@ -203,6 +220,7 @@ const everyCall = (named: { accountId: string; workspaceId: string }) => {
       { ...named, place: { kind: "thread", provider: "codex", chatId: "chat" } },
     ],
     [IpcChannel.showAgentSetup, { ...named, file: "~/.claude.json" }],
+    [IpcChannel.getConnectionSuggestions, named],
   ] as const;
 };
 
@@ -230,15 +248,66 @@ describe("Connections in the main process", () => {
         answers[0],
         answered({
           connections: [summaryOf(setup.connection)],
-          apps: [linearApp],
+          apps: [linearApp, { ...linearApp, appId: "new" }],
           storage: "kept",
         }),
       );
-      assert.strictEqual(setup.asked.length, everyCall(scope).length);
+      // Suggesting asks for the connections first.
+      assert.strictEqual(setup.asked.length, everyCall(scope).length + 1);
       for (const { args } of setup.asked) {
         assert.deepStrictEqual(args[0], scope);
       }
     }),
+  );
+
+  it.effect("suggest only apps that are not connected", () =>
+    Effect.gen(function* () {
+      const setup = setUp();
+      const scope = { accountId: ada.id, workspaceId: setup.first };
+      yield* run(setup, (calls) => calls[IpcChannel.getConnectionSuggestions](scope));
+      assert.deepStrictEqual(setup.asked.at(-1), {
+        call: "suggest",
+        args: [scope, [{ ...linearApp, appId: "new" }]],
+      });
+    }),
+  );
+
+  it.effect.each(["another workspace", "signed out"])(
+    "suggest nothing once the person is elsewhere: %s",
+    (where) =>
+      Effect.gen(function* () {
+        const looking = yield* Deferred.make<void>();
+        const found = yield* Deferred.make<ConnectionSuggestions>();
+        const setup = setUp({
+          suggest: () =>
+            Effect.andThen(Deferred.succeed(looking, undefined), Deferred.await(found)),
+        });
+        const answer = yield* run(setup, (calls) =>
+          Effect.gen(function* () {
+            const asking = yield* Effect.forkChild(
+              calls[IpcChannel.getConnectionSuggestions]({
+                accountId: ada.id,
+                workspaceId: setup.first,
+              }),
+            );
+            yield* Deferred.await(looking);
+            if (where === "signed out") {
+              yield* (yield* Accounts).signOut(ada.id);
+            } else {
+              yield* (yield* Workspaces).select(ada.id, setup.second);
+            }
+            yield* Deferred.succeed(found, {
+              projectId: "project",
+              apps: [{ appId: "new", reason: { kind: "package" } }],
+            });
+            return yield* Fiber.join(asking);
+          }),
+        );
+        assert.deepStrictEqual(answer, {
+          status: "error",
+          message: connectionsNotices.elsewhere,
+        });
+      }),
   );
 
   it.effect("do nothing for another workspace or another account", () =>

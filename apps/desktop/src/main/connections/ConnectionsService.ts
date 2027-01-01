@@ -6,7 +6,7 @@ import type {
   NativeConnectionDuplicate,
   OwnCopiesPlace,
 } from "../../connectionImportsIpc.ts";
-import type { DirectoryApp } from "../../connectionDirectory.ts";
+import type { DirectoryApp } from "../../connectionDirectory/directoryApp.ts";
 import type {
   ActivityCursor,
   ConnectingTarget,

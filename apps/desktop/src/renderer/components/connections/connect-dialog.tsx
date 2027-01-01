@@ -40,6 +40,8 @@ export type ConnectSubject = {
       readonly appId: string;
       /** The app itself can refuse changes, so there is a choice to make first. */
       readonly canLimitToReading: boolean;
+      /** What is picked at first: no more than an agent has there already. */
+      readonly startsAt: "all" | "read";
       readonly connectionId: null;
       /** Set when an agent has it already. */
       readonly from?: FromSetup | null;
@@ -100,6 +102,8 @@ export function ConnectDialog({
       >
         {shown === null ? null : (
           <Steps
+            // Another app opened while this one closes starts with its own choice.
+            key={`${shown.appId} ${shown.connectionId ?? shown.startsAt}`}
             subject={shown}
             scope={scope}
             leave={leave}
@@ -133,7 +137,7 @@ function Steps({
   const onlyIn = from?.onlyIn ?? null;
   const candidateId = from?.candidateId;
   const { stage, start, openAgain } = useConnecting(scope);
-  const [access, setAccess] = useState<"all" | "read">("all");
+  const [access, setAccess] = useState(subject.connectionId === null ? subject.startsAt : "all");
   const [notice, setNotice] = useState<string | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
 

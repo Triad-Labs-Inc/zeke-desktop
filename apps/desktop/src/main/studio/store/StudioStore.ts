@@ -350,6 +350,7 @@ const makeStudioStore = (options: StudioStoreLayerOptions) =>
       listPausedTalks: lift((db) => db.listPausedTalks),
       releasePausedMessages: lift((db) => db.releasePausedMessages),
       listTypedMessages: lift((db) => db.listTypedMessages),
+      listTypedTexts: lift((db) => db.listTypedTexts),
       notePersonSpoke: lift((db) => db.notePersonSpoke),
       holdAtLimit: lift((db) => db.holdAtLimit),
       isHeldByStop: lift((db) => db.isHeldByStop),

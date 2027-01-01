@@ -3,7 +3,7 @@ import { Context, Effect, Layer, Stream } from "effect";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import type { DirectoryApp } from "../src/connectionDirectory.ts";
+import type { DirectoryApp } from "../src/connectionDirectory/directoryApp.ts";
 import type { ConnectingTarget } from "../src/connectionsIpc.ts";
 import { SystemBrowser } from "../src/main/accounts/Accounts.ts";
 import {
@@ -35,7 +35,7 @@ import type {
   AdapterRunInput,
   HarnessAdapter,
 } from "../src/runner/HarnessAdapter.ts";
-import { linearApp } from "./fakeConnections.ts";
+import { boardApp } from "./fakeConnections.ts";
 import { type FakeApp, loopbackRules, makeFakeApp } from "./remoteAppFakes.ts";
 import { makeBaseTarget, makeTempDir, waitForEffect } from "./studioRunnerTestHelpers.ts";
 import {
@@ -99,8 +99,8 @@ export interface LiveWorldOptions {
   /** The home folder in which the coding agents keep their settings: an empty one. */
   readonly agentsHome?: string;
   readonly signInTimeoutMs?: number;
-  /** What the directory says of the listed app. */
-  readonly canLimitToReading?: boolean;
+  /** Whether the directory has an address where the listed app itself refuses changes. */
+  readonly hasReadOnlyAddress?: boolean;
   /** Whether a workspace can save the projects of a connection at that moment. */
   readonly mayProjectsBeSaved?: () => boolean;
   /** And whether it can read them. */
@@ -118,7 +118,7 @@ export const inLive = <E>(
     storageRoot = makeTempDir(),
     agentsHome = makeTempDir(),
     signInTimeoutMs,
-    canLimitToReading = false,
+    hasReadOnlyAddress = false,
     mayProjectsBeSaved = () => true,
     mayProjectsBeRead = () => true,
     wrapConnections = () => ({}),
@@ -154,11 +154,11 @@ export const inLive = <E>(
         return true;
       };
       const listed: DirectoryApp = {
-        ...linearApp,
+        ...boardApp,
         appId: "desk",
         name: "Desk",
         url: app.serverUrl,
-        canLimitToReading,
+        ...(hasReadOnlyAddress ? { readOnlyUrl: `${app.serverUrl}?readonly=true` } : {}),
         tools: listedTools,
       };
       const opened: Array<URL> = [];

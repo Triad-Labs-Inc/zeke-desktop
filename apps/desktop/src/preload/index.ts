@@ -647,6 +647,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.setWorkspaceConnectedAgents, { accountId, workspaceId, change }),
   getConnections: (accountId, workspaceId) =>
     ipcRenderer.invoke(IpcChannel.getConnections, { accountId, workspaceId }),
+  getConnectionSuggestions: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.getConnectionSuggestions, { accountId, workspaceId }),
   startConnecting: (accountId, workspaceId, attemptId, target) =>
     ipcRenderer.invoke(IpcChannel.startConnecting, { accountId, workspaceId, attemptId, target }),
   openConnectingPage: (accountId, workspaceId, attemptId) =>

@@ -675,6 +675,20 @@
   neither may a general save of Studio's settings. Only `letFullAccessUseApps` does, both ways, as
   calls under way must hear of it: a yes lets go what waits, and taking it back stops what was
   checked but has not left.
+- **A listed app is shown only once somebody has tried it with Zeke
+  ([connectionDirectory.ts](../../apps/desktop/src/connectionDirectory.ts)):** a maker's documentation
+  and sign-in metadata do not say whether it lets this app in, nor which tools it really has. Only a
+  development run with `ZEKE_TRY_UNCHECKED_APPS=1` offers the others, to try them. A tool
+  that can delete, even as one of many things it does, is sorted under Delete, as is one that runs
+  any SQL. But one that can move money (also when it can delete too), hands out a password, or
+  passes for reading without its maker saying that it only reads, is left unsorted. It counts as one
+  that deletes all the same, and stays blocked until the person looks at it.
+- **Suggested apps come from the person's own words
+  ([ConnectionSuggester.ts](../../apps/desktop/src/main/connections/suggestions/ConnectionSuggester.ts)):**
+  only `listTypedTexts` and the package manifests of folders they attached are read, when Discover
+  opens. The page says so under them, so another source needs other words there. The
+  window gets a kind, a count and the project's id, never a package's name, a folder, a link or a
+  message. Nothing goes to the network or a log, not even that it failed.
 - **A call that may have left for an app is never repeated by Zeke, nor called failed.** The app may
   have done it, so without an answer its outcome is unknown. Agents repeat calls they lost patience
   with, and such a repeat must not become a second change.

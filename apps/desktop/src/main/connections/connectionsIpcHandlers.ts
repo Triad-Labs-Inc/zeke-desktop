@@ -29,6 +29,7 @@ import type {
   ConnectionEncoded,
   ConnectionsAnswer,
   ConnectionsOverview,
+  ConnectionSuggestions,
 } from "../../connectionsIpc.ts";
 import { summaryOf } from "../../connectionSummary.ts";
 import { IpcChannel } from "../../ipc.ts";
@@ -47,6 +48,7 @@ import {
   type ConnectionsScope,
   ConnectionsService,
 } from "./ConnectionsService.ts";
+import { ConnectionSuggester } from "./suggestions/ConnectionSuggester.ts";
 
 /**
  * The main process's answers to the window's calls for Settings ›
@@ -235,6 +237,7 @@ type Answers<Value> = (input: unknown) => Effect.Effect<ConnectionsAnswer<Value>
 
 export interface ConnectionsIpcHandlers {
   readonly [IpcChannel.getConnections]: Answers<ConnectionsOverview>;
+  readonly [IpcChannel.getConnectionSuggestions]: Answers<ConnectionSuggestions | null>;
   readonly [IpcChannel.startConnecting]: Answers<null>;
   readonly [IpcChannel.openConnectingPage]: Answers<null>;
   readonly [IpcChannel.cancelConnecting]: Answers<null>;
@@ -276,6 +279,7 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
   const workspaces = yield* Workspaces;
   const connections = yield* ConnectionsService;
   const listener = yield* ConnectionsListener;
+  const suggester = yield* ConnectionSuggester;
 
   /**
    * Where the person was when each of the last attempts began, oldest first. Also of one that is
@@ -300,12 +304,17 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
       : scope;
   });
 
+  const isOnScreen = ({ accountId, workspaceId }: ConnectionsScope) =>
+    Effect.map(
+      selected,
+      (scope) => scope?.accountId === accountId && scope.workspaceId === workspaceId,
+    );
+
   // What happens in an account or workspace that is not on screen is not the window's to know.
   yield* connections.events.pipe(
     Stream.runForEach((event) =>
       Effect.gen(function* () {
-        const scope = yield* selected;
-        if (scope?.accountId === event.accountId && scope.workspaceId === event.workspaceId) {
+        if (yield* isOnScreen(event)) {
           yield* listener.notify(event);
         }
       }),
@@ -402,10 +411,26 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
         ([list, apps, storage]): ConnectionsAnswer<ConnectionsOverview> =>
           done({
             connections: list.map((view) => summaryOf(encodeView(view))),
-            apps: apps.filter((app) => app.isReady),
+            apps,
             storage,
           }),
       ),
+    ),
+    [IpcChannel.getConnectionSuggestions]: answer(decodeNamed, notLoaded, (scope) =>
+      Effect.gen(function* (): Effect.fn.Return<
+        ConnectionsAnswer<ConnectionSuggestions | null>,
+        ConnectionsFailure
+      > {
+        const list = yield* connections.list(scope);
+        const apps = (yield* connections.directory).filter(
+          (app) => !list.some((one) => one.appId === app.appId),
+        );
+        const suggestions = yield* suggester.suggest(scope, apps);
+        // Looking takes a while, and it says something of what the person does there.
+        return (yield* isOnScreen(scope))
+          ? done(suggestions)
+          : problem(connectionsNotices.elsewhere);
+      }),
     ),
     [IpcChannel.startConnecting]: answer(decodeStart, notStarted, (scope, { attemptId, target }) =>
       target.kind === "link" && !isServer({ _tag: "remote", url: target.url })

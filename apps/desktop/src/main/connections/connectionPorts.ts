@@ -211,6 +211,11 @@ export interface OpenWorkspacesPort {
   /** Also drops what the workspace kept about connections that went while it was closed. */
   readonly opened: (scope: StudioScope) => Effect.Effect<void>;
   readonly closing: (scope: StudioScope) => Effect.Effect<void>;
+  /** Does `work` on the workspace's database, or fails when that is closed. One call at a time. */
+  readonly inOpen: <A, E>(
+    scope: StudioScope,
+    work: Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E | PortError>;
   /** The store has already taken it off every connection's list of projects. */
   readonly projectGone?: (scope: StudioScope, projectId: string) => Effect.Effect<void>;
 }

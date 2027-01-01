@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { connectionRuleOf, ConnectionView } from "@zeke/shared";
+import { listedAppRules } from "@zeke/shared/connectionRules";
 import { Clock, Deferred, Effect, Fiber, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
@@ -57,6 +58,15 @@ const signInOf = ({ store }: LiveWorld, connectionId: string) =>
   store.readSignIn(scopeA.accountId, connectionId);
 const usedIn = (world: LiveWorld, connectionId: string, scope: ConnectionsScope = scopeA) =>
   world.studioStore.setConnectionProjects(scope, connectionId, []);
+/** The tools of the only connection that stay blocked until the person looks at them. */
+const newToolsOf = ({ settings }: LiveWorld) =>
+  settings
+    .list(scopeA)
+    .pipe(
+      Effect.map(([one]) =>
+        one?.tools.filter(({ state }) => state === "new").map(({ name }) => name),
+      ),
+    );
 /** Whether anybody still waits for the person to come back from `page`. */
 const comesBack = (world: LiveWorld, page: URL | undefined) =>
   Effect.promise(async () => {
@@ -227,22 +237,44 @@ describe("connecting a listed app", () => {
     ),
   );
 
-  it.live("starts nothing for an app that isn't listed, or that nothing holds to reading", () =>
+  it.live("starts nothing for an app that isn't listed, or that can't be held to reading", () =>
+    inLive((world) =>
+      Effect.gen(function* () {
+        const start = (target: Parameters<typeof world.settings.startConnecting>[2]) =>
+          reasonOf(world.settings.startConnecting(scopeA, "attempt", target));
+        assert.strictEqual(yield* start({ ...desk, appId: "other" }), "not_saved");
+        assert.strictEqual(yield* start({ ...desk, access: "read" }), "not_saved");
+        assert.strictEqual(
+          yield* start({ kind: "link", url: "https://me:secret@app.example.com/mcp" }),
+          "not_saved",
+        );
+        assert.strictEqual(yield* start({ kind: "connection", connectionId: "none" }), "gone");
+        assert.strictEqual(world.app.state.requests.length, 0);
+      }),
+    ),
+  );
+
+  it.live("only ever reaches the address that refuses changes, for someone who chose reading", () =>
     inLive(
       (world) =>
         Effect.gen(function* () {
-          const start = (target: Parameters<typeof world.settings.startConnecting>[2]) =>
-            reasonOf(world.settings.startConnecting(scopeA, "attempt", target));
-          assert.strictEqual(yield* start({ ...desk, appId: "other" }), "not_saved");
-          assert.strictEqual(yield* start({ ...desk, access: "read" }), "not_saved");
-          assert.strictEqual(
-            yield* start({ kind: "link", url: "https://me:secret@app.example.com/mcp" }),
-            "not_saved",
-          );
-          assert.strictEqual(yield* start({ kind: "connection", connectionId: "none" }), "gone");
-          assert.strictEqual(world.app.state.requests.length, 0);
+          const asked = new Set<string>();
+          const answerTools = world.app.state.intercept;
+          world.app.state.intercept = (request, response, body) => {
+            if (request.url?.startsWith("/mcp") === true) asked.add(request.url);
+            return answerTools?.(request, response, body) ?? false;
+          };
+          yield* connectUntil(world, { ...desk, access: "read" }, "connected");
+          const [connection] = yield* world.settings.list(scopeA);
+          assert.isDefined(connection);
+          const { connectionId } = connection;
+          yield* world.settings.tryAgain(scopeA, connectionId);
+          // Signing in again must not widen it.
+          yield* connectUntil(world, { kind: "connection", connectionId }, "connected");
+          yield* world.settings.tryAgain(scopeA, connectionId);
+          assert.deepStrictEqual([...asked], ["/mcp?readonly=true"]);
         }),
-      { canLimitToReading: true },
+      { hasReadOnlyAddress: true },
     ),
   );
 
@@ -668,6 +700,44 @@ describe("an app behind a link", () => {
 });
 
 describe("signing in again", () => {
+  it.live("takes the directory's word at the first sign-in to an app from an agent's setup", () =>
+    inLive((world) =>
+      Effect.gen(function* () {
+        // As `ConnectionImports` adds one.
+        const { connectionId } = yield* world.store.create(scopeA.accountId, {
+          appId: "desk",
+          name: "Desk",
+          server: { _tag: "remote", url: world.app.serverUrl },
+          accountLabel: null,
+          workspaceIds: [scopeA.workspaceId],
+          rules: listedAppRules,
+          acceptedTools: {},
+          catalog: [],
+          isOnInNewThreads: true,
+          stillAsksInFullAccess: false,
+          trust: null,
+          signIn: null,
+        });
+        world.app.state.toolPages.push(["brand-new"]);
+        yield* connectUntil(world, { kind: "connection", connectionId }, "connected");
+        assert.deepStrictEqual(yield* newToolsOf(world), ["brand-new"]);
+      }),
+    ),
+  );
+
+  it.live("counts no tool as looked at when an app that had none is signed in to again", () =>
+    inLive((world) =>
+      Effect.gen(function* () {
+        const { toolPages } = world.app.state;
+        world.app.state.toolPages = [[]];
+        const connectionId = yield* connectDesk(world);
+        world.app.state.toolPages = toolPages;
+        yield* connectUntil(world, { kind: "connection", connectionId }, "connected");
+        assert.deepStrictEqual(yield* newToolsOf(world), ["find", "create", "erase"]);
+      }),
+    ),
+  );
+
   it.live("keeps the old sign-in when the new one is cancelled or fails", () =>
     inLive((world) =>
       Effect.gen(function* () {

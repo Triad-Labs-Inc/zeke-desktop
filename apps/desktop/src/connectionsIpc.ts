@@ -6,7 +6,7 @@ import type {
 } from "@zeke/shared/connectionRules";
 import type { StudioProvider } from "@zeke/shared/studioState";
 import type { ConnectionFailure } from "./connectionActivity.ts";
-import type { DirectoryApp } from "./connectionDirectory.ts";
+import type { DirectoryApp } from "./connectionDirectory/directoryApp.ts";
 import {
   ConnectionImportsIpcChannel,
   type ConnectionImportsZekeApi,
@@ -23,6 +23,7 @@ import { LocalServersIpcChannel, type LocalServersZekeApi } from "./localServers
  */
 export const ConnectionsIpcChannel = {
   getConnections: "connections:get",
+  getConnectionSuggestions: "connections:suggest",
   startConnecting: "connections:start",
   openConnectingPage: "connections:open-page",
   cancelConnecting: "connections:cancel",
@@ -79,7 +80,7 @@ export interface ConnectionSummary {
 
 export interface ConnectionsOverview {
   readonly connections: ReadonlyArray<ConnectionSummary>;
-  /** The listed apps that are ready. */
+  /** The listed apps the person may connect. */
   readonly apps: ReadonlyArray<DirectoryApp>;
   readonly storage: ConnectionsStorage;
 }
@@ -124,6 +125,23 @@ export interface ConnectionActivityPage {
   readonly entries: ReadonlyArray<ConnectionActivityView>;
   /** `null` on the last page. */
   readonly next: ActivityCursor | null;
+}
+
+/**
+ * Why an app would help: links to it the person pasted in the project this week, or a package of
+ * it that the project has. Never which ones.
+ */
+export type ConnectionSuggestionReason =
+  { readonly kind: "pasted_links"; readonly count: number } | { readonly kind: "package" };
+
+/** Apps for the project the person works in, worked out on this computer. */
+export interface ConnectionSuggestions {
+  readonly projectId: string;
+  /** One to three. */
+  readonly apps: ReadonlyArray<{
+    readonly appId: string;
+    readonly reason: ConnectionSuggestionReason;
+  }>;
 }
 
 /** What to sign in to. */
@@ -234,6 +252,14 @@ export interface ConnectionsZekeApi extends LocalServersZekeApi, ConnectionImpor
     accountId: string,
     workspaceId: string,
   ): Promise<ConnectionsAnswer<ConnectionsOverview>>;
+  /**
+   * Listed apps, not connected, that would help where the person works now, or `null`. The window
+   * gets what its sentence needs, and no package's name, folder, link or message.
+   */
+  getConnectionSuggestions(
+    accountId: string,
+    workspaceId: string,
+  ): Promise<ConnectionsAnswer<ConnectionSuggestions | null>>;
   /**
    * Starts signing in, and answers once it has begun. The window names the
    * attempt, so no notice about it can come before its name.

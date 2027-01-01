@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Plugin } from "vite";
+import { connectionDirectory } from "../src/connectionDirectory.ts";
 import { thirdPartyNoticesFile } from "../src/thirdPartyNotices.ts";
 
 /** Texts of packages that are published without one, from their repository. */
@@ -74,6 +75,12 @@ export const packageNoticeOf = (folder: string, desktopFolder: string): PackageN
   };
 };
 
+/** The marks in `src/renderer/lib/connectionMarks.ts` come from no package. */
+const appMarksNotice = [
+  "The marks of other companies' apps in Settings are their makers' own. The names and marks are their owners' trademarks, and only say which app is meant. Zeke Desktop is not affiliated with, or endorsed or sponsored by, any of them.",
+  ...connectionDirectory.flatMap(({ trademark }) => trademark ?? []),
+].join("\n\n");
+
 /** The file's text: packages with the very same text share it. Throws for one without any. */
 export const thirdPartyNoticesText = (packages: ReadonlyArray<PackageNotice>): string => {
   const without = packages.filter(({ text }) => text === null).map(({ name }) => name);
@@ -93,6 +100,7 @@ export const thirdPartyNoticesText = (packages: ReadonlyArray<PackageNotice>): s
   return [
     "Zeke Desktop holds the open-source and other third-party software below, each under its own licence.\nThe licences of Electron and Chromium are beside this file.\n",
     ...sections,
+    `${appMarksNotice}\n`,
   ].join(`\n${"-".repeat(80)}\n\n`);
 };
 

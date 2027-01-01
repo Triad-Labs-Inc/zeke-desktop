@@ -1,7 +1,7 @@
 import { connectionToolGroups, listedAppRules } from "@zeke/shared/connectionRules";
-import { ExternalLinkIcon, LockIcon } from "lucide-react";
+import { ExternalLinkIcon, EyeIcon, LockIcon } from "lucide-react";
 import { type RefObject, useId, useState } from "react";
-import type { DirectoryApp, DirectoryTool } from "../../../connectionDirectory.ts";
+import type { DirectoryApp, DirectoryTool } from "../../../connectionDirectory/directoryApp.ts";
 import type { ConnectionSummary } from "../../../connectionsIpc.ts";
 import {
   connectedWord,
@@ -52,7 +52,10 @@ export function AppDetails({
               {name}
             </h1>
             <p className="text-detail leading-5 text-muted-foreground">
-              Made by {app.maker} · checked by Zeke in {app.checkedIn}
+              Made by {app.maker}
+              {app.state.kind === "ready"
+                ? ` · checked by Zeke in ${app.state.checkedIn}`
+                : " · not checked by Zeke yet"}
             </p>
           </div>
           {connection === undefined ? (
@@ -66,6 +69,13 @@ export function AppDetails({
 
       <ConnectionGroup title="What agents can do">
         <RowsCard>
+          {app.tools.length > 0 ? null : (
+            <FactRow
+              icon={EyeIcon}
+              title="Zeke doesn’t know its tools yet"
+              detail="Once it’s connected, each one stays blocked until you look at it."
+            />
+          )}
           {connectionToolGroups.map((group) => {
             const tools = app.tools.filter((tool) => tool.group === group);
             return tools.length === 0 ? null : (
@@ -107,6 +117,9 @@ export function AppDetails({
           </p>
         ))}
       </ConnectionGroup>
+      {app.trademark === undefined ? null : (
+        <p className="text-detail leading-5 text-muted-foreground">{app.trademark}</p>
+      )}
     </div>
   );
 }

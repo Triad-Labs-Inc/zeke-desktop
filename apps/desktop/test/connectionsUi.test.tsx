@@ -18,9 +18,13 @@ import type {
   ConnectionActivityView,
   ConnectionEncoded,
   ConnectionsAnswer,
+  ConnectionSuggestionReason,
+  ConnectionSuggestions,
   FoundApp,
 } from "../src/connectionsIpc.ts";
+import { connectionDirectory } from "../src/connectionDirectory.ts";
 import { App } from "../src/renderer/App.tsx";
+import { wantConnectionPage } from "../src/renderer/lib/connectionsPlace.ts";
 import { withRuleChange } from "../src/renderer/lib/useConnectionChanges.ts";
 import { useDialogSave } from "../src/renderer/lib/useDialogSave.ts";
 import { useLateRefusal } from "../src/renderer/lib/useLateRefusal.ts";
@@ -31,6 +35,7 @@ import {
   fakeConnection,
   fakeTool,
   fingerprintOf,
+  linearApp,
   linearTools,
   overviewOf,
 } from "./fakeConnections.ts";
@@ -152,6 +157,21 @@ const openPage = async (answers: ConnectionsAnswers) => {
   return { ...opened, link };
 };
 
+const awaiting = {
+  appId: "untried",
+  name: "Untried",
+  state: { kind: "awaiting_check" },
+} as const;
+
+const suggestionsFor = (reason: ConnectionSuggestionReason): ConnectionSuggestions => ({
+  projectId: "checkout",
+  apps: [{ appId: "linear", reason }],
+});
+const suggesting = (reason: ConnectionSuggestionReason) => ({
+  getConnectionSuggestions: () => answered(suggestionsFor(reason)),
+  getConnectionProjects: () => answered([{ projectId: "checkout", name: "Checkout" }]),
+});
+
 const rejected = () => Promise.reject(new Error("no handler"));
 const focused = () => document.activeElement;
 
@@ -163,6 +183,19 @@ describe("Settings while connections are off", () => {
     act(() => zeke.pushOpenSettings("connections"));
     expect(await screen.findByRole("main", { name: "General" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: /^Discover/ })).toBeNull();
+    expect(new Set(zeke.connectionCalls.map((call) => call.name))).toEqual(
+      new Set(["getConnections"]),
+    );
+  });
+
+  it("looks through nothing while they are on and Settings is closed", async () => {
+    const zeke = stubZeke({ view, workspaces, connections: mainWith().answers });
+    render(<App />);
+    await screen.findByRole("heading", { level: 2, name: fernhill.name });
+    await waitFor(() => expect(zeke.connectionCalls.length).toBeGreaterThan(0));
+    expect(zeke.connectionCalls.some((call) => call.name === "getConnectionSuggestions")).toBe(
+      false,
+    );
   });
 });
 
@@ -218,12 +251,164 @@ describe("Finding an app", () => {
     const planning = await screen.findByRole("region", { name: "Plan and write" });
     expect(within(planning).getAllByRole("listitem")).toHaveLength(2);
     expect(within(planning).getByText("Connected")).toBeTruthy();
-    const search = screen.getByRole("searchbox", { name: "Search apps" });
-    await user.type(search, "pap");
-    expect(within(planning).getAllByRole("listitem")).toHaveLength(1);
+    const search = screen.getByRole("searchbox", { name: "Search apps, or what you want done" });
+    await user.type(search, "file a bug");
+    const found = screen.getByRole("list", { name: "Apps found" });
+    expect(within(found).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(found).getByRole("button", { name: /^Linear/ })).toBeTruthy();
+    expect(within(found).getByText("Connected")).toBeTruthy();
+    const said = within(screen.getByRole("tabpanel")).getByRole("status");
+    expect(said.textContent).toBe("1 app found");
     await user.clear(search);
+    expect(said.textContent).toBe("");
     await user.type(search, "rota");
+    expect(said.textContent).toBe("No apps found");
     expect(screen.getByText("No app matches “rota”")).toBeTruthy();
+  });
+
+  it("finds a connected app that isn’t listed, and connected ones by what they are for", async () => {
+    const rota = fakeConnection({ connectionId: "rota", appId: null, name: "Team rota" });
+    const { user } = await openConnections(mainWith([fakeConnection(), rota]).answers);
+    const search = await screen.findByRole("searchbox", {
+      name: "Search apps, or what you want done",
+    });
+    await user.type(search, "rota");
+    const found = screen.getByRole("list", { name: "Apps found" });
+    expect(within(found).getByRole("button", { name: "Team rota" })).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: /^Connected/ }));
+    await user.type(screen.getByRole("searchbox", { name: "Search your apps" }), "issues");
+    expect(screen.getByRole("button", { name: /^Linear/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Team rota/ })).toBeNull();
+    await user.clear(screen.getByRole("searchbox", { name: "Search your apps" }));
+    expect(screen.getByRole("button", { name: /^Team rota/ })).toBeTruthy();
+  });
+
+  it("finds a connected app also when one that isn’t connected fits the words better", async () => {
+    const stripe = fakeConnection({ connectionId: "stripe", appId: "stripe", name: "Stripe" });
+    const { user } = await openConnections({
+      ...mainWith([stripe]).answers,
+      getConnections: () => overviewOf([stripe], connectionDirectory),
+    });
+    await user.click(await screen.findByRole("tab", { name: /^Connected/ }));
+    const search = screen.getByRole("searchbox", { name: "Search your apps" });
+    await user.type(search, "customer refund requests");
+    expect(screen.getByRole("button", { name: /^Stripe/ })).toBeTruthy();
+  });
+
+  it("suggests apps for the project with the reason, once a visit", async () => {
+    const { user, callsTo } = await openConnections({
+      ...mainWith().answers,
+      ...suggesting({ kind: "pasted_links", count: 6 }),
+    });
+    const group = await screen.findByRole("region", { name: "Suggested for Checkout" });
+    expect(
+      within(group).getByText("You pasted six Linear links in this project this week"),
+    ).toBeTruthy();
+    expect(within(group).getByText(/^Worked out on this computer/)).toBeTruthy();
+    // It is in one place only.
+    expect(screen.getAllByRole("button", { name: "Connect Linear" })).toHaveLength(1);
+    await user.type(screen.getByRole("searchbox"), "whiteboard");
+    expect(screen.queryByRole("region", { name: "Suggested for Checkout" })).toBeNull();
+    await user.clear(screen.getByRole("searchbox"));
+    await user.click(screen.getByRole("button", { name: /^Linear/ }));
+    await user.click(await screen.findByRole("button", { name: "Back to Connections" }));
+    await waitFor(() => expect(focused()?.textContent).toMatch(/^Linear/));
+    expect(callsTo("getConnectionSuggestions")).toHaveLength(1);
+  });
+
+  it("says what a project needs an app for, and nothing of one that can’t be opened", async () => {
+    const answers = { ...mainWith().answers, ...suggesting({ kind: "package" }) };
+    await openConnections(answers);
+    const group = await screen.findByRole("region", { name: "Suggested for Checkout" });
+    expect(within(group).getByText("Checkout works with Linear")).toBeTruthy();
+    cleanup();
+    await openConnections({ ...answers, getConnectionProjects: () => answered([]) });
+    const unnamed = await screen.findByRole("region", { name: "Suggested for you" });
+    expect(within(unnamed).getByText(linearApp.summary)).toBeTruthy();
+    expect(screen.queryByText(/works with Linear/)).toBeNull();
+  });
+
+  it("shows the apps without suggestions that take too long, and does not add them later", async () => {
+    const late = Promise.withResolvers<ConnectionsAnswer<ConnectionSuggestions>>();
+    const { callsTo } = await openConnections({
+      ...mainWith().answers,
+      ...suggesting({ kind: "package" }),
+      getConnectionSuggestions: () => late.promise,
+    });
+    expect(await screen.findByRole("button", { name: "Connect Linear" })).toBeTruthy();
+    const before = callsTo("getConnectionProjects").length;
+    await act(async () => {
+      late.resolve(answered(suggestionsFor({ kind: "package" })));
+      await late.promise;
+    });
+    expect(screen.queryByRole("region", { name: "Suggested for Checkout" })).toBeNull();
+    expect(callsTo("getConnectionProjects")).toHaveLength(before);
+  });
+
+  it("asks nothing more for suggestions once the page is gone", async () => {
+    const late = Promise.withResolvers<ConnectionsAnswer<ConnectionSuggestions>>();
+    const { callsTo } = await openConnections({
+      ...mainWith().answers,
+      ...suggesting({ kind: "package" }),
+      getConnectionSuggestions: () => late.promise,
+    });
+    await waitFor(() => expect(callsTo("getConnectionSuggestions")).toHaveLength(1));
+    const before = callsTo("getConnectionProjects").length;
+    cleanup();
+    await act(async () => {
+      late.resolve(answered(suggestionsFor({ kind: "package" })));
+      await late.promise;
+    });
+    expect(callsTo("getConnectionProjects")).toHaveLength(before);
+  });
+
+  it("asks again for suggestions when somebody left before they came", async () => {
+    const late = Promise.withResolvers<ConnectionsAnswer<ConnectionSuggestions>>();
+    const answers = [late.promise, answered(suggestionsFor({ kind: "package" }))];
+    const { user, callsTo } = await openConnections({
+      ...mainWith().answers,
+      ...suggesting({ kind: "package" }),
+      getConnectionSuggestions: () => answers.shift() ?? answered(null),
+    });
+    await waitFor(() => expect(callsTo("getConnectionSuggestions")).toHaveLength(1));
+    await user.click(screen.getByRole("tab", { name: /^Connected/ }));
+    await user.click(screen.getByRole("tab", { name: /^Discover/ }));
+    expect(await screen.findByRole("region", { name: "Suggested for Checkout" })).toBeTruthy();
+  });
+
+  it("says at once that there is nothing to pick from, and looks through nothing", async () => {
+    const { callsTo } = await openConnections({
+      ...mainWith().answers,
+      ...suggesting({ kind: "package" }),
+      getConnections: () => overviewOf([], []),
+    });
+    await act(async () => {});
+    expect(screen.getByText("No apps to pick from yet")).toBeTruthy();
+    expect(callsTo("getConnectionSuggestions")).toHaveLength(0);
+  });
+
+  it.each([
+    ["gives the focus to a row that comes after the page", false],
+    ["leaves the focus where somebody put it before the row came", true],
+  ])("%s", async (_, movesOn) => {
+    const late = Promise.withResolvers<ConnectionsAnswer<ConnectionSuggestions | null>>();
+    wantConnectionPage(scope, fakeConnection().connectionId);
+    const { user } = await openSettings({
+      ...mainWith([fakeConnection()]).answers,
+      getConnectionSuggestions: () => late.promise,
+    });
+    await user.click(screen.getByRole("button", { name: "Connections" }));
+    await user.click(await screen.findByRole("button", { name: "Back to Connections" }));
+    const title = screen.getByRole("heading", { level: 1, name: "Connections" });
+    expect(focused()).toBe(title);
+    if (movesOn) act(() => screen.getByRole("searchbox").focus());
+    await act(async () => {
+      late.resolve(answered(null));
+      await late.promise;
+    });
+    await screen.findByRole("region", { name: "Plan and write" });
+    const row = screen.getByRole("button", { name: /^Linear/ });
+    expect(focused()).toBe(movesOn ? screen.getByRole("searchbox") : row);
   });
 
   it("shows what agents could do with one, and gives the focus back", async () => {
@@ -248,6 +433,31 @@ describe("Finding an app", () => {
     expect(await screen.findByText("Give your agents the apps you work in")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Find an app" }));
     expect(await screen.findByRole("button", { name: "Connect Linear" })).toBeTruthy();
+  });
+
+  it("leads to adding one by link while there are none to pick from", async () => {
+    const { user } = await openConnections({
+      ...mainWith().answers,
+      getConnections: () => overviewOf([], []),
+    });
+    const list = await screen.findByRole("tabpanel", { name: "Discover" });
+    await user.click(await within(list).findByRole("button", { name: "Add unlisted app" }));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Add an app that isn’t listed" }),
+    ).toBeTruthy();
+  });
+
+  it("says that an app was checked only when somebody did", async () => {
+    const { user } = await openConnections({
+      ...mainWith().answers,
+      getConnections: () => overviewOf([], [linearApp, { ...linearApp, ...awaiting }]),
+    });
+    await user.click(await screen.findByRole("button", { name: /^Linear/ }));
+    expect(screen.getByText(/checked by Zeke in/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Back to Connections" }));
+    await user.click(await screen.findByRole("button", { name: /^Untried/ }));
+    expect(screen.getByText(/not checked by Zeke yet/)).toBeTruthy();
+    expect(screen.queryByText(/checked by Zeke in/)).toBeNull();
   });
 
   it("says why the apps could not be read, and tries again", async () => {

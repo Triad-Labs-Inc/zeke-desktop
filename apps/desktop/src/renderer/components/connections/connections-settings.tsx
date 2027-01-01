@@ -1,9 +1,10 @@
 import { GlobeIcon, TriangleAlertIcon } from "lucide-react";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
-import type { DirectoryApp } from "../../../connectionDirectory.ts";
+import type { DirectoryApp } from "../../../connectionDirectory/directoryApp.ts";
 import type { ConnectionSummary } from "../../../connectionsIpc.ts";
 import { type FromSetup, listWords } from "../../lib/agentSetupWords.ts";
 import { forgetWantedConnectionPage, wantedConnectionPage } from "../../lib/connectionsPlace.ts";
+import { useConnectionSuggestions } from "../../lib/useConnectionSuggestions.ts";
 import type { ConnectionsController, ConnectionsScope } from "../../lib/useConnections.ts";
 import { useOnline } from "../../lib/useOnline.ts";
 import type { LateRefusal } from "../../lib/useLateRefusal.ts";
@@ -92,10 +93,27 @@ export default function ConnectionsSettings({
     page?.kind === "add" || page?.kind === "bring_in"
       ? page.kind
       : (app?.appId ?? connection?.connectionId ?? null);
+  // While there is nothing to pick from, nothing is looked through either.
+  const suggestsApps =
+    shownPage === null && tab === "discover" && overview !== undefined && overview.apps.length > 0;
+  const suggestions = useConnectionSuggestions(scope, suggestsApps);
+  const isWaiting = suggestsApps && suggestions === undefined && query.trim() === "";
   const previousPage = useRef(shownPage);
+  const isRowLate = useRef(false);
   useEffect(() => {
     const previous = previousPage.current;
+    // Until the rows are there the title has the focus. Somebody who left it meanwhile keeps theirs.
+    if (shownPage === null && previous !== null && isWaiting) {
+      isRowLate.current = true;
+      title.current?.focus();
+      return;
+    }
     previousPage.current = shownPage;
+    const hasMovedOn = isRowLate.current && document.activeElement !== title.current;
+    isRowLate.current = false;
+    if (shownPage === null && hasMovedOn) {
+      return;
+    }
     if (shownPage !== null) {
       title.current?.focus();
     } else if (previous !== null) {
@@ -109,7 +127,7 @@ export default function ConnectionsSettings({
               );
       (row ?? title.current)?.focus();
     }
-  }, [shownPage, title]);
+  }, [shownPage, isWaiting, title]);
   // Settings opened straight at this section: its title was not here yet to take the focus.
   useEffect(() => {
     if (document.activeElement === document.body) {
@@ -127,15 +145,17 @@ export default function ConnectionsSettings({
   const bringIn = () => open({ kind: "bring_in" });
   const back = () => setPage(null);
   const connect = (
-    { name, appId, canLimitToReading }: DirectoryApp,
+    { name, appId, readOnlyUrl }: DirectoryApp,
     opener: HTMLElement,
     from: FromSetup | null = null,
+    isReadOnly = false,
   ) => {
     setNews(null);
     setSubject({
       name,
       appId,
-      canLimitToReading,
+      canLimitToReading: readOnlyUrl !== undefined,
+      startsAt: isReadOnly ? "read" : "all",
       connectionId: null,
       from,
       opener,
@@ -212,10 +232,10 @@ export default function ConnectionsSettings({
           onReadOverview={() => void reload()}
           onBroughtIn={onBroughtIn}
           onAdd={(start) => open({ kind: "add", start })}
-          onConnectListed={(appId, opener, from) => {
+          onConnectListed={({ appId, isReadOnly }, opener, from) => {
             const listed = overview?.apps.find((one) => one.appId === appId);
             if (listed !== undefined) {
-              connect(listed, opener, from);
+              connect(listed, opener, from, isReadOnly);
             }
           }}
           onOpenConnection={openConnection}
@@ -305,7 +325,7 @@ export default function ConnectionsSettings({
       >
         <div className="flex flex-col gap-4">
           <SearchInput
-            label={tab === "discover" ? "Search apps" : "Search your apps"}
+            label={tab === "discover" ? "Search apps, or what you want done" : "Search your apps"}
             value={query}
             onValueChange={setQuery}
             onClear={() => setQuery("")}
@@ -352,9 +372,10 @@ export default function ConnectionsSettings({
         <TabsContent value="discover">
           {overview === undefined ? (
             <LoadingRows isGoing={error === null} />
-          ) : (
+          ) : isWaiting ? null : (
             <DiscoverApps
               overview={overview}
+              suggestions={suggestions ?? null}
               query={query}
               onOpen={(appId) => open({ kind: "app", appId })}
               onOpenConnection={openConnection}
@@ -377,6 +398,7 @@ export default function ConnectionsSettings({
               }
               connections={overview.connections}
               endsWithApp={overview.storage === "ends_with_app"}
+              apps={overview.apps}
               now={readAt}
               query={query}
               scope={scope}
