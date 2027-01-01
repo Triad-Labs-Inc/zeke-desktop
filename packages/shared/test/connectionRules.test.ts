@@ -5,6 +5,7 @@ import {
   type ConnectionCallDecision,
   type ConnectionCallFacts,
   connectionRuleOf,
+  connectionToolGroupOf,
   connectionToolIdentity,
   decideConnectionCall,
   isConnectionInProject,
@@ -98,18 +99,47 @@ describe("decideConnectionCall", () => {
   });
 });
 
+describe("connectionToolGroupOf", () => {
+  it("classifies tools from MCP annotations with safe MCP defaults", () => {
+    assert.strictEqual(connectionToolGroupOf({ readOnlyHint: true }), "read");
+    assert.strictEqual(
+      connectionToolGroupOf({ readOnlyHint: true, destructiveHint: false }),
+      "read",
+    );
+    // Per MCP spec, destructiveHint is meaningful only when readOnlyHint is false.
+    assert.strictEqual(
+      connectionToolGroupOf({ readOnlyHint: true, destructiveHint: true }),
+      "read",
+    );
+    assert.strictEqual(
+      connectionToolGroupOf({ readOnlyHint: false, destructiveHint: false }),
+      "write",
+    );
+    assert.strictEqual(connectionToolGroupOf({ destructiveHint: false }), "write");
+    assert.strictEqual(
+      connectionToolGroupOf({ readOnlyHint: false, destructiveHint: true }),
+      "delete",
+    );
+    assert.strictEqual(connectionToolGroupOf({ readOnlyHint: false }), "delete");
+    assert.strictEqual(connectionToolGroupOf({ destructiveHint: true }), "delete");
+    assert.strictEqual(connectionToolGroupOf({}), "delete");
+    assert.strictEqual(connectionToolGroupOf(undefined), "delete");
+  });
+});
+
 describe("connectionRuleOf", () => {
-  it("goes by the tool's own rule, then by its group", () => {
+  it("goes by the tool's own rule, then by its group, and blocks nothing by default", () => {
     const rules = { ...listedAppRules, tools: { create_issue: "allow" as const } };
+    assert.strictEqual(connectionRuleOf(rules, { name: "lookup", group: "read" }), "allow");
     assert.strictEqual(connectionRuleOf(rules, { name: "create_issue", group: "write" }), "allow");
     assert.strictEqual(connectionRuleOf(rules, { name: "comment", group: "write" }), "ask");
-    assert.strictEqual(connectionRuleOf(rules, { name: "remove", group: "delete" }), "block");
+    assert.strictEqual(connectionRuleOf(rules, { name: "remove", group: "delete" }), "ask");
   });
 
   it("is not fooled by a tool named like something every object has", () => {
     assert.strictEqual(
       connectionRuleOf(listedAppRules, { name: "constructor", group: "delete" }),
-      "block",
+      "ask",
     );
   });
 
@@ -157,6 +187,7 @@ describe("connectionToolIdentity", () => {
     name: "create_issue",
     description: "Creates an issue.",
     inputSchema: { type: "object", properties: { title: { type: "string" }, team: {} } },
+    group: "write" as const,
   };
 
   it("is the same whatever order an app sends the keys in", () => {
@@ -169,11 +200,13 @@ describe("connectionToolIdentity", () => {
     );
   });
 
-  it("changes with the name, the description and what the tool takes", () => {
+  it("changes with the name, description, schema, or classified group", () => {
     const changed = [
       { ...tool, name: "create_issues" },
       { ...tool, description: "Creates an issue and emails it." },
       { ...tool, inputSchema: { ...tool.inputSchema, required: ["title"] } },
+      { ...tool, group: "read" as const },
+      { ...tool, group: "delete" as const },
     ];
     for (const other of changed) {
       assert.notStrictEqual(connectionToolIdentity(other), connectionToolIdentity(tool));

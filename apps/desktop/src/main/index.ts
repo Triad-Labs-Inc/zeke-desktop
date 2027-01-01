@@ -192,8 +192,8 @@ import {
   ConnectionsCalls,
   type ConnectionsIpcHandlers,
 } from "./connections/connectionsIpcHandlers.ts";
+import { listedApps } from "../connectionDirectory.ts";
 import { connectionsLayer } from "./connections/liveConnections.ts";
-import { offeredApps } from "./connections/offeredApps.ts";
 import { ConnectionSuggester } from "./connections/suggestions/ConnectionSuggester.ts";
 import { electronConnectionsListener } from "./connections/electronServices.ts";
 import { electronPinsListener } from "./pins/electronServices.ts";
@@ -585,7 +585,7 @@ const servicesLayer = (
   // Studio and Settings share this one.
   const connectedApps = connectionsLayer({
     isEnabled: connectionsEnabled && studioBootstrap.enabled,
-    directory: offeredApps(build, process.env),
+    directory: listedApps,
     remote: { version: app.getVersion(), clientMetadataUrl: null },
     folder: connectionsFolder,
     agentSetups: { home: homedir(), environment: process.env },

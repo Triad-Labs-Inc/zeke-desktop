@@ -30,6 +30,7 @@ import {
   StreamableHTTPClientTransport,
   validateAuthorizationResponseIssuer,
 } from "@modelcontextprotocol/client";
+import type { ConnectionToolHints } from "@zeke/shared/connectionRules";
 import { randomUUID } from "node:crypto";
 import type { LocalServerTransport } from "../local/localServerTransport.ts";
 import { checkAddress, RemoteRequestError } from "./remoteAddress.ts";
@@ -497,6 +498,7 @@ export interface ListedTool {
   readonly title: string | undefined;
   readonly description: string | undefined;
   readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly annotations?: ConnectionToolHints | undefined;
 }
 
 export interface McpSession {
@@ -568,6 +570,18 @@ const listPageWith =
         title: tool.title ?? tool.annotations?.title,
         description: tool.description,
         inputSchema: tool.inputSchema,
+        ...(tool.annotations === undefined
+          ? {}
+          : {
+              annotations: {
+                ...(tool.annotations.readOnlyHint === undefined
+                  ? {}
+                  : { readOnlyHint: tool.annotations.readOnlyHint }),
+                ...(tool.annotations.destructiveHint === undefined
+                  ? {}
+                  : { destructiveHint: tool.annotations.destructiveHint }),
+              },
+            }),
       })),
       nextCursor: page.nextCursor,
     };

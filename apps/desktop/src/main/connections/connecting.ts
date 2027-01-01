@@ -7,7 +7,7 @@ import type {
   ConnectingUpdate,
   LinkedAppChoice,
 } from "../../connectionsIpc.ts";
-import { acceptedByDirectory, catalogOf, type Directory, toolViewOf } from "./connectionCatalog.ts";
+import { acceptedToolsOf, catalogOf, type Directory, toolViewOf } from "./connectionCatalog.ts";
 import { type ConnectionSignIns, sharesTokens } from "./connectionSignIns.ts";
 import { ConnectionsFailure, type ConnectionsScope } from "./ConnectionsService.ts";
 import {
@@ -247,14 +247,14 @@ export const makeConnecting = (deps: {
             Effect.tap(({ replaced }) => deps.signInChanged({ accountId, connectionId }, replaced)),
             Effect.flatMap(({ isFirst }) =>
               store
-                .update(accountId, connectionId, ({ appId, acceptedTools, catalog: before }) => {
-                  const catalog = catalogOf(directory, appId, tools);
-                  // A listed app brought over from an agent's setup is connected only now. Later,
-                  // nothing counts as looked at just because Zeke has sorted it since.
+                .update(accountId, connectionId, ({ acceptedTools, catalog: before }) => {
+                  const catalog = catalogOf(tools);
+                  // An app brought over from an agent's setup is connected only now. Later,
+                  // tools added or changed after first connect still wait for review.
                   const isConnectedNow =
                     isFirst && before.length === 0 && Object.keys(acceptedTools).length === 0;
-                  return appId !== null && isConnectedNow
-                    ? { catalog, acceptedTools: acceptedByDirectory(directory, appId, catalog) }
+                  return isConnectedNow
+                    ? { catalog, acceptedTools: acceptedToolsOf(catalog) }
                     : { catalog };
                 })
                 // The sign-in counts. The tools are listed, and saved, again with the next use.
@@ -296,7 +296,7 @@ export const makeConnecting = (deps: {
         const { appName, tools } = yield* remote.listTools(ref);
         switch (target.kind) {
           case "app": {
-            const catalog = catalogOf(directory, target.appId, tools);
+            const catalog = catalogOf(tools);
             yield* create(
               attempt,
               {
@@ -306,7 +306,7 @@ export const makeConnecting = (deps: {
                 accountLabel: null,
                 workspaceIds: [scope.workspaceId],
                 rules: listedAppRules,
-                acceptedTools: acceptedByDirectory(directory, target.appId, catalog),
+                acceptedTools: acceptedToolsOf(catalog),
                 catalog,
                 isOnInNewThreads: true,
                 stillAsksInFullAccess: false,
@@ -328,9 +328,7 @@ export const makeConnecting = (deps: {
                 name: appName ?? nameOfLink(target.url),
                 host: new URL(target.url).host,
                 accountLabel: null,
-                tools: catalogOf(directory, null, tools).map((tool) =>
-                  toolViewOf(tool, { acceptedTools: {} }),
-                ),
+                tools: catalogOf(tools).map((tool) => toolViewOf(tool, { acceptedTools: {} })),
               },
             });
             // Then `addLinkedApp` finds nothing, and says that it took too long.
@@ -488,7 +486,7 @@ export const makeConnecting = (deps: {
                 ),
               ),
             );
-          const catalog = catalogOf(directory, null, tools);
+          const catalog = catalogOf(tools);
           const chosen = new Map(choice.tools.map((tool) => [tool.name, tool]));
           const seen = catalog.flatMap((tool) => {
             const choiceOf = chosen.get(tool.name);

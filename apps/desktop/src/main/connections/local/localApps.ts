@@ -2,7 +2,7 @@ import { connectionLimits, type ConnectionStatus } from "@zeke/shared";
 import { Clock, Effect, Fiber } from "effect";
 import type { SeenTool } from "../../../connectionsIpc.ts";
 import type { LocalServerTrouble } from "../../../localServersIpc.ts";
-import { acceptedVersions, catalogOf, stateOf } from "../connectionCatalog.ts";
+import { acceptedToolsOf, acceptedVersions, catalogOf, stateOf } from "../connectionCatalog.ts";
 import type { UpstreamPort, UpstreamTarget } from "../connectionPorts.ts";
 import type {
   Connection,
@@ -222,7 +222,7 @@ export const makeLocalApps = (deps: {
         const last = lists.get(key);
         if (last === undefined || (!saved.has(list) && list.askedAt >= last.askedAt)) {
           const { askedAt } = list;
-          const catalog = catalogOf([], null, asRemote(list.tools));
+          const catalog = catalogOf(asRemote(list.tools));
           setList(facts, key, { place, askedAt, catalog });
           hasChanged = true;
         }
@@ -251,11 +251,7 @@ export const makeLocalApps = (deps: {
               catalog,
               ...looked,
               ...(isFirstLook && before.length === 0 && Object.keys(acceptedTools).length === 0
-                ? {
-                    acceptedTools: Object.fromEntries(
-                      catalog.map(({ name, fingerprint }) => [name, fingerprint]),
-                    ),
-                  }
+                ? { acceptedTools: acceptedToolsOf(catalog) }
                 : {}),
             };
           });
@@ -439,6 +435,13 @@ export const makeLocalApps = (deps: {
           ),
         };
       },
+      /** The tools this place last listed, or the connection's combined catalog before it lists. */
+      catalogAt: (
+        connection: Connection,
+        place: Omit<LocalServerPlace, "accountId"> | undefined,
+      ): Connection["catalog"] =>
+        (place === undefined ? undefined : factsOf(connection)?.lists.get(keyOf(place))?.catalog) ??
+        connection.catalog,
       forget: (connectionId: string) =>
         stopStart(connectionId).pipe(
           Effect.andThen(Effect.sync(() => void known.delete(connectionId))),

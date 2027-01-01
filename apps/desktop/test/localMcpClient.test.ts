@@ -13,7 +13,7 @@ const decodeAsked = Schema.decodeUnknownSync(
 
 /** A client on a line whose other end is the test. Lists wait in `asked` for their answer. */
 const connect = async (tellsOfChanges = true) => {
-  const asked: Array<(name: string) => void> = [];
+  const asked: Array<(tools: ReadonlyArray<Readonly<Record<string, unknown>>>) => void> = [];
   let notices = 0;
   const say = (message: object) =>
     queueMicrotask(() => wire.received(JSON.stringify({ jsonrpc: "2.0", ...message })));
@@ -24,9 +24,7 @@ const connect = async (tellsOfChanges = true) => {
       say({ id, result: { protocolVersion: "2025-06-18", capabilities, serverInfo } });
     }
     if (method === "tools/list") {
-      asked.push((name) =>
-        say({ id, result: { tools: [{ name, inputSchema: { type: "object" } }] } }),
-      );
+      asked.push((tools) => say({ id, result: { tools } }));
     }
   };
   const wire = makeLocalServerWire({
@@ -46,6 +44,7 @@ const connect = async (tellsOfChanges = true) => {
   );
   return {
     asked,
+    listTools: () => client.listTools(signal),
     list: async () => (await client.listTools(signal)).map(({ name }) => name),
     mark: () => client.toolsMark(),
     notices: () => notices,
@@ -65,10 +64,30 @@ describe("the tools of a server on this computer", () => {
     await waitFor(() => mark() !== before);
     expect(notices()).toBe(0);
     saysChanged();
-    asked[0]?.("old");
+    asked[0]?.([{ name: "old", inputSchema: { type: "object" } }]);
     expect(await listing).toEqual(["old"]);
     await waitFor(() => notices() > 0);
     expect(notices()).toBe(1);
+  });
+
+  it("classifies local tools from MCP annotations with safe defaults", async () => {
+    const { asked, listTools } = await connect();
+    const listing = listTools();
+    await waitFor(() => asked.length === 1);
+    asked[0]?.([
+      { name: "read_it", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+      {
+        name: "write_it",
+        inputSchema: { type: "object" },
+        annotations: { destructiveHint: false },
+      },
+      { name: "plain", inputSchema: { type: "object" } },
+    ]);
+    expect((await listing).map(({ name, group }) => [name, group])).toEqual([
+      ["read_it", "read"],
+      ["write_it", "write"],
+      ["plain", "delete"],
+    ]);
   });
 
   it("have no mark when it doesn't say that it tells of changes", async () => {

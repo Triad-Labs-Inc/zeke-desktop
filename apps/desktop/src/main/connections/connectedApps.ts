@@ -1,6 +1,6 @@
 import type { ConnectionStatus } from "@zeke/shared";
 import { Clock, Effect } from "effect";
-import { catalogOf, type Directory } from "./connectionCatalog.ts";
+import { catalogOf } from "./connectionCatalog.ts";
 import type { ToolListUse } from "./connectionPorts.ts";
 import {
   ChangeMadeBy,
@@ -33,7 +33,6 @@ type Trouble = Extract<ConnectionStatus, "signed_out" | "unreachable">;
 export type ConnectedApps = Effect.Success<ReturnType<typeof makeConnectedApps>>;
 
 export const makeConnectedApps = (deps: {
-  readonly directory: Directory;
   readonly store: ConnectionStoreService;
   readonly remote: RemoteAppsService;
   /** An app began or stopped to answer. */
@@ -93,8 +92,8 @@ export const makeConnectedApps = (deps: {
 
     const saveCatalog = ({ accountId, connectionId }: ConnectionRef, list: KeptList) =>
       store
-        .update(accountId, connectionId, ({ appId }) => ({
-          catalog: catalogOf(deps.directory, appId, list.tools),
+        .update(accountId, connectionId, () => ({
+          catalog: catalogOf(list.tools),
         }))
         .pipe(
           Effect.catchTag("ConnectionNotFound", () => Effect.void),

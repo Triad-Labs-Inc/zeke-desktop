@@ -1306,11 +1306,35 @@ describe("listing tools", () => {
           title: "tool_499",
           description: "About tool_499",
           inputSchema: { type: "object" },
+          group: "delete",
         });
         world.app.state.toolPages.push(["one_more"]);
         assert.strictEqual(yield* reasonOf(apps.listTools(connection)), "too_many_tools");
         world.app.state.toolPages = [["same", "same", "x".repeat(129), "__proto__"]];
         assert.strictEqual((yield* apps.listTools(connection)).leftOut, 3);
+      }),
+    ),
+  );
+
+  it.live("classifies tools from MCP annotations with safe defaults when omitted", () =>
+    run((world) =>
+      Effect.gen(function* () {
+        const apps = yield* RemoteApps;
+        world.keeper.put(id, signedInTo(world.app));
+        world.app.state.toolPages = [["ro", "wr", "del", "plain"]];
+        world.app.state.toolAnnotations.set("ro", { readOnlyHint: true });
+        world.app.state.toolAnnotations.set("wr", { readOnlyHint: false, destructiveHint: false });
+        world.app.state.toolAnnotations.set("del", { readOnlyHint: false, destructiveHint: true });
+        const { tools } = yield* apps.listTools(connection);
+        assert.deepStrictEqual(
+          tools.map(({ name, group }) => [name, group]),
+          [
+            ["ro", "read"],
+            ["wr", "write"],
+            ["del", "delete"],
+            ["plain", "delete"],
+          ],
+        );
       }),
     ),
   );

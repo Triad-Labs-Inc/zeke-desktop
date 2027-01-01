@@ -1,4 +1,4 @@
-import { awaitingCheck, type DirectoryApp, sorted } from "./directoryApp.ts";
+import { awaitingCheck, type DirectoryApp } from "./directoryApp.ts";
 
 const readOn = "2026-12-31";
 const category = "Meetings and research";
@@ -20,35 +20,6 @@ const granola: DirectoryApp = {
     "“What did we agree with the payments team?”",
     "“Turn the action items from today into issues.”",
   ],
-  tools: [
-    ...sorted("read", {
-      search_meetings: "Search meetings",
-      search_transcripts: "Search what was said",
-      get_meetings: "Read meeting notes",
-      get_meeting_transcript: "Read a transcript",
-      get_meeting_attachment: "Look at a shared screen",
-      list_meeting_folders: "List folders",
-      list_templates: "List templates",
-      get_agent_brief: "Read what Granola knows of you",
-      get_account_info: "See who is signed in",
-    }),
-    ...sorted("write", {
-      create_folder: "Create a folder",
-      update_folder: "Rename a folder",
-      add_note_to_folder: "Add a note to a folder",
-      remove_note_from_folder: "Take a note out of a folder",
-      update_meeting_title: "Rename a meeting",
-      update_private_notes: "Edit your private notes",
-      update_summary: "Edit a summary",
-      generate_summary: "Write a summary again",
-      create_meeting_note_from_transcript: "Make a note from a transcript",
-      share_meeting: "Share a meeting",
-      confirm_share_meeting: "Confirm sharing a meeting",
-      give_feedback: "Send feedback to Granola",
-      switch_workspace: "Switch workspace",
-      sign_out: "Sign out of Granola",
-    }),
-  ],
   links: ["notes.granola.ai"],
 };
 
@@ -68,15 +39,6 @@ const exa: DirectoryApp = {
   tryAsking: [
     "“What changed in the latest version of this library?”",
     "“Compare how others price this.”",
-  ],
-  tools: [
-    ...sorted("read", {
-      web_search_exa: "Search the web",
-      web_fetch_exa: "Read web pages",
-      web_search_advanced_exa: "Search the web with filters",
-      agent_run_status: "Check on longer research",
-    }),
-    ...sorted("write", { agent_run: "Start longer research, which costs money" }),
   ],
   links: ["dashboard.exa.ai"],
   packages: { names: ["exa-js", "exa-py"], says: "searches the web with Exa" },
@@ -102,39 +64,6 @@ const fireflies: DirectoryApp = {
   words: ["meetings", "notes", "transcripts", "calls", "minutes", "action items", "recordings"],
   topics: { read: "meetings, transcripts, channels and people" },
   tryAsking: ["“What did the customer ask for on Tuesday?”", "“List my action items this week.”"],
-  tools: [
-    ...sorted("read", {
-      fireflies_search: "Search meetings",
-      fireflies_get_transcripts: "Find meetings",
-      fireflies_get_transcript: "Read a transcript",
-      fireflies_fetch: "Read a whole meeting",
-      fireflies_get_summary: "Read a summary",
-      fireflies_get_active_meetings: "See meetings under way",
-      fireflies_get_analytics: "Read meeting numbers",
-      fireflies_list_channels: "List channels",
-      fireflies_get_channel: "Read a channel",
-      fireflies_get_soundbites: "List clips",
-      fireflies_get_transcript_parts: "Check on an import",
-      fireflies_get_user: "Look up a person",
-      fireflies_get_usergroups: "List teams",
-      fireflies_get_user_contacts: "List contacts",
-      fireflies_get_rule_executions: "See what automations did",
-      fireflies_open_app: "Open recent meetings",
-      fireflies_show_meeting: "Show a meeting",
-    }),
-    ...sorted("write", {
-      fireflies_share_meeting: "Share a meeting",
-      fireflies_revoke_meeting_access: "Stop sharing a meeting",
-      fireflies_update_meeting_title: "Rename a meeting",
-      fireflies_update_meeting_privacy: "Change who can see a meeting",
-      fireflies_move_meeting: "Move meetings",
-      fireflies_create_soundbite: "Make a clip",
-      fireflies_create_upload_url: "Upload a recording",
-      fireflies_confirm_upload: "Transcribe a recording",
-      fireflies_create_meeting_from_transcript: "Import a transcript",
-      fireflies_add_transcript_part: "Add to an imported transcript",
-    }),
-  ],
   links: ["app.fireflies.ai"],
 };
 

@@ -114,6 +114,7 @@ const importsLayer = (world: World) =>
           },
           statusOf: () => "ready" as const,
           acceptedAt: ({ acceptedTools }) => acceptedTools,
+          catalogAt: ({ catalog }) => catalog,
           endIn: unused,
         },
         projectsChanged: unused,

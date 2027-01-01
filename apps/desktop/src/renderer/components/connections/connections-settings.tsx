@@ -93,9 +93,7 @@ export default function ConnectionsSettings({
     page?.kind === "add" || page?.kind === "bring_in"
       ? page.kind
       : (app?.appId ?? connection?.connectionId ?? null);
-  // While there is nothing to pick from, nothing is looked through either.
-  const suggestsApps =
-    shownPage === null && tab === "discover" && overview !== undefined && overview.apps.length > 0;
+  const suggestsApps = shownPage === null && tab === "discover" && overview !== undefined;
   const suggestions = useConnectionSuggestions(scope, suggestsApps);
   const isWaiting = suggestsApps && suggestions === undefined && query.trim() === "";
   const previousPage = useRef(shownPage);

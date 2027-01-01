@@ -5,51 +5,30 @@ import type { Connection, ConnectionCatalogTool } from "./ConnectionStore.ts";
 import { canAgentsTake, fingerprintOfTool } from "./connectionTools.ts";
 import type { RemoteTool } from "./remote/remoteCalls.ts";
 
-/** How Zeke sorts and shows what an app offers. */
+/** How Zeke stores and shows what an app offers. */
 
 export type Directory = ReadonlyArray<DirectoryApp>;
 
-const sortedToolsOf = (directory: Directory, appId: string | null) =>
-  new Map(
-    directory.find((app) => app.appId === appId)?.tools.map((tool) => [tool.name, tool] as const),
-  );
-
 /**
- * The groups come from Zeke's directory alone. A tool of a listed app that isn't in there may do
- * anything, so it goes by the strictest rules. An app that isn't listed asks for everything, and
- * its tools are none that Zeke would send again by itself.
+ * Every tool's group comes from its MCP server annotations (with MCP safe defaults:
+ * omitted `readOnlyHint` is `false`, omitted `destructiveHint` is `true`).
  */
-export const catalogOf = (
-  directory: Directory,
-  appId: string | null,
-  tools: ReadonlyArray<RemoteTool>,
-): ReadonlyArray<ConnectionCatalogTool> => {
-  const sorted = sortedToolsOf(directory, appId);
-  return tools.map((tool) => {
-    const known = sorted.get(tool.name);
-    return {
-      name: tool.name,
-      title: known?.title ?? tool.title,
-      description: tool.description,
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- it came as JSON, and the store checks it with every save
-      inputSchema: tool.inputSchema as ConnectionCatalogTool["inputSchema"],
-      group: known?.group ?? (appId === null ? "write" : "delete"),
-      fingerprint: fingerprintOfTool(tool),
-    };
-  });
-};
+export const catalogOf = (tools: ReadonlyArray<RemoteTool>): ReadonlyArray<ConnectionCatalogTool> =>
+  tools.map((tool) => ({
+    name: tool.name,
+    title: tool.title,
+    description: tool.description,
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- it came as JSON, and the store checks it with every save
+    inputSchema: tool.inputSchema as ConnectionCatalogTool["inputSchema"],
+    group: tool.group,
+    fingerprint: fingerprintOfTool(tool),
+  }));
 
-/** The tools that count as looked at when a listed app is connected: those Zeke has sorted. */
-export const acceptedByDirectory = (
-  directory: Directory,
-  appId: string,
+/** Marks every tool currently offered by a newly connected app as accepted. */
+export const acceptedToolsOf = (
   catalog: ReadonlyArray<ConnectionCatalogTool>,
-): Readonly<Record<string, string>> => {
-  const sorted = sortedToolsOf(directory, appId);
-  return Object.fromEntries(
-    catalog.flatMap(({ name, fingerprint }) => (sorted.has(name) ? [[name, fingerprint]] : [])),
-  );
-};
+): Readonly<Record<string, string>> =>
+  Object.fromEntries(catalog.map(({ name, fingerprint }) => [name, fingerprint]));
 
 type Accepted = Pick<Connection, "acceptedTools"> & {
   readonly otherAccepted?: Connection["otherAccepted"] | undefined;

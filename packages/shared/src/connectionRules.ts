@@ -9,9 +9,30 @@ import { canonicalJsonStringify, type StudioPermissionMode } from "./studioState
 export const connectionAccessRules = ["allow", "ask", "block"] as const;
 export type ConnectionAccessRule = (typeof connectionAccessRules)[number];
 
-/** What a tool does, as Zeke sorts it. An app's own hints never decide this. */
+/** What a tool does, classified from the MCP server's standard tool annotations. */
 export const connectionToolGroups = ["read", "write", "delete"] as const;
 export type ConnectionToolGroup = (typeof connectionToolGroups)[number];
+
+/** Standard MCP tool annotations used to classify a tool. */
+export interface ConnectionToolHints {
+  readonly readOnlyHint?: boolean | undefined;
+  readonly destructiveHint?: boolean | undefined;
+}
+
+/**
+ * Classifies a tool from its MCP annotations using MCP spec safe defaults:
+ * `readOnlyHint` defaults to `false`, and `destructiveHint` defaults to `true`
+ * (meaningful only when `readOnlyHint` is not `true`). Unannotated tools therefore
+ * land in `"delete"` and are never auto-classified as `"read"`.
+ */
+export const connectionToolGroupOf = (
+  annotations: ConnectionToolHints | undefined,
+): ConnectionToolGroup =>
+  annotations?.readOnlyHint === true
+    ? "read"
+    : annotations?.destructiveHint === false
+      ? "write"
+      : "delete";
 
 /** `new` and `changed` wait for the person to look at them, and are refused until then. */
 export const connectionToolStates = ["known", "new", "changed"] as const;
@@ -45,13 +66,13 @@ export interface ConnectionRules {
   readonly tools: Readonly<Record<string, ConnectionAccessRule>>;
 }
 
-/** For an app in Zeke's directory, whose tools Zeke has sorted. */
+/** For an app in Zeke's directory. Nothing starts blocked by default. */
 export const listedAppRules: ConnectionRules = {
-  groups: { read: "allow", write: "ask", delete: "block" },
+  groups: { read: "allow", write: "ask", delete: "ask" },
   tools: {},
 };
 
-/** For an app or a local tool that isn't listed: nobody has checked what its tools do. */
+/** For an unlisted remote app or a local tool: every group asks until the person changes it. */
 export const unlistedAppRules: ConnectionRules = {
   groups: { read: "ask", write: "ask", delete: "ask" },
   tools: {},
@@ -164,11 +185,13 @@ export const isConnectionOnInThread = (thread: {
 }): boolean => thread.isOnInThreadsAbove && (thread.choice ?? thread.isOnInNewThreads);
 
 /**
- * What a tool is, for telling a changed one: its name, what it says it does and
- * what it takes. An app that rewords a tool can turn an agreed one into another.
+ * What a tool is, for telling a changed one: its name, what it says it does,
+ * what it takes, and the group its annotations put it in. An app that rewords a
+ * tool or flips its annotations can turn an agreed one into another.
  */
 export const connectionToolIdentity = (tool: {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: Readonly<Record<string, unknown>>;
-}): string => canonicalJsonStringify([tool.name, tool.description, tool.inputSchema]);
+  readonly group: ConnectionToolGroup;
+}): string => canonicalJsonStringify([tool.name, tool.description, tool.inputSchema, tool.group]);

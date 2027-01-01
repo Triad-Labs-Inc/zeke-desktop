@@ -7,7 +7,7 @@ import type { DirectoryApp } from "../../connectionDirectory/directoryApp.ts";
 
 type SearchedApp = Pick<
   DirectoryApp,
-  "name" | "maker" | "category" | "summary" | "words" | "topics" | "tools"
+  "name" | "maker" | "category" | "summary" | "about" | "words" | "topics"
 >;
 
 /** Words that say no more than "find me an app". Alone, they are searched for all the same. */
@@ -90,7 +90,7 @@ const fieldsOf = (app: SearchedApp): ReadonlyArray<Field> => [
   field(100, app.name, app.maker),
   field(40, app.summary),
   field(30, ...app.words),
-  field(15, ...Object.values(app.topics), ...app.tools.flatMap(({ name, title }) => [name, title])),
+  field(15, app.about, ...Object.values(app.topics)),
   field(10, app.category),
 ];
 

@@ -65,9 +65,8 @@ import { OwnCopies } from "./own-copies.tsx";
 import { SavingStatus } from "./saving-status.tsx";
 import { ToolList } from "./tool-list.tsx";
 
-/** How many of a group's tools show before "Show more"; and of an app without groups. */
+/** How many of a group's tools show before "Show more". */
 const firstInGroup = 3;
-const firstTools = 20;
 
 interface PageProps {
   readonly summary: ConnectionSummary;
@@ -443,7 +442,7 @@ function Choices({
     setReviewing(new Map([...reviewing, ...waiting]));
   }
   const newTools = shown.tools.filter((tool) => reviewing.has(tool.name) && !tool.isUnusable);
-  const tools = shown.tools.filter((tool) => !reviewing.has(tool.name) || tool.isUnusable);
+  const hasKnownTools = shown.tools.some((tool) => !isWaitingTool(tool));
 
   const saveWorkspaces = (workspaceIds: ReadonlyArray<string>) =>
     save(() =>
@@ -498,45 +497,32 @@ function Choices({
                 ? "This tool has nothing for agents to use."
                 : "Its tools show here once it has started."}
           </p>
-        ) : shown.appId === null ? (
+        ) : (
           <>
-            {tools.length === 0 ? null : (
+            {!hasKnownTools ? null : (
               <RowsCard>
-                <ToolList
-                  tools={tools}
-                  first={firstTools}
-                  ruleOf={(tool) => connectionRuleOf(shown.rules, tool)}
-                  onChoose={setTool}
-                />
+                {connectionToolGroups.map((group) => (
+                  <GroupRules
+                    key={group}
+                    group={group}
+                    rules={shown.rules}
+                    // Those just looked at too: the group's rule takes the place of theirs. One
+                    // that still waits stays blocked whatever the rule.
+                    tools={shown.tools.filter(
+                      (tool) => tool.group === group && !isWaitingTool(tool),
+                    )}
+                    onGroup={setGroup}
+                    onTool={setTool}
+                  />
+                ))}
               </RowsCard>
             )}
             <p className="text-detail leading-5 text-muted-foreground">
               {local?.untrusted
                 ? "These choices stay. Tools that are new or changed start blocked."
                 : isLocal
-                  ? "This list comes from the tool itself, and Zeke hasn’t checked it."
-                  : "This list comes from the app itself, and Zeke hasn’t checked it."}
-            </p>
-          </>
-        ) : (
-          <>
-            <RowsCard>
-              {connectionToolGroups.map((group) => (
-                <GroupRules
-                  key={group}
-                  group={group}
-                  rules={shown.rules}
-                  // Those just looked at too: the group's rule takes the place of theirs. One that
-                  // still waits stays blocked whatever the rule.
-                  tools={shown.tools.filter((tool) => tool.group === group && !isWaitingTool(tool))}
-                  onGroup={setGroup}
-                  onTool={setTool}
-                />
-              ))}
-            </RowsCard>
-            <p className="text-detail leading-5 text-muted-foreground">
-              Every listed app uses these three groups. Zeke decides which group each tool belongs
-              in.
+                  ? "Grouped by what this tool says each action does. Actions without a label go under Delete."
+                  : "Grouped by what this app says each tool does. Tools without a label go under Delete."}
             </p>
           </>
         )}

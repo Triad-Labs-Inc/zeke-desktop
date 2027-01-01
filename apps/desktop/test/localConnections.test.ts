@@ -51,15 +51,34 @@ const makeTool = () => {
         return [];
       }
     },
-    offer: (tools: Readonly<Record<string, string>>) =>
+    offer: (
+      tools: Readonly<
+        Record<
+          string,
+          | string
+          | {
+              readonly description: string;
+              readonly annotations?: Readonly<{
+                readonly readOnlyHint?: boolean;
+                readonly destructiveHint?: boolean;
+              }>;
+            }
+        >
+      >,
+    ) =>
       writeFileSync(
         path.join(folder, "tools.json"),
         JSON.stringify(
-          Object.entries(tools).map(([name, description]) => ({
-            name,
-            description,
-            inputSchema: { type: "object" },
-          })),
+          Object.entries(tools).map(([name, spec]) =>
+            typeof spec === "string"
+              ? { name, description: spec, inputSchema: { type: "object" } }
+              : {
+                  name,
+                  description: spec.description,
+                  inputSchema: { type: "object" },
+                  ...(spec.annotations === undefined ? {} : { annotations: spec.annotations }),
+                },
+          ),
         ),
       ),
   };
@@ -1041,6 +1060,47 @@ describe("the tools of a connection in two projects", () => {
         assert.isNull(yield* echoIn(one.tools));
       }),
     ),
+  );
+
+  it.live(
+    "enforces each project's own annotation group when two projects classify the same tool differently",
+    () =>
+      inLive((world) =>
+        Effect.gen(function* () {
+          const tool = makeTool();
+          const checkout = yield* makeProject(world, "Checkout");
+          const website = yield* makeProject(world, "Website");
+          tool.offer({ echo: { description: "Reads", annotations: { readOnlyHint: true } } });
+          const connectionId = yield* addTool(world, tool.folder, [checkout, website]);
+          const one = yield* startAgent(world, "one", checkout);
+          yield* namesFor(one.tools);
+          tool.offer({
+            echo: {
+              description: "Deletes",
+              annotations: { readOnlyHint: false, destructiveHint: true },
+            },
+          });
+          const other = yield* startAgent(world, "other", website);
+          yield* namesFor(other.tools);
+          // Accept Project 2's destructive version too, then set read=allow, delete=block.
+          const view = yield* world.settings.read(scopeA, connectionId);
+          const echoTool = view.tools.find(({ name }) => name === "echo");
+          assert.isDefined(echoTool);
+          yield* world.settings.setRule(scopeA, connectionId, {
+            kind: "tool",
+            tool: echoTool,
+            rule: "ask",
+          });
+          yield* world.store.update(scopeA.accountId, connectionId, () => ({
+            rules: { groups: { read: "allow", write: "ask", delete: "block" }, tools: {} },
+          }));
+          // Project 1 (read -> allow) lists and runs without asking; Project 2 (delete -> block) neither lists nor runs.
+          assert.deepStrictEqual(yield* namesFor(one.tools), ["tokens_echo"]);
+          assert.isNull(yield* echoIn(one.tools));
+          assert.deepStrictEqual(yield* namesFor(other.tools), []);
+          assert.strictEqual(yield* echoIn(other.tools), "not_allowed");
+        }),
+      ),
   );
 
   it.live("count one after the other, each where it is offered, once the person looked", () =>

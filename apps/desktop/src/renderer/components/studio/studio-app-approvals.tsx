@@ -211,17 +211,6 @@ const signedOutIn = (
   );
 };
 
-/** Zeke's own words for a tool, which only an app of its directory has; else `null`. */
-const ownTitleOf = (
-  apps: StudioApps,
-  { connection, tool }: Pick<ConnectionApprovalDetails, "connection" | "tool">,
-): string | null =>
-  connection.appId === null
-    ? null
-    : (apps.overview?.apps
-        .find(({ appId }) => appId === connection.appId)
-        ?.tools.find(({ name }) => name === tool.name)?.title ?? null);
-
 /**
  * After an answer the card goes, and the focus with it: on to the next one, or to the words. From
  * `left` it moves too, a button that stays but is off.
@@ -259,30 +248,19 @@ const useOneAnswer = () => {
 };
 
 function QuestionTitle({
-  apps,
   asked,
   isFocusable = false,
 }: {
-  readonly apps: StudioApps;
   readonly asked: ConnectionApprovalDetails;
   readonly isFocusable?: boolean;
 }) {
-  const title = ownTitleOf(apps, asked);
   const name = <bdi>{asked.connection.name}</bdi>;
   return (
     <h2
       tabIndex={isFocusable ? -1 : undefined}
       className={cn("wrap-anywhere outline-hidden", studioCardTitleClass)}
     >
-      {title === null ? (
-        <>
-          Use “<bdi>{withHiddenShown(asked.tool.title)}</bdi>” in {name}?
-        </>
-      ) : (
-        <>
-          {title} in {name}?
-        </>
-      )}
+      Use “<bdi>{withHiddenShown(asked.tool.title)}</bdi>” in {name}?
     </h2>
   );
 }
@@ -323,7 +301,7 @@ function OpenQuestion({
       <div className="flex min-w-0 items-center gap-3">
         <ConnectionMark appId={asked.connection.appId} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <QuestionTitle apps={apps} asked={asked} isFocusable />
+          <QuestionTitle asked={asked} isFocusable />
           <p className={cn("wrap-anywhere", studioCardDetailClass)}>
             {studioProviderLabels[provider]}
             {accountLabel === null ? null : (
@@ -337,7 +315,7 @@ function OpenQuestion({
       <SentFields asked={asked} />
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" disabled={isBusy} onClick={() => decide("approved")}>
-          {ownTitleOf(apps, asked) ?? "Allow"}
+          Allow
         </Button>
         <Button type="button" variant="outline" disabled={isBusy} onClick={() => decide("denied")}>
           Decline
@@ -623,7 +601,7 @@ function ExpiredQuestion({
       <div className="flex min-w-0 items-center gap-3">
         <ConnectionMark appId={appId} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <QuestionTitle apps={apps} asked={asked} />
+          <QuestionTitle asked={asked} />
           <p className={cn("wrap-anywhere", studioCardDetailClass)}>
             <bdi>{closedWords(end, name, agent, approval.settledAt)}</bdi> Nothing was done.
           </p>

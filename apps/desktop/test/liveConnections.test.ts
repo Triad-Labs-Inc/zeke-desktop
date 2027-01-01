@@ -76,7 +76,13 @@ const comesBack = (world: LiveWorld, page: URL | undefined) =>
       () => false,
     );
   });
-const toolNamed = (name: string) => ({ name, title: name, description: "", inputSchema: {} });
+const toolNamed = (name: string) => ({
+  name,
+  title: name,
+  description: "",
+  inputSchema: {},
+  group: "read" as const,
+});
 const isStillSo = () => true;
 /** A client for apps that nothing ever comes from. */
 const quietRemote: RemoteAppsService = {
@@ -104,33 +110,46 @@ const isEmpty = (world: LiveWorld) =>
   });
 
 describe("connecting a listed app", () => {
-  it.live("saves it whole, for this workspace, by the directory's own sorting", () =>
-    inLive((world) =>
-      Effect.gen(function* () {
-        world.app.state.toolPages = [["find", "create", "erase", "surprise"]];
-        const connectionId = yield* connectDesk(world);
-        const view = yield* world.settings.read(scopeA, connectionId);
-        assert.strictEqual(view.status, "ready");
-        assert.deepStrictEqual(view.workspaceIds, [scopeA.workspaceId]);
-        assert.isNull(view.projectIds);
-        assert.deepStrictEqual(view.rules.groups, { read: "allow", write: "ask", delete: "block" });
-        assert.deepStrictEqual(
-          view.tools.map(({ name, title, group, state }) => [name, title, group, state]),
-          [
-            ["find", "Find things", "read", "known"],
-            ["create", "Create a thing", "write", "known"],
-            ["erase", "Erase a thing", "delete", "known"],
-            // The app says it only reads, which counts for nothing.
-            ["surprise", "surprise", "delete", "new"],
-          ],
-        );
-        assert.include(world.onDisk(), "access-");
-        // What was used to connect is over, and its sign-in was handed on, not revoked.
-        assert.deepStrictEqual(world.app.state.revoked, []);
-        yield* world.settings.tryAgain(scopeA, connectionId);
-        assert.strictEqual((yield* world.settings.read(scopeA, connectionId)).status, "ready");
-      }),
-    ),
+  it.live(
+    "saves it whole, for this workspace, classified by MCP annotations with no default blocks",
+    () =>
+      inLive((world) =>
+        Effect.gen(function* () {
+          world.app.state.toolPages = [["find", "create", "erase", "surprise"]];
+          const connectionId = yield* connectDesk(world);
+          const view = yield* world.settings.read(scopeA, connectionId);
+          assert.strictEqual(view.status, "ready");
+          assert.deepStrictEqual(view.workspaceIds, [scopeA.workspaceId]);
+          assert.isNull(view.projectIds);
+          assert.deepStrictEqual(view.rules.groups, { read: "allow", write: "ask", delete: "ask" });
+          assert.deepStrictEqual(
+            view.tools.map(({ name, title, group, state }) => [name, title, group, state]),
+            [
+              ["find", "Find things", "read", "known"],
+              ["create", "Create a thing", "write", "known"],
+              ["erase", "Erase a thing", "delete", "known"],
+              // Unannotated tools follow MCP safe defaults (`delete`) and start at `ask`, not blocked.
+              ["surprise", "surprise", "delete", "known"],
+            ],
+          );
+          assert.include(world.onDisk(), "access-");
+          // What was used to connect is over, and its sign-in was handed on, not revoked.
+          assert.deepStrictEqual(world.app.state.revoked, []);
+          // Flipping a tool's annotations after connect changes its fingerprint and requires review.
+          world.annotations.set("erase", { readOnlyHint: true, destructiveHint: false });
+          yield* world.settings.tryAgain(scopeA, connectionId);
+          const afterFlip = yield* world.settings.read(scopeA, connectionId);
+          assert.strictEqual(afterFlip.status, "ready");
+          assert.deepStrictEqual(
+            afterFlip.tools.find(({ name }) => name === "erase"),
+            {
+              ...afterFlip.tools.find(({ name }) => name === "erase")!,
+              group: "read",
+              state: "changed",
+            },
+          );
+        }),
+      ),
   );
 
   it.live("leaves nothing behind when it is cancelled in the browser", () =>
@@ -620,7 +639,14 @@ describe("an app behind a link", () => {
         assert(found?.step === "found");
         assert.strictEqual(found.app.name, "Fake");
         assert.strictEqual(found.app.host, new URL(world.app.origin).host);
-        assert.isTrue(found.app.tools.every(({ group }) => group === "write"));
+        assert.deepStrictEqual(
+          found.app.tools.map(({ name, group }) => [name, group]),
+          [
+            ["find", "read"],
+            ["create", "write"],
+            ["erase", "delete"],
+          ],
+        );
         yield* isEmpty(world);
         // It comes between the screen and the click, so nobody looked at it.
         world.app.state.toolPages = [["find", "create", "erase", "late"]];
@@ -700,7 +726,7 @@ describe("an app behind a link", () => {
 });
 
 describe("signing in again", () => {
-  it.live("takes the directory's word at the first sign-in to an app from an agent's setup", () =>
+  it.live("accepts initial tools on the first sign-in to an app from an agent's setup", () =>
     inLive((world) =>
       Effect.gen(function* () {
         // As `ConnectionImports` adds one.
@@ -720,7 +746,11 @@ describe("signing in again", () => {
         });
         world.app.state.toolPages.push(["brand-new"]);
         yield* connectUntil(world, { kind: "connection", connectionId }, "connected");
-        assert.deepStrictEqual(yield* newToolsOf(world), ["brand-new"]);
+        assert.deepStrictEqual(yield* newToolsOf(world), []);
+        // Tools added after that first sign-in still wait for review.
+        world.app.state.toolPages.push(["later-tool"]);
+        yield* world.settings.tryAgain(scopeA, connectionId);
+        assert.deepStrictEqual(yield* newToolsOf(world), ["later-tool"]);
       }),
     ),
   );
@@ -844,7 +874,6 @@ describe("signing in again", () => {
         const ending = yield* Deferred.make<void>();
         const go = yield* Deferred.make<void>();
         const apps = yield* makeConnectedApps({
-          directory: [],
           store: world.store,
           remote: {
             ...quietRemote,
@@ -875,7 +904,6 @@ describe("signing in again", () => {
         let isCalling = false;
         const stopped: Array<string | undefined> = [];
         const apps = yield* makeConnectedApps({
-          directory: [],
           store: world.store,
           remote: {
             ...quietRemote,
@@ -960,7 +988,6 @@ describe("signing in again", () => {
         );
         let isReadable = true;
         const apps = yield* makeConnectedApps({
-          directory: [],
           store: {
             ...store,
             readSignIn: (...args) =>
@@ -1248,7 +1275,6 @@ describe("choosing what agents may do", () => {
             }),
           );
         const apps = yield* makeConnectedApps({
-          directory: [],
           store: world.store,
           remote: {
             ...quietRemote,
@@ -1304,7 +1330,6 @@ describe("choosing what agents may do", () => {
         let isSo: boolean | undefined = true;
         let description = "Finds";
         const apps = yield* makeConnectedApps({
-          directory: [],
           store: {
             ...world.store,
             update: (...change) =>
@@ -1496,7 +1521,6 @@ describe("disconnecting", () => {
         let go = yield* Deferred.make<void>();
         let changes = 0;
         const apps = yield* makeConnectedApps({
-          directory: [],
           store: world.store,
           remote: {
             ...quietRemote,

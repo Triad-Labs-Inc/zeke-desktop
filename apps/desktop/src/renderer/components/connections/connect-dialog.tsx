@@ -384,10 +384,9 @@ function Connected({
     onEnded: onClose,
     onRefusedLate: refusedLate,
   });
-  // Zeke sorts only the tools of the apps it lists.
   const groups = connectionToolGroups.flatMap((group) => {
     const access = groupAccessOf(shown, group);
-    return access === "none" || shown.appId === null ? [] : [{ group, access }];
+    return access === "none" ? [] : [{ group, access }];
   });
   const { waiting, leave: close } = useLeaveOnceSaved(saved, onClose);
   useImperativeHandle(leave, () => () => void close(), [close]);

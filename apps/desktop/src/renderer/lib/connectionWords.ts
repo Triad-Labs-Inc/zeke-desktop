@@ -54,24 +54,15 @@ export const waitingWords = ({
 
 /** What agents may do there, in a few words: "looks up, asks before changes". */
 const accessWords = ({
-  appId,
   access: { read, write, delete: remove },
-}: Pick<ConnectionSummary, "appId" | "access">): string => {
-  if (appId === null) {
-    // Zeke has not sorted these tools, so it can't say what they do.
-    const [first, ...others] = [read, write, remove].filter((access) => access !== "none");
-    return first === undefined || first === "mixed" || others.some((access) => access !== first)
-      ? "set one by one"
-      : first === "ask"
-        ? "asks before everything"
-        : first === "allow"
-          ? "everything is allowed"
-          : "everything is blocked";
-  }
+}: Pick<ConnectionSummary, "access">): string => {
   const reads = read !== "none" && read !== "block";
   const changes = [write, remove].filter((access) => access !== "none" && access !== "block");
   if (changes.length === 0) {
     return !reads ? "everything is blocked" : read === "ask" ? "asks to look up" : "looks up only";
+  }
+  if (reads && read === "ask" && changes.every((access) => access === "ask")) {
+    return "asks before everything";
   }
   const changing = changes.every((access) => access === "ask")
     ? "asks before changes"
@@ -82,7 +73,7 @@ const accessWords = ({
 };
 
 /** The same as a line of its own: "Looks up, asks before changes". */
-export const accessLine = (connection: Pick<ConnectionSummary, "appId" | "access">): string => {
+export const accessLine = (connection: Pick<ConnectionSummary, "access">): string => {
   const access = accessWords(connection);
   return `${access.charAt(0).toUpperCase()}${access.slice(1)}`;
 };
@@ -96,7 +87,7 @@ export const placeOf = ({
 
 /** Where an unlisted one is, who is signed in and what agents may do, under a connection's name. */
 export const connectionLine = (
-  connection: Pick<ConnectionSummary, "accountLabel" | "appId" | "access" | "host" | "isLocal">,
+  connection: Pick<ConnectionSummary, "accountLabel" | "access" | "host" | "isLocal">,
 ): string => {
   const known = [placeOf(connection), connection.accountLabel].filter((words) => words !== null);
   return known.length === 0

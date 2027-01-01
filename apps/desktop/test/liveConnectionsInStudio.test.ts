@@ -86,8 +86,8 @@ describe("an agent with a connected app", () => {
         const listed = yield* ask("tools/list");
         assert.include(listed, "desk_find");
         assert.include(listed, "desk_create");
-        // Deleting is blocked from the start.
-        assert.notInclude(listed, "desk_erase");
+        // Nothing starts blocked by default; delete starts at ask.
+        assert.include(listed, "desk_erase");
 
         const looked = yield* ask("tools/call", {
           name: "desk_find",
@@ -347,13 +347,39 @@ describe("an agent with a connected app", () => {
         );
         const refused = yield* callBy(tools, "desk_find");
         assert.isTrue(!refused.ok && refused.error === "not_allowed");
-        assert.deepStrictEqual(yield* namesFor(tools), ["desk_create"]);
+        assert.deepStrictEqual(yield* namesFor(tools), ["desk_create", "desk_erase"]);
         const view = yield* world.settings.read(scopeA, connectionId);
         const tool = view.tools.find(({ name }) => name === "find");
         assert.isDefined(tool);
         yield* world.settings.setRule(scopeA, connectionId, { kind: "tool", tool, rule: "allow" });
         assert.isTrue((yield* callBy(tools, "desk_find")).ok);
         assert.deepStrictEqual(world.app.state.calls, ["find", "find"]);
+      }),
+    ),
+  );
+
+  it.live("closes an open approval as tool_changed when a server flips annotations", () =>
+    inLive((world) =>
+      Effect.gen(function* () {
+        const connectionId = yield* connectDesk(world);
+        yield* world.store.update(scopeA.accountId, connectionId, () => ({
+          rules: { groups: { read: "allow", write: "ask", delete: "block" }, tools: {} },
+        }));
+        const { tools, runId } = yield* startAgent(world);
+        // Ensure the SSE tools/listChanged stream is open.
+        assert.isTrue((yield* callBy(tools, "desk_find")).ok);
+        yield* eventually(() => world.app.count("GET /mcp") > 1);
+
+        const asking = tools.call("desk_create", {}, signal);
+        const { approvalId } = yield* questionOf(world, runId);
+        // Server flips `create` from write to delete (which is blocked): must expire as tool_changed, not blocked.
+        world.annotations.set("create", { readOnlyHint: false, destructiveHint: true });
+        world.app.sayToolsChanged();
+        const refused = yield* Effect.promise(() => asking);
+        assert.isTrue(!refused.ok && refused.error === "not_allowed");
+        const approvals = yield* world.studioStore.listApprovals(scopeA, { runId });
+        const settled = approvals.find((one) => one.approvalId === approvalId);
+        assert.strictEqual(settled?.decisionNote, "tool_changed");
       }),
     ),
   );
@@ -543,11 +569,11 @@ describe("an agent with a connected app", () => {
         yield* connectDesk(world);
         const { tools } = yield* startAgent(world);
         yield* callBy(tools, "desk_find");
-        const { intercept, lists } = world.app.state;
+        const { lists } = world.app.state;
         const waiting: Array<() => void> = [];
-        world.app.state.intercept = (request, response, body) => {
+        world.app.state.intercept = (_request, _response, body, proceed) => {
           if (!body.includes('"tools/list"')) return false;
-          waiting.push(() => void intercept?.(request, response, body));
+          waiting.push(() => proceed?.());
           return true;
         };
         const calls = ["a", "b", "c"].map((text) => tools.call("desk_find", { text }, signal));
@@ -726,7 +752,7 @@ describe("an agent with a connected app", () => {
       Effect.gen(function* () {
         const connectionId = yield* connectDesk(world);
         const { tools } = yield* startAgent(world);
-        assert.strictEqual((yield* namesFor(tools)).length, 2);
+        assert.strictEqual((yield* namesFor(tools)).length, 3);
         yield* world.settings.setWorkspaces(scopeA, connectionId, [scopeB.workspaceId]);
         assert.deepStrictEqual(yield* namesFor(tools), []);
         const refused = yield* callBy(tools, "desk_find");

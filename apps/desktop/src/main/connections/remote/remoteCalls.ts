@@ -2,6 +2,7 @@ import type { ConnectionFailureCode, ConnectionToolResponse } from "@zeke/shared
 import {
   connectionLimits,
   type ConnectionToolGroup,
+  connectionToolGroupOf,
   mayRetryConnectionCall,
 } from "@zeke/shared/connectionRules";
 import { plainName, shownText } from "@zeke/shared/localServerRules";
@@ -26,12 +27,13 @@ import { appFailed, RemoteAppFailed, type RemoteTokens } from "./remoteTokens.ts
 import { makeSharedWork } from "./sharedWork.ts";
 import type { ConnectionRef, SignInKeeper } from "./SignInKeeper.ts";
 
-/** A tool as the app describes it. Its hints about what it does are left out: nothing may go by them. */
+/** A tool as the app describes it, classified from its MCP annotations. */
 export interface RemoteTool {
   readonly name: string;
   readonly title: string;
   readonly description: string;
   readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly group: ConnectionToolGroup;
 }
 
 export interface RemoteToolList {
@@ -57,7 +59,7 @@ export interface RemoteToolCall {
   /** The only sign-in it may go out with: the one it was checked for. */
   readonly signInId: string | null;
   readonly tool: string;
-  /** As Zeke sorted it. Only a `read` tool is ever sent again after its answer was lost. */
+  /** Classified from its MCP annotations. Only a `read` tool is ever sent again after its answer was lost. */
   readonly group: ConnectionToolGroup;
   readonly arguments: Readonly<Record<string, unknown>>;
   readonly signal?: AbortSignal;
@@ -199,6 +201,7 @@ const toolFrom = (listed: ListedTool): RemoteTool | undefined => {
         title: (title === "" ? shownText(name) : title).slice(0, 200),
         description,
         inputSchema,
+        group: connectionToolGroupOf(listed.annotations),
       };
 };
 

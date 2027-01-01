@@ -1179,7 +1179,7 @@ describe("an app's question", () => {
   it("shows the app, the account and exactly what is sent, and takes no answer by itself", async () => {
     const { user, callsTo } = await openThread({ approvals: [askToCreate()] });
     const card = await question();
-    expect(within(card).getByRole("heading").textContent).toBe("Create issue in Linear?");
+    expect(within(card).getByRole("heading").textContent).toBe("Use “Create issue” in Linear?");
     expect(within(card).getByText(/^Claude Code, as/).textContent).toBe(
       "Claude Code, as maya@fernhill.example",
     );
@@ -1187,7 +1187,7 @@ describe("an app's question", () => {
     expect(card.contains(document.activeElement)).toBe(false);
     await user.keyboard("{Enter}");
     expect(callsTo("decideStudioApproval")).toHaveLength(0);
-    within(card).getByRole("button", { name: "Create issue" }).focus();
+    within(card).getByRole("button", { name: "Allow" }).focus();
     await user.tab();
     expect(document.activeElement?.textContent).toBe("Decline");
     await user.keyboard("{Enter}");
@@ -1293,7 +1293,7 @@ describe("an app's question", () => {
       { studio: { decideStudioApproval: () => answer.promise } },
     );
     const card = await question();
-    const allow = within(card).getByRole<HTMLButtonElement>("button", { name: "Create issue" });
+    const allow = within(card).getByRole<HTMLButtonElement>("button", { name: "Allow" });
     act(() => {
       allow.click();
       allow.click();
@@ -1430,7 +1430,7 @@ describe("an app's question", () => {
       const card = await question("Expired: Create issue in Linear");
       const lines = Array.from(card.querySelectorAll("p"), ({ textContent }) => textContent);
       expect(lines.some((line) => words.test(line))).toBe(true);
-      expect(within(card).queryByRole("button", { name: "Create issue" })).toBeNull();
+      expect(within(card).queryByRole("button", { name: "Allow" })).toBeNull();
       const askAgain = within(card).queryAllByRole("button", {
         name: "Ask the agent to try again",
       });
@@ -1537,7 +1537,7 @@ describe("Full access and apps", () => {
     expect(consent.textContent).toContain("create, change and delete things in Linear");
   });
 
-  it("says that an app Zeke doesn't know may delete too", async () => {
+  it("names every app with ask rules, listed or unlisted", async () => {
     const [linear] = connected;
     const app = threadApps().connections.find((one) => one.connectionId === linear?.connectionId);
     if (!linear || !app) throw new Error("no apps");
@@ -1548,8 +1548,7 @@ describe("Full access and apps", () => {
     });
     const consent = await screen.findByRole("region", { name: title });
     expect(consent.textContent).toContain(
-      "create and change things in Linear and Rota without asking. " +
-        "Zeke can’t tell which tools of Rota delete things, so agents may delete there too. " +
+      "create, change and delete things in Linear and Rota without asking. " +
         "What you blocked stays blocked.",
     );
   });
@@ -1580,7 +1579,7 @@ describe("Full access and apps", () => {
     expect(readKeepsAsking(appsScope)).toBe(true);
     expect(readKeepsAsking({ ...appsScope, workspaceId: "w-other" })).toBe(false);
     const card = await question();
-    expect(within(card).getByRole("button", { name: "Create issue" })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Allow" })).toBeTruthy();
     const asked = within(card).getByRole("heading");
     await waitFor(() => expect(document.activeElement).toBe(asked));
     await user.click(within(card).getByRole("button", { name: "Change" }));

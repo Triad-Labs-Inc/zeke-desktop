@@ -236,7 +236,6 @@ const makeLiveConnections = ({
         Effect.andThen(tellWindow(accountId)),
       );
     const apps: ConnectedApps = yield* makeConnectedApps({
-      directory,
       store,
       remote,
       statusChanged: tellAll,
@@ -260,6 +259,7 @@ const makeLiveConnections = ({
         },
         statusOf: local.statusOf,
         acceptedAt: local.acceptedAt,
+        catalogAt: local.catalogAt,
         endIn: ({ accountId, workspaceId }, projectId) =>
           endServers({
             accountId,

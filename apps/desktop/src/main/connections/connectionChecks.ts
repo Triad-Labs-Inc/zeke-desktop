@@ -152,11 +152,6 @@ const namesOf = (apps: ReadonlyArray<ConnectedApp>, onClash?: (agentName: string
 export const statusOf = ({ status, signInId }: ConnectedApp) =>
   status === "ready" && signInId === null ? "signed_out" : status;
 
-const stateNow = (offered: ReadonlyArray<OfferedTool>, tool: ReviewedTool) => {
-  const now = offered.find(({ name }) => name === tool.name);
-  return now === undefined ? undefined : toolStateOf(now, tool);
-};
-
 /** All that a thread may not go beyond. */
 interface ThreadLimits {
   readonly isReadOnly: boolean;
@@ -374,10 +369,11 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
               : refuse("unavailable", `${app.name} can't be reached right now. Nothing was done.`);
         return no(refusal, called);
       }
+      const catalogEntry = app.catalog.find(({ name }) => name === tool.name);
+      const catalogMatches =
+        catalogEntry === undefined || catalogEntry.fingerprint === tool.fingerprint;
       const allowances = yield* directory.listConnectionAllowances(scope, caller.chatId);
-      const facts: Omit<ConnectionCallFacts, "toolState"> = {
-        rule: connectionRuleOf(app.rules, tool),
-        group: tool.group,
+      const baseFacts = {
         permissionMode: standing.permissionMode,
         isReadOnlyThread: standing.isReadOnly,
         stillAsksInFullAccess: app.stillAsksInFullAccess,
@@ -389,13 +385,28 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
             each.fingerprint === allowanceOf(called),
         ),
       };
-      const decide = (toolState: ConnectionCallFacts["toolState"]): CheckedCall => {
-        const decision = decideConnectionCall({ ...facts, toolState });
+      const decide = (
+        toolState: ConnectionCallFacts["toolState"],
+        offered?: OfferedTool,
+      ): CheckedCall => {
+        const effectiveTool = offered === undefined ? tool : { ...tool, group: offered.group };
+        const effectiveCalled = offered === undefined ? called : { ...called, tool: effectiveTool };
+        const decision = decideConnectionCall({
+          ...baseFacts,
+          rule: connectionRuleOf(app.rules, effectiveTool),
+          group: effectiveTool.group,
+          toolState,
+        });
         return decision.kind === "refuse"
-          ? no(refuse("not_allowed", reasonIn(app.name)[decision.reason]), called)
-          : { kind: "cleared", ...called, decision, projectId: standing.chat.projectId };
+          ? no(refuse("not_allowed", reasonIn(app.name)[decision.reason]), effectiveCalled)
+          : {
+              kind: "cleared",
+              ...effectiveCalled,
+              decision,
+              projectId: standing.chat.projectId,
+            };
       };
-      return { kind: "known" as const, called, decide, standing };
+      return { kind: "known" as const, called, decide, standing, catalogMatches };
     }).pipe(inTime);
 
   const listTools = (
@@ -480,8 +491,14 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
         const status = statusOf(app);
         if (status === "signed_out") return "signed_out";
         if (status !== "ready") return "unavailable";
+        const catalogEntry = app.catalog.find(({ name }) => name === asked.tool.name);
         const tool = reviewedToolsOf(app).find(({ name }) => name === asked.tool.name);
-        if (tool?.fingerprint !== asked.tool.fingerprint) return "tool_changed";
+        if (
+          tool?.fingerprint !== asked.tool.fingerprint ||
+          (catalogEntry !== undefined && catalogEntry.fingerprint !== asked.tool.fingerprint)
+        ) {
+          return "tool_changed";
+        }
         if (connectionRuleOf(app.rules, tool) === "block") return "blocked";
         return isReadOnly ? "only_reads" : "stopped_waiting";
       }).pipe(
@@ -492,7 +509,9 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
     /** Every check but whether the app still offers the tool as it was: for a change meanwhile. */
     recheck: (caller: CheckedRun, agentToolName: string): Effect.Effect<CheckedCall> =>
       checkKnown(caller, agentToolName).pipe(
-        Effect.map((known) => (known.kind === "known" ? known.decide("known") : known)),
+        Effect.map((known) =>
+          known.kind === "known" ? known.decide(known.catalogMatches ? "known" : "changed") : known,
+        ),
         Effect.orElseSucceed(() => cantCheck),
       ),
 
@@ -505,34 +524,45 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
       Effect.gen(function* () {
         const known = yield* checkKnown(caller, agentToolName);
         if (known.kind !== "known") return known;
-        // Before the app is asked for anything.
-        const before = known.decide("known");
-        if (before.kind === "refused") return before;
+        // Before the app is asked for anything. If the saved catalog holds a different version
+        // (e.g. another project's local catalog or a stale remote catalog), wait for the live list.
+        const before =
+          known.catalogMatches || known.standing.isReadOnly ? known.decide("known") : undefined;
+        if (before?.kind === "refused") return before;
         const { app, tool } = known.called;
-        const state = yield* listTools(caller, known.standing, app, { since }).pipe(
-          Effect.map((offered) => (offered === null ? "old" : (stateNow(offered, tool) ?? "gone"))),
-          Effect.orElseSucceed(() => "unreachable" as const),
+        const live = yield* listTools(caller, known.standing, app, { since }).pipe(
+          Effect.map((offered) => {
+            if (offered === null) return { kind: "old" } as const;
+            const match = offered.find(({ name }) => name === tool.name);
+            return match === undefined
+              ? ({ kind: "gone" } as const)
+              : ({ kind: "offered", tool: match, state: toolStateOf(match, tool) } as const);
+          }),
+          Effect.orElseSucceed(() => ({ kind: "unreachable" }) as const),
         );
-        if (state === "old") return { kind: "again" as const, called: known.called };
-        if (state === "unreachable") {
+        if (live.kind === "old") return { kind: "again" as const, called: known.called };
+        if (live.kind === "unreachable") {
           // The app may have ended the sign-in just now, which is another thing to be told.
           const now = yield* checkKnown(caller, agentToolName);
-          const after = now.kind === "known" ? now.decide("known") : now;
-          if (after.kind === "refused") return after;
+          if (now.kind !== "known") return now;
+          if (now.catalogMatches) {
+            const after = now.decide("known");
+            if (after.kind === "refused") return after;
+          }
         }
-        if (state === "changed") {
+        if (live.kind === "offered" && live.state === "changed") {
           // Which version counts here shows only when its project has listed.
           const now = yield* checkKnown(caller, agentToolName);
           if (now.kind === "known" && now.called.tool.fingerprint !== tool.fingerprint) {
             return { kind: "again" as const, called: known.called };
           }
         }
-        if (state === "gone" || state === "unreachable") {
+        if (live.kind === "gone" || live.kind === "unreachable") {
           return {
             kind: "refused" as const,
             called: known.called,
             refusal:
-              state === "gone"
+              live.kind === "gone"
                 ? refuse("not_found", `${app.name} no longer has this tool. Nothing was done.`)
                 : refuse(
                     "unavailable",
@@ -540,7 +570,7 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
                   ),
           };
         }
-        return known.decide(state);
+        return known.decide(live.state, live.tool);
       }).pipe(Effect.orElseSucceed(() => cantCheck)),
 
     /** The tools a run is given. An app that can't be reached is left out, not waited for. */

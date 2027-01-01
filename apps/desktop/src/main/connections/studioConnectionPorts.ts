@@ -76,6 +76,10 @@ export const makeStudioConnectionPorts = (deps: {
       connection: Connection,
       place: Pick<UpstreamCaller, "workspaceId" | "projectId"> | undefined,
     ) => Connection["acceptedTools"];
+    readonly catalogAt: (
+      connection: Connection,
+      place: Pick<UpstreamCaller, "workspaceId" | "projectId"> | undefined,
+    ) => Connection["catalog"];
     /** Without waiting for the processes: neither a workspace that closes nor a change may. */
     readonly endIn: (scope: StudioScope, projectId?: string) => Effect.Effect<void>;
   };
@@ -174,6 +178,10 @@ export const makeStudioConnectionPorts = (deps: {
                   Effect.map((signInId) => ({
                     ...connection,
                     acceptedTools: local.acceptedAt(connection, place),
+                    catalog:
+                      connection.server["_tag"] === "local"
+                        ? local.catalogAt(connection, place)
+                        : connection.catalog,
                     signInId,
                     seenStatus:
                       connection.server["_tag"] === "local"

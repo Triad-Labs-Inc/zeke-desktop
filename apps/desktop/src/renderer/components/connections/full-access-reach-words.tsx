@@ -23,21 +23,15 @@ function Names({ names }: { readonly names: ReadonlyArray<string> }) {
 
 /** What agents could do without asking, once Full access covers the apps. */
 export function FullAccessReachWords({
-  reach: { names, deletes, unknownNames },
+  reach: { names, deletes },
 }: {
   readonly reach: FullAccessReach;
 }) {
   return (
     <>
       Agents could then {deletes ? "create, change and delete" : "create and change"} things in{" "}
-      {names.length === 0 ? "your apps" : <Names names={names} />} without asking.{" "}
-      {deletes || unknownNames.length === 0 ? null : (
-        <>
-          Zeke can’t tell which tools of <Names names={unknownNames} /> delete things, so agents may
-          delete there too.{" "}
-        </>
-      )}
-      What you blocked stays blocked.
+      {names.length === 0 ? "your apps" : <Names names={names} />} without asking. What you blocked
+      stays blocked.
     </>
   );
 }

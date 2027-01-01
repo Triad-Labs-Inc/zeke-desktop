@@ -18,14 +18,15 @@ import { createHash } from "node:crypto";
  * one could be made to read like another app's.
  */
 
-/** A tool as the app describes it now. What it says about being read-only is not kept. */
+/** A tool as the app describes it now, classified from its MCP annotations. */
 export interface OfferedTool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly group: ConnectionToolGroup;
 }
 
-/** A tool as it was when the person, or Zeke's directory, last looked at it. */
+/** A tool as it was when the person last looked at it or connected the app. */
 export interface ReviewedTool {
   readonly name: string;
   readonly title: string;
@@ -173,7 +174,9 @@ const isKnownUsable = (schema: OfferedTool["inputSchema"]): boolean => {
 };
 
 /** Settings shows the others as tools that agents can't use, and no thread is given them. */
-export const canAgentsTake = (tool: OfferedTool): boolean =>
+export const canAgentsTake = (
+  tool: Pick<OfferedTool, "name" | "description" | "inputSchema">,
+): boolean =>
   tool.name.length <= connectionLimits.maxToolNameLength &&
   tool.description.length <= connectionLimits.maxToolDescriptionLength &&
   isKnownUsable(tool.inputSchema);
@@ -227,8 +230,8 @@ export const listConnectionTools = (
     if (
       connection === undefined ||
       offered === undefined ||
-      connectionRuleOf(connection.rules, named.tool) === "block" ||
       toolStateOf(offered, named.tool) !== "known" ||
+      connectionRuleOf(connection.rules, offered) === "block" ||
       !canAgentsTake(offered)
     ) {
       return [];

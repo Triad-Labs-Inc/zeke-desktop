@@ -376,17 +376,6 @@ describe("Finding an app", () => {
     expect(await screen.findByRole("region", { name: "Suggested for Checkout" })).toBeTruthy();
   });
 
-  it("says at once that there is nothing to pick from, and looks through nothing", async () => {
-    const { callsTo } = await openConnections({
-      ...mainWith().answers,
-      ...suggesting({ kind: "package" }),
-      getConnections: () => overviewOf([], []),
-    });
-    await act(async () => {});
-    expect(screen.getByText("No apps to pick from yet")).toBeTruthy();
-    expect(callsTo("getConnectionSuggestions")).toHaveLength(0);
-  });
-
   it.each([
     ["gives the focus to a row that comes after the page", false],
     ["leaves the focus where somebody put it before the row came", true],
@@ -416,13 +405,12 @@ describe("Finding an app", () => {
     await user.click(await screen.findByRole("button", { name: /^Linear/ }));
     const title = await screen.findByRole("heading", { level: 1, name: "Linear" });
     await waitFor(() => expect(focused()).toBe(title));
-    // What it may create shows at once; the rest opens.
-    expect(screen.getByText("Create issue")).toBeTruthy();
-    expect(screen.queryByText("List issues")).toBeNull();
-    const reading = screen.getByRole("button", { name: /^Look things up/ });
-    expect(reading.getAttribute("aria-expanded")).toBe("false");
-    await user.click(reading);
-    expect(screen.getByText("List issues")).toBeTruthy();
+    expect(screen.getByText("Look things up")).toBeTruthy();
+    expect(screen.getByText("issues, projects and comments")).toBeTruthy();
+    expect(screen.getByText("Allowed")).toBeTruthy();
+    expect(screen.getByText("Create and update")).toBeTruthy();
+    expect(screen.getByText("Delete")).toBeTruthy();
+    expect(screen.getAllByText("Asks you first")).toHaveLength(2);
     await user.click(screen.getByRole("button", { name: "Back to Connections" }));
     await waitFor(() => expect(focused()?.textContent).toMatch(/^Linear/));
   });
@@ -435,18 +423,6 @@ describe("Finding an app", () => {
     expect(await screen.findByRole("button", { name: "Connect Linear" })).toBeTruthy();
   });
 
-  it("leads to adding one by link while there are none to pick from", async () => {
-    const { user } = await openConnections({
-      ...mainWith().answers,
-      getConnections: () => overviewOf([], []),
-    });
-    const list = await screen.findByRole("tabpanel", { name: "Discover" });
-    await user.click(await within(list).findByRole("button", { name: "Add unlisted app" }));
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "Add an app that isn’t listed" }),
-    ).toBeTruthy();
-  });
-
   it("says that an app was checked only when somebody did", async () => {
     const { user } = await openConnections({
       ...mainWith().answers,
@@ -456,7 +432,7 @@ describe("Finding an app", () => {
     expect(screen.getByText(/checked by Zeke in/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Back to Connections" }));
     await user.click(await screen.findByRole("button", { name: /^Untried/ }));
-    expect(screen.getByText(/not checked by Zeke yet/)).toBeTruthy();
+    expect(screen.getByText("Made by Linear")).toBeTruthy();
     expect(screen.queryByText(/checked by Zeke in/)).toBeNull();
   });
 
@@ -1197,7 +1173,13 @@ describe("One connection", () => {
   });
 
   it("moves with the arrows, and never from Block round to Allow", async () => {
-    const { user } = await openLinear(mainWith([fakeConnection()]).answers);
+    const { user } = await openLinear(
+      mainWith([
+        fakeConnection({
+          rules: { groups: { read: "allow", write: "ask", delete: "block" }, tools: {} },
+        }),
+      ]).answers,
+    );
     act(() => ruleIn("Delete", "Block").focus());
     await user.keyboard("{ArrowRight}");
     expect(chosenIn("Delete")).toBe("Block");
@@ -1849,14 +1831,15 @@ describe("One connection", () => {
     expect(focused()).toBe(screen.getByText("Zip issues").closest("li"));
   });
 
-  it("lists an unlisted app's tools one by one, all 500 once asked for", async () => {
+  it("groups an unlisted app's tools too, showing all 500 once asked for", async () => {
     const tools = Array.from({ length: 500 }, (_, index) => fakeTool(`tool_${index}`, "write"));
     const { user } = await openLinear(mainWith([fakeConnection({ appId: null, tools })]).answers);
-    expect(screen.queryByRole("radiogroup", { name: "Create and update" })).toBeNull();
-    expect(screen.getAllByRole("radiogroup")).toHaveLength(20);
-    await user.click(screen.getByRole("button", { name: "Show 480 more" }));
+    expect(screen.getByRole("radiogroup", { name: "Create and update" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /^Create and update/ }));
     const section = screen.getByRole("region", { name: "What agents may do" });
-    expect(section.querySelectorAll("[role=radiogroup]")).toHaveLength(500);
+    expect(section.querySelectorAll("[role=radiogroup]")).toHaveLength(4);
+    await user.click(screen.getByRole("button", { name: "Show 497 more" }));
+    expect(section.querySelectorAll("[role=radiogroup]")).toHaveLength(501);
   });
 });
 
