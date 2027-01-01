@@ -10,7 +10,11 @@ import { ConnectionStore } from "../src/main/connections/ConnectionStore.ts";
 import { connectionsLayer } from "../src/main/connections/liveConnections.ts";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
-import { StudioFileShell } from "../src/main/studio/StudioDirectories.ts";
+import {
+  StudioDirectories,
+  StudioDirectoriesConfig,
+  StudioFileShell,
+} from "../src/main/studio/StudioDirectories.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import { startConnectionGateway } from "../src/runner/connections/connectionGateway.ts";
 import type { AdapterConnectionToolsBridge } from "../src/runner/HarnessAdapter.ts";
@@ -754,6 +758,7 @@ describe("connections switched off", () => {
           directory: [],
           remote: { version: "1.2.3", clientMetadataUrl: null },
           folder: path.join(makeTempDir(), "connections"),
+          agentSetups: { home: makeTempDir(), environment: {} },
         }).pipe(
           // Each fails the test as soon as anything asks it for something.
           Layer.provide([
@@ -765,6 +770,19 @@ describe("connections switched off", () => {
               processGroups: () => new Map(),
               subscribe: () => assert.fail(),
             }),
+            StudioDirectories.layer.pipe(
+              Layer.provide([
+                Layer.succeed(
+                  StudioDirectoriesConfig,
+                  StudioDirectoriesConfig.of({
+                    studioRoot: makeTempDir(),
+                    buildServerKey: "test:off",
+                    storeDir: makeTempDir(),
+                  }),
+                ),
+                Layer.mock(StudioFileShell, {}),
+              ]),
+            ),
             Layer.mock(StudioFileShell, {}),
             Layer.mock(StudioStore, { scopeDbPath: () => "" }),
             Layer.mock(SystemBrowser, {}),

@@ -2,6 +2,7 @@ import { GlobeIcon, TriangleAlertIcon } from "lucide-react";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { DirectoryApp } from "../../../connectionDirectory.ts";
 import type { ConnectionSummary } from "../../../connectionsIpc.ts";
+import { type FromSetup, listWords } from "../../lib/agentSetupWords.ts";
 import { forgetWantedConnectionPage, wantedConnectionPage } from "../../lib/connectionsPlace.ts";
 import type { ConnectionsController, ConnectionsScope } from "../../lib/useConnections.ts";
 import { useOnline } from "../../lib/useOnline.ts";
@@ -10,8 +11,9 @@ import { Notice } from "../notice.tsx";
 import { Button } from "../ui/button.tsx";
 import { SearchInput } from "../ui/search-input.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs.tsx";
-import { AddApp } from "./add-app.tsx";
+import { AddApp, type AddStart } from "./add-app.tsx";
 import { AppDetails } from "./app-details.tsx";
+import { type BroughtIn, BringInTools } from "./bring-in-tools.tsx";
 import { ConnectDialog, type ConnectSubject } from "./connect-dialog.tsx";
 import { ConnectedApps } from "./connected-apps.tsx";
 import { ConnectionPage } from "./connection-page.tsx";
@@ -28,7 +30,9 @@ type Tab = "discover" | "connected";
 type Page =
   | { readonly kind: "app"; readonly appId: string }
   | { readonly kind: "connection"; readonly connectionId: string }
-  | { readonly kind: "add" };
+  | { readonly kind: "bring_in" }
+  /** `start` when it was opened from "bring_in". */
+  | { readonly kind: "add"; readonly start?: AddStart };
 
 /**
  * Settings' Connections (boards 1, 3 to 6 and 21): the apps to find and the
@@ -73,6 +77,7 @@ export default function ConnectionsSettings({
   const [news, setNews] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
+  const bringInButton = useRef<HTMLButtonElement>(null);
   const isOnline = useOnline();
 
   // A page and the tabs each take the other's place, and the focus with it.
@@ -84,7 +89,9 @@ export default function ConnectionsSettings({
       ? overview?.connections.find((one) => one.connectionId === page.connectionId)
       : undefined;
   const shownPage =
-    page?.kind === "add" ? page.kind : (app?.appId ?? connection?.connectionId ?? null);
+    page?.kind === "add" || page?.kind === "bring_in"
+      ? page.kind
+      : (app?.appId ?? connection?.connectionId ?? null);
   const previousPage = useRef(shownPage);
   useEffect(() => {
     const previous = previousPage.current;
@@ -95,9 +102,11 @@ export default function ConnectionsSettings({
       const row =
         previous === "add"
           ? addButton.current
-          : root.current?.querySelector<HTMLElement>(
-              `[data-connections-row="${CSS.escape(previous)}"]`,
-            );
+          : previous === "bring_in"
+            ? bringInButton.current
+            : root.current?.querySelector<HTMLElement>(
+                `[data-connections-row="${CSS.escape(previous)}"]`,
+              );
       (row ?? title.current)?.focus();
     }
   }, [shownPage, title]);
@@ -115,14 +124,20 @@ export default function ConnectionsSettings({
   };
   const openConnection = (connectionId: string) => open({ kind: "connection", connectionId });
   const addLink = () => open({ kind: "add" });
+  const bringIn = () => open({ kind: "bring_in" });
   const back = () => setPage(null);
-  const connect = ({ name, appId, canLimitToReading }: DirectoryApp, opener: HTMLElement) => {
+  const connect = (
+    { name, appId, canLimitToReading }: DirectoryApp,
+    opener: HTMLElement,
+    from: FromSetup | null = null,
+  ) => {
     setNews(null);
     setSubject({
       name,
       appId,
       canLimitToReading,
       connectionId: null,
+      from,
       opener,
     });
   };
@@ -130,7 +145,12 @@ export default function ConnectionsSettings({
     setNews(null);
     setSubject({ name, appId, canLimitToReading: false, connectionId, opener });
   };
-  const onConnected = useCallback(() => void reload(), [reload]);
+  /** "Bring in tools" looks again after each, also when the list itself can't be read again. */
+  const [connectedCount, setConnectedCount] = useState(0);
+  const onConnected = useCallback(() => {
+    setConnectedCount((count) => count + 1);
+    void reload();
+  }, [reload]);
   const onEnded = useCallback(
     (message: string) => {
       setNews(message);
@@ -139,6 +159,31 @@ export default function ConnectionsSettings({
     },
     [reload],
   );
+  const onScreen = useRef(page);
+  useEffect(() => {
+    onScreen.current = page;
+  }, [page]);
+  /**
+   * After something came in from `page`: the page of the only one, or `words` over the tabs. The
+   * page needs it to be listed. Someone who went elsewhere meanwhile stays there.
+   */
+  const showAdded = async (connectionId: string | undefined, words: string) => {
+    const listed = (await reload())?.connections ?? [];
+    if (onScreen.current === page) {
+      showTab("connected");
+      if (connectionId !== undefined && listed.some((one) => one.connectionId === connectionId)) {
+        setPage({ kind: "connection", connectionId });
+        return;
+      }
+      setPage(null);
+    }
+    setNews(words);
+  };
+  const onBroughtIn = ({ connectionIds, refused }: BroughtIn) =>
+    void showAdded(
+      connectionIds.length === 1 && refused.length === 0 ? connectionIds[0] : undefined,
+      broughtInWords(connectionIds.length, refused),
+    );
   const dialog = (
     <ConnectDialog
       subject={subject}
@@ -154,10 +199,37 @@ export default function ConnectionsSettings({
     />
   );
 
+  if (page?.kind === "bring_in") {
+    return (
+      <>
+        <BringInTools
+          scope={scope}
+          readAt={readAt + connectedCount}
+          titleId={titleId}
+          title={title}
+          overview={overview}
+          overviewError={error}
+          onReadOverview={() => void reload()}
+          onBroughtIn={onBroughtIn}
+          onAdd={(start) => open({ kind: "add", start })}
+          onConnectListed={(appId, opener, from) => {
+            const listed = overview?.apps.find((one) => one.appId === appId);
+            if (listed !== undefined) {
+              connect(listed, opener, from);
+            }
+          }}
+          onOpenConnection={openConnection}
+          onBack={back}
+        />
+        {dialog}
+      </>
+    );
+  }
   if (page?.kind === "add") {
     return (
       <AddApp
         scope={scope}
+        {...(page.start === undefined ? {} : { start: page.start })}
         titleId={titleId}
         title={title}
         onLinked={({ name }) => {
@@ -166,14 +238,9 @@ export default function ConnectionsSettings({
           setPage(null);
           void reload();
         }}
-        onTrusted={({ connectionId }) => {
-          // Its page, where the person sees it start and what it offers.
-          void reload().then(() => {
-            showTab("connected");
-            setPage({ kind: "connection", connectionId });
-          });
-        }}
-        onBack={back}
+        // Its page, where the person sees it start and what it offers.
+        onTrusted={({ connectionId, name }) => void showAdded(connectionId, `${name} was added.`)}
+        onBack={page.start === undefined ? back : bringIn}
       />
     );
   }
@@ -219,9 +286,14 @@ export default function ConnectionsSettings({
   return (
     <div ref={root} className="flex flex-col gap-7">
       <ConnectionsHeading titleId={titleId} title={title}>
-        <Button ref={addButton} variant="outline" onClick={addLink}>
-          Add unlisted app
-        </Button>
+        <div className="flex shrink-0 gap-2">
+          <Button ref={bringInButton} variant="outline" onClick={bringIn}>
+            Bring in tools
+          </Button>
+          <Button ref={addButton} variant="outline" onClick={addLink}>
+            Add unlisted app
+          </Button>
+        </div>
       </ConnectionsHeading>
       <News text={news} />
       <Tabs<Tab>
@@ -286,7 +358,7 @@ export default function ConnectionsSettings({
               query={query}
               onOpen={(appId) => open({ kind: "app", appId })}
               onOpenConnection={openConnection}
-              onConnect={connect}
+              onConnect={(one, opener) => connect(one, opener)}
               onAddLink={addLink}
             />
           )}
@@ -310,9 +382,10 @@ export default function ConnectionsSettings({
               scope={scope}
               onOpen={openConnection}
               onSignIn={signIn}
-              onTried={reload}
+              onTried={async () => void (await reload())}
               onDiscover={() => showTab("discover")}
               onAddLink={addLink}
+              onBringIn={bringIn}
             />
           )}
         </TabsContent>
@@ -321,6 +394,15 @@ export default function ConnectionsSettings({
     </div>
   );
 }
+
+/** "Two tools came in. Check each command before agents can use it." */
+const broughtInWords = (count: number, refused: ReadonlyArray<string>): string =>
+  [
+    count === 1
+      ? "1 tool came in. Check its command before agents can use it."
+      : `${count} tools came in. Check each command before agents can use it.`,
+    ...(refused.length === 0 ? [] : [`${listWords(refused)} didn’t come in. Look once more.`]),
+  ].join(" ");
 
 /** What just happened. It comes with the page, so its words follow: a region that starts filled is not read out. */
 function News({ text }: { text: string | null }) {

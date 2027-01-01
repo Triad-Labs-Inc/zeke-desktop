@@ -99,7 +99,12 @@ export const appRowOf = (
   });
   if (!app.isOn) return withSwitch("Off in this thread");
   if (app.status === "signed_out") return withSwitch("Signed out", "sign_in");
-  if (app.status === "needs_trust") return withSwitch("The command changed", "settings");
+  if (app.status === "needs_trust") {
+    return withSwitch(
+      app.toolCount === 0 ? "Its command isn’t checked yet" : "The command changed",
+      "settings",
+    );
+  }
   if (app.status === "unreachable") return withSwitch("Didn’t answer", "try_again");
   if (about.laterFor !== null) {
     return withSwitch(`${about.laterFor} can use it from your next message`);

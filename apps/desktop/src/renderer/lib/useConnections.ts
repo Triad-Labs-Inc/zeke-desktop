@@ -17,8 +17,11 @@ export interface ConnectionsController {
   readonly readAt: number;
   /** Why the last read failed; the overview is then the one before it. */
   readonly error: string | null;
-  /** Reads them again; done once the answer is shown. */
-  readonly reload: () => Promise<void>;
+  /**
+   * Reads them again; done once the answer is shown. Gives the overview that shows then, also if
+   * a later read took this one's place, and `undefined` if it could not be read.
+   */
+  readonly reload: () => Promise<ConnectionsOverview | undefined>;
 }
 
 /** The same, for Studio; `null` outside the app shell, which then has no apps. */
@@ -59,36 +62,44 @@ export function useConnections(
   const latest = useRef(0);
   // Whoever waited for main may still hold the `reload` of a workspace that was left by then.
   const open = useRef<string | null>(null);
+  const newest = useRef<Promise<ConnectionsOverview | undefined>>(Promise.resolve(undefined));
 
-  const reload = useCallback(async () => {
-    if (open.current !== `${accountId} ${workspaceId}`) return;
+  const reload = useCallback(() => {
+    if (open.current !== `${accountId} ${workspaceId}`) return Promise.resolve(undefined);
     const turn = ++latest.current;
-    if (accountId === undefined || workspaceId === undefined) {
-      return;
-    }
-    const answer = await window.zeke.getConnections(accountId, workspaceId).catch(() => undefined);
-    if (latest.current !== turn) {
-      return;
-    }
-    const asked = { accountId, workspaceId };
-    setKept((current) => {
-      const before =
-        current.scope?.accountId === accountId && current.scope.workspaceId === workspaceId
-          ? current
-          : nothingYet(asked, current.status);
-      // No answer doesn't say whether this copy of Zeke has them.
-      if (answer === undefined) return { ...before, error: noAnswer.notLoaded };
-      return answer.status === "done"
-        ? { scope: asked, status: "on", overview: answer.value, readAt: Date.now(), error: null }
-        : answer.status === "off"
-          ? nothingYet(asked, "off")
-          : // An answer other than `off` comes only from a copy of Zeke that has them.
-            {
-              ...before,
-              status: "on",
-              error: "message" in answer ? answer.message : noAnswer.notLoaded,
-            };
-    });
+    const read = async (): Promise<ConnectionsOverview | undefined> => {
+      if (accountId === undefined || workspaceId === undefined) {
+        return undefined;
+      }
+      const answer = await window.zeke
+        .getConnections(accountId, workspaceId)
+        .catch(() => undefined);
+      if (latest.current !== turn) {
+        return newest.current;
+      }
+      const asked = { accountId, workspaceId };
+      setKept((current) => {
+        const before =
+          current.scope?.accountId === accountId && current.scope.workspaceId === workspaceId
+            ? current
+            : nothingYet(asked, current.status);
+        // No answer doesn't say whether this copy of Zeke has them.
+        if (answer === undefined) return { ...before, error: noAnswer.notLoaded };
+        return answer.status === "done"
+          ? { scope: asked, status: "on", overview: answer.value, readAt: Date.now(), error: null }
+          : answer.status === "off"
+            ? nothingYet(asked, "off")
+            : // An answer other than `off` comes only from a copy of Zeke that has them.
+              {
+                ...before,
+                status: "on",
+                error: "message" in answer ? answer.message : noAnswer.notLoaded,
+              };
+      });
+      return answer?.status === "done" ? answer.value : undefined;
+    };
+    newest.current = read();
+    return newest.current;
   }, [accountId, workspaceId]);
 
   useEffect(() => {
@@ -97,6 +108,8 @@ export function useConnections(
     return () => {
       open.current = null;
       latest.current += 1;
+      // Not the read that is dropped here, which would wait for itself.
+      newest.current = Promise.resolve(undefined);
     };
   }, [reload, accountId, workspaceId]);
   // Another workspace, with Settings open, is read by the effect above alone.

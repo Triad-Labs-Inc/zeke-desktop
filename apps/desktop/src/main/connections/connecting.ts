@@ -21,6 +21,7 @@ import {
 import type { RemoteAppsService, RemoteSignInFailed } from "./remote/RemoteApps.ts";
 import type { RemoteAppFailed } from "./remote/remoteTokens.ts";
 import { type ConnectionRef, SignInReplaced } from "./remote/SignInKeeper.ts";
+import type { StudioConnectionPorts } from "./studioConnectionPorts.ts";
 
 /**
  * A person connecting an app, or signing in to one again: one attempt at a time, as there is one
@@ -47,6 +48,8 @@ interface Attempt {
   readonly ref: ConnectionRef;
   /** The connection that signs in again. */
   readonly connectionId: string | null;
+  /** What of the agents' setups the new connection comes from. */
+  readonly candidateId: string | null;
   readonly added: Deferred.Deferred<void>;
   fiber: Fiber.Fiber<void> | undefined;
   page: string | undefined;
@@ -87,6 +90,12 @@ const nameOfLink = (url: string): string =>
 const failure = (reason: ConnectionsFailure["reason"]) => new ConnectionsFailure({ reason });
 
 export const makeConnecting = (deps: {
+  /** For which projects it is, `null` for everywhere. Fails once the setups changed. */
+  readonly placesOf: (
+    scope: ConnectionsScope,
+    candidateId: string,
+  ) => Effect.Effect<ReadonlyArray<string> | null, ConnectionsFailure>;
+  readonly createInProjects: StudioConnectionPorts["createInProjects"];
   readonly directory: Directory;
   readonly store: ConnectionStoreService;
   readonly signIns: ConnectionSignIns;
@@ -147,6 +156,9 @@ export const makeConnecting = (deps: {
         return deps.tell(attempt.scope, attempt.attemptId, update);
       }).pipe(Effect.uninterruptible);
 
+    const placesNow = (scope: ConnectionsScope, candidateId: string | null) =>
+      candidateId === null ? Effect.succeed(null) : deps.placesOf(scope, candidateId);
+
     /**
      * Saves the connection and its sign-in in one write. `then` comes with it: an attempt that is
      * ended right after the write has to be told as what it is.
@@ -158,10 +170,18 @@ export const makeConnecting = (deps: {
     ) =>
       Effect.gen(function* () {
         // It can take minutes to get here.
-        if (!(yield* deps.isTheirs(attempt.scope))) return yield* failure("gone");
+        const { scope } = attempt;
+        if (!(yield* deps.isTheirs(scope))) return yield* failure("gone");
+        const projectIds = yield* placesNow(scope, attempt.candidateId);
+        const save = (values: NewConnection) =>
+          projectIds === null
+            ? store.create(scope.accountId, values)
+            : deps.createInProjects(scope, projectIds, (connectionId) =>
+                store.create(scope.accountId, { ...values, connectionId }),
+              );
         return yield* signIns
           .passOn(attempt.ref, (signIn) =>
-            store.create(attempt.scope.accountId, { ...connection, signIn }).pipe(
+            save({ ...connection, signIn }).pipe(
               Effect.map((value) => {
                 const { connectionId, signInGeneration: generation } = value;
                 noteMade(attempt, connectionId);
@@ -172,12 +192,20 @@ export const makeConnecting = (deps: {
             ),
           )
           .pipe(
-            Effect.catchTags({
-              SignInReplaced: () => Effect.fail(failure("gone")),
-              ConnectionAccountGone: () => Effect.fail(failure("gone")),
-              ConnectionLimitReached: () => Effect.fail(failure("limit")),
-              ConnectionInvalid: () => Effect.fail(failure("not_saved")),
-              ConnectionStoreFailed: () => Effect.fail(failure("not_saved")),
+            Effect.mapError((error) => {
+              switch (error["_tag"]) {
+                case "SignInReplaced":
+                case "ConnectionAccountGone":
+                case "WorkspaceClosed":
+                  return failure("gone");
+                case "ConnectionLimitReached":
+                  return failure("limit");
+                // A project was archived since it was looked up.
+                case "StudioNotFoundError":
+                  return failure("setup_changed");
+                default:
+                  return failure("not_saved");
+              }
             }),
             Effect.tap(then),
             Effect.uninterruptible,
@@ -316,7 +344,11 @@ export const makeConnecting = (deps: {
         Effect.catch((error) =>
           tellEnd(attempt, {
             step: "stopped",
-            reason: error instanceof ConnectionsFailure ? "failed" : stopOf(error),
+            reason: !(error instanceof ConnectionsFailure)
+              ? stopOf(error)
+              : error.reason === "setup_changed"
+                ? "setup_changed"
+                : "failed",
           }),
         ),
       );
@@ -378,6 +410,9 @@ export const makeConnecting = (deps: {
       start: (scope: ConnectionsScope, attemptId: string, asked: ConnectingTarget) =>
         Effect.gen(function* () {
           const target = yield* resolve(scope, asked);
+          const candidateId = asked.kind === "connection" ? null : (asked.candidateId ?? null);
+          // Better now than after the person signed in.
+          yield* placesNow(scope, candidateId);
           yield* stopCurrent();
           // Whoever loses it from here on waits for this turn, and then finds the attempt.
           yield* deps.isTheirs(scope).pipe(
@@ -391,6 +426,7 @@ export const makeConnecting = (deps: {
             scope,
             ref: signIns.hold(scope.accountId),
             connectionId: target.kind === "connection" ? target.connectionId : null,
+            candidateId,
             added: Deferred.makeUnsafe(),
             fiber: undefined,
             page: undefined,
@@ -468,7 +504,14 @@ export const makeConnecting = (deps: {
             isOnInNewThreads: true,
             stillAsksInFullAccess: false,
             trust: null,
-          });
+          }).pipe(
+            Effect.tapError(({ reason }) => {
+              if (reason !== "setup_changed") return Effect.void;
+              // Trying again can't help, so its sign-in is given back now. The answer says why.
+              attempt.hasEnded = true;
+              return Deferred.succeed(attempt.added, undefined);
+            }),
+          );
           yield* Deferred.succeed(attempt.added, undefined);
           return connection;
         }),

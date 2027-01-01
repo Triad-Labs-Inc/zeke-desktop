@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { ConnectingTarget, ConnectionEncoded } from "../../../connectionsIpc.ts";
 import { groupAccessOf } from "../../../connectionSummary.ts";
+import { type FromSetup, setupChangedWords } from "../../lib/agentSetupWords.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { groupTitles } from "../../lib/connectionWords.ts";
 import { useConnecting } from "../../lib/useConnecting.ts";
@@ -40,6 +41,8 @@ export type ConnectSubject = {
       /** The app itself can refuse changes, so there is a choice to make first. */
       readonly canLimitToReading: boolean;
       readonly connectionId: null;
+      /** Set when an agent has it already. */
+      readonly from?: FromSetup | null;
     }
   /** A connection there already is: its sign-in starts at once. */
   | {
@@ -126,6 +129,9 @@ function Steps({
   onClose: () => void;
 }) {
   const { name, appId, canLimitToReading, connectionId } = subject;
+  const from = (subject.connectionId === null ? subject.from : null) ?? null;
+  const onlyIn = from?.onlyIn ?? null;
+  const candidateId = from?.candidateId;
   const { stage, start, openAgain } = useConnecting(scope);
   const [access, setAccess] = useState<"all" | "read">("all");
   const [notice, setNotice] = useState<string | null>(null);
@@ -133,10 +139,17 @@ function Steps({
 
   const begin = useCallback(() => {
     const target: ConnectingTarget =
-      connectionId === null ? { kind: "app", appId, access } : { kind: "connection", connectionId };
+      connectionId === null
+        ? {
+            kind: "app",
+            appId,
+            access,
+            ...(candidateId === undefined ? {} : { candidateId }),
+          }
+        : { kind: "connection", connectionId };
     setNotice(null);
     return start(target);
-  }, [access, appId, connectionId, start]);
+  }, [access, appId, candidateId, connectionId, start]);
   const isAgain = connectionId !== null;
   useEffect(() => {
     // Not at once: a mount that is undone straight away must not open a page.
@@ -205,7 +218,9 @@ function Steps({
               ? `${name} didn’t get your agreement. Nothing was saved.`
               : stage.reason === "nothing_answered"
                 ? `${name} didn’t answer. Nothing was saved.`
-                : `Something went wrong with ${name}. Nothing was saved.`)}
+                : stage.reason === "setup_changed"
+                  ? setupChangedWords
+                  : `Something went wrong with ${name}. Nothing was saved.`)}
         </DialogDescription>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
@@ -240,7 +255,7 @@ function Steps({
       </>
     );
   }
-  const opens = `${name} opens in your browser and asks you to agree.`;
+  const opens = `${name} opens in your browser and asks you to agree.${onlyIn === null ? "" : ` Agents will use it ${onlyIn.words}.`}`;
   return (
     <>
       {heading(`Connect ${name}`)}

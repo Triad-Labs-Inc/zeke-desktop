@@ -1,5 +1,11 @@
 import type { ConnectionView } from "@zeke/shared";
 import { Context, Data, Effect, Layer, type Redacted, Stream } from "effect";
+import type {
+  ConnectionImportResult,
+  ConnectionImportReview,
+  NativeConnectionDuplicate,
+  OwnCopiesPlace,
+} from "../../connectionImportsIpc.ts";
 import type { DirectoryApp } from "../../connectionDirectory.ts";
 import type {
   ActivityCursor,
@@ -31,7 +37,14 @@ export interface ConnectionsScope {
  */
 export class ConnectionsFailure extends Data.TaggedError("ConnectionsFailure")<{
   readonly reason:
-    "gone" | "changed" | "unreachable" | "signed_out" | "limit" | "not_kept" | "not_saved";
+    | "gone"
+    | "changed"
+    | "setup_changed"
+    | "unreachable"
+    | "signed_out"
+    | "limit"
+    | "not_kept"
+    | "not_saved";
 }> {}
 
 export type ConnectionsEvent = ConnectionsScope &
@@ -69,6 +82,22 @@ export interface LocalServerSettings {
   read(scope: ConnectionsScope, connectionId: string): Doing<LocalServerDetails>;
   stopStart(scope: ConnectionsScope, connectionId: string): Doing<void>;
   showScript(scope: ConnectionsScope, connectionId: string): Doing<void>;
+}
+
+/** What the person set up in their coding agents: read, and never changed. */
+export interface AgentSetupImports {
+  review(scope: ConnectionsScope): Doing<ConnectionImportReview>;
+  /** Adds them without a sign-in and without trust, so nothing of them can run yet. */
+  bringIn(
+    scope: ConnectionsScope,
+    candidateIds: ReadonlyArray<string>,
+  ): Doing<ReadonlyArray<ConnectionImportResult>>;
+  ownCopies(
+    scope: ConnectionsScope,
+    place: OwnCopiesPlace,
+  ): Doing<ReadonlyArray<NativeConnectionDuplicate>>;
+  /** `gone`: no answer of these named that file. */
+  showFile(scope: ConnectionsScope, file: string): Doing<void>;
 }
 
 /** What Settings asks of the connections. It never answers with a sign-in. */
@@ -145,6 +174,7 @@ export class ConnectionsService extends Context.Service<
       projectIds: ReadonlyArray<string> | null,
     ): Doing<ConnectionView>;
     readonly local: LocalServerSettings;
+    readonly imports: AgentSetupImports;
     readonly events: Stream.Stream<ConnectionsEvent>;
   }
 >()("@zeke/desktop/ConnectionsService") {
@@ -179,6 +209,12 @@ export class ConnectionsService extends Context.Service<
         read: () => gone,
         stopStart: () => gone,
         showScript: () => gone,
+      },
+      imports: {
+        review: () => gone,
+        bringIn: () => gone,
+        ownCopies: () => gone,
+        showFile: () => gone,
       },
       events: Stream.empty,
     });

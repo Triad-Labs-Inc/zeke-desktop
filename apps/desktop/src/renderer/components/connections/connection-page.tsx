@@ -61,6 +61,7 @@ import {
 import { LocalNeeds } from "./local-connection.tsx";
 import { ChangeLocalServer } from "./local-server-form.tsx";
 import { NewTools } from "./new-tools.tsx";
+import { OwnCopies } from "./own-copies.tsx";
 import { SavingStatus } from "./saving-status.tsx";
 import { ToolList } from "./tool-list.tsx";
 
@@ -659,6 +660,14 @@ function Choices({
           </RowsCard>
         </ConnectionGroup>
       )}
+
+      <OwnCopies
+        scope={scope}
+        connectionId={connectionId}
+        name={name}
+        worksHere={worksHere}
+        readAt={readAt}
+      />
 
       <ConnectionWorkspacesDialog
         open={choosesWorkspaces}

@@ -32,6 +32,7 @@ export function ConnectedApps({
   onTried,
   onDiscover,
   onAddLink,
+  onBringIn,
 }: {
   /** The switch for all of them, under them while there are any. */
   fullAccess: ReactNode;
@@ -47,6 +48,7 @@ export function ConnectedApps({
   onTried: () => Promise<void>;
   onDiscover: () => void;
   onAddLink: () => void;
+  onBringIn: () => void;
 }) {
   const wanted = query.trim().toLowerCase();
   const signInAgain = endsWithApp ? (
@@ -60,7 +62,7 @@ export function ConnectedApps({
     return (
       <div className="flex flex-col gap-7">
         {signInAgain}
-        <NothingConnected onDiscover={onDiscover} />
+        <NothingConnected onDiscover={onDiscover} onBringIn={onBringIn} />
       </div>
     );
   }
@@ -256,7 +258,13 @@ function WaitingRow({
   );
 }
 
-function NothingConnected({ onDiscover }: { onDiscover: () => void }) {
+function NothingConnected({
+  onDiscover,
+  onBringIn,
+}: {
+  onDiscover: () => void;
+  onBringIn: () => void;
+}) {
   return (
     <SettingsCard className="gap-4 p-6">
       <div className="flex flex-col gap-1">
@@ -265,9 +273,12 @@ function NothingConnected({ onDiscover }: { onDiscover: () => void }) {
           Sign in once, and every agent in Studio can use it. You decide what they may do.
         </p>
       </div>
-      <Button className="self-start" onClick={onDiscover}>
-        Find an app
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={onDiscover}>Find an app</Button>
+        <Button variant="outline" onClick={onBringIn}>
+          Bring in tools you already use
+        </Button>
+      </div>
     </SettingsCard>
   );
 }

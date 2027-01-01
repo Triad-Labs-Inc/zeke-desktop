@@ -116,6 +116,12 @@ const setUp = ({
               stopStart: doing("stopStart", undefined),
               showScript: doing("showScript", undefined),
             },
+            imports: {
+              review: doing("reviewSetups", { candidates: [], problems: [] }),
+              bringIn: doing("bringIn", []),
+              ownCopies: doing("ownCopies", []),
+              showFile: doing("showFile", undefined),
+            },
             events,
           }),
         ),
@@ -190,6 +196,13 @@ const everyCall = (named: { accountId: string; workspaceId: string }) => {
     [IpcChannel.readLocalServer, { ...named, connectionId }],
     [IpcChannel.stopLocalServerStart, { ...named, connectionId }],
     [IpcChannel.showLocalScript, { ...named, connectionId }],
+    [IpcChannel.reviewAgentSetups, named],
+    [IpcChannel.bringInFromAgents, { ...named, candidateIds: ["found"] }],
+    [
+      IpcChannel.findOwnCopies,
+      { ...named, place: { kind: "thread", provider: "codex", chatId: "chat" } },
+    ],
+    [IpcChannel.showAgentSetup, { ...named, file: "~/.claude.json" }],
   ] as const;
 };
 
@@ -356,6 +369,12 @@ describe("Connections in the main process", () => {
       const statuses = yield* run(setup, (calls) =>
         Effect.all([
           calls[IpcChannel.getConnections](undefined),
+          calls[IpcChannel.bringInFromAgents]({ ...named, candidateIds: [] }),
+          calls[IpcChannel.findOwnCopies]({
+            ...named,
+            place: { kind: "new_thread", provider: "another", projectId: null, codebaseId: null },
+          }),
+          calls[IpcChannel.showAgentSetup]({ ...named, file: 1 }),
           calls[IpcChannel.startConnecting]({ ...named, attemptId: "1", target: {} }),
           calls[IpcChannel.setConnectionRule]({
             ...named,

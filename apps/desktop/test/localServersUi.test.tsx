@@ -246,6 +246,25 @@ describe("Adding a tool on this computer", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Design tokens" })).toBeTruthy();
   });
 
+  it("stays on the tabs when the list could not be read after the yes", async () => {
+    let canRead = true;
+    const { answers } = mainWith([]);
+    const { user } = await openForm({
+      ...answers,
+      getConnections: () => (canRead ? overviewOf([]) : { status: "error", message: "Not read." }),
+      reviewLocalServer: () => answered(review("review-1")),
+      trustLocalServer: () => {
+        canRead = false;
+        return answered({ kind: "trusted", connection: localConnection() });
+      },
+    });
+    await fill(user, "node ./tools/design-tokens.mjs --read-only");
+    await check(user);
+    await user.click(await screen.findByRole("button", { name: "Trust and start" }));
+    expect(await screen.findByText("Design tokens was added.")).toBeTruthy();
+    expect(screen.getByText("Not read.")).toBeTruthy();
+  });
+
   it("explains a refusal in the window, without sending the command anywhere", async () => {
     const { user, callsTo } = await openForm(mainWith([]).answers);
     await fill(user, `DESIGN_API_KEY=${secret} node ./server.mjs`);

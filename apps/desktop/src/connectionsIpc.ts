@@ -7,6 +7,10 @@ import type {
 import type { StudioProvider } from "@zeke/shared/studioState";
 import type { ConnectionFailure } from "./connectionActivity.ts";
 import type { DirectoryApp } from "./connectionDirectory.ts";
+import {
+  ConnectionImportsIpcChannel,
+  type ConnectionImportsZekeApi,
+} from "./connectionImportsIpc.ts";
 import { LocalServersIpcChannel, type LocalServersZekeApi } from "./localServersIpc.ts";
 
 /**
@@ -33,6 +37,7 @@ export const ConnectionsIpcChannel = {
   readConnectionActivity: "connections:read-activity",
   clearConnectionActivity: "connections:clear-activity",
   ...LocalServersIpcChannel,
+  ...ConnectionImportsIpcChannel,
 } as const;
 
 /** The channels the window invokes for connections. */
@@ -128,9 +133,15 @@ export type ConnectingTarget =
       readonly appId: string;
       /** `read`: ask the app itself to refuse changes. */
       readonly access: "all" | "read";
+      /** What of the agents' setups it comes from, which says for which projects it is. */
+      readonly candidateId?: string;
     }
   /** An app that isn't listed: it is found first, and added by `addLinkedApp`. */
-  | { readonly kind: "link"; readonly url: string }
+  | {
+      readonly kind: "link";
+      readonly url: string;
+      readonly candidateId?: string;
+    }
   /** The same connection again, signed out or with another account. */
   | { readonly kind: "connection"; readonly connectionId: string };
 
@@ -151,6 +162,8 @@ export type ConnectingStop =
   | "not_an_app"
   /** It has no sign-in in the browser. */
   | "needs_key"
+  /** The agents' setups say something else of it by now. */
+  | "setup_changed"
   | "failed";
 
 /** How far one attempt got. The last two, and `found` until it is added, end it. */
@@ -215,7 +228,7 @@ export type ConnectionsAnswer<Value> =
   | { readonly status: "error"; readonly message: string };
 
 /** What `window.zeke` offers for connections. */
-export interface ConnectionsZekeApi extends LocalServersZekeApi {
+export interface ConnectionsZekeApi extends LocalServersZekeApi, ConnectionImportsZekeApi {
   /** The person's connections and the apps they can add. */
   getConnections(
     accountId: string,

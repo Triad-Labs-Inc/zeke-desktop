@@ -96,6 +96,8 @@ const makeAdapter = (runs: Array<AdapterRunInput>): HarnessAdapter => ({
 export interface LiveWorldOptions {
   readonly isEnabled?: boolean;
   readonly storageRoot?: string;
+  /** The home folder in which the coding agents keep their settings: an empty one. */
+  readonly agentsHome?: string;
   readonly signInTimeoutMs?: number;
   /** What the directory says of the listed app. */
   readonly canLimitToReading?: boolean;
@@ -105,6 +107,8 @@ export interface LiveWorldOptions {
   readonly mayProjectsBeRead?: () => boolean;
   /** Stands between the connections and the store they are in. */
   readonly wrapConnections?: (real: ConnectionStoreService) => Partial<ConnectionStoreService>;
+  /** What happens to Studio's store meanwhile, for a test that gets in between. */
+  readonly wrapStore?: (real: StudioStoreService) => Partial<StudioStoreService>;
 }
 
 export const inLive = <E>(
@@ -112,11 +116,13 @@ export const inLive = <E>(
   {
     isEnabled = true,
     storageRoot = makeTempDir(),
+    agentsHome = makeTempDir(),
     signInTimeoutMs,
     canLimitToReading = false,
     mayProjectsBeSaved = () => true,
     mayProjectsBeRead = () => true,
     wrapConnections = () => ({}),
+    wrapStore = () => ({}),
   }: LiveWorldOptions = {},
 ) =>
   Effect.acquireUseRelease(
@@ -173,6 +179,7 @@ export const inLive = <E>(
           ...(signInTimeoutMs === undefined ? {} : { signInTimeoutMs }),
         },
         folder: path.join(storageRoot, "connections"),
+        agentSetups: { home: agentsHome, environment: {} },
       };
       const harness = makeStudioHarness({
         storageRoot,
@@ -186,6 +193,7 @@ export const inLive = <E>(
             mayProjectsBeSaved()
               ? real.setConnectionProjects(...args)
               : Effect.fail(new StudioStoreIOError({ operation: "test", dbPath: "" })),
+          ...wrapStore(real),
         }),
         connectionsLayer: Layer.effectContext(
           Effect.gen(function* () {

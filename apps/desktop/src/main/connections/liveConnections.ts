@@ -6,7 +6,7 @@ import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
 import { RunnerSupervisor } from "../studio/RunnerSupervisor.ts";
 import { StudioStore } from "../studio/store/StudioStore.ts";
 import { StudioNotFoundError } from "../studio/store/studioStoreErrors.ts";
-import { StudioFileShell } from "../studio/StudioDirectories.ts";
+import { StudioDirectories, StudioFileShell } from "../studio/StudioDirectories.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { type ConnectedApps, makeConnectedApps } from "./connectedApps.ts";
 import { makeConnecting, SignInPage } from "./connecting.ts";
@@ -27,6 +27,8 @@ import {
   ConnectionStore,
 } from "./ConnectionStore.ts";
 import { connectionFileName } from "./connectionVault.ts";
+import type { AgentSetupPlaces } from "./imports/agentSetups.ts";
+import { ConnectionImports } from "./imports/ConnectionImports.ts";
 import { type LocalApps, makeLocalApps } from "./local/localApps.ts";
 import {
   LocalServerAccess,
@@ -57,12 +59,15 @@ export interface ConnectionsOptions {
   readonly remote: RemoteAppsSettings;
   /** Where `ConnectionStore` keeps its files. */
   readonly folder: string;
+  /** Where the person's coding agents keep their settings. */
+  readonly agentSetups: AgentSetupPlaces;
 }
 
 type Needs =
   | Accounts
   | ConnectionStore
   | RunnerSupervisor
+  | StudioDirectories
   | StudioFileShell
   | StudioStore
   | SystemBrowser
@@ -134,7 +139,12 @@ const hasSetAsideFile = async (folder: string, accountId: string): Promise<boole
   }
 };
 
-const makeLiveConnections = ({ directory, remote: settings, folder }: ConnectionsOptions) =>
+const makeLiveConnections = ({
+  directory,
+  remote: settings,
+  folder,
+  agentSetups,
+}: ConnectionsOptions) =>
   Effect.gen(function* () {
     const store = yield* ConnectionStore;
     const accounts = yield* Accounts;
@@ -142,6 +152,7 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
     const browser = yield* SystemBrowser;
     const studio = yield* StudioStore;
     const shell = yield* StudioFileShell;
+    const directories = yield* StudioDirectories;
     const supervisor = yield* RunnerSupervisor;
     const serviceScope = yield* Effect.scope;
     const events = yield* PubSub.unbounded<ConnectionsEvent>();
@@ -357,12 +368,38 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
         );
       });
 
+    const imports = Context.get(
+      yield* Layer.build(
+        ConnectionImports.layer(
+          agentSetups,
+          { listedApps: directory },
+          { ...studioSide, createInProjects, isTheirs },
+        ).pipe(
+          Layer.provide([
+            Layer.succeed(ConnectionStore, store),
+            Layer.succeed(StudioDirectories, directories),
+          ]),
+        ),
+      ),
+      ConnectionImports,
+    );
+
     const connecting = yield* makeConnecting({
       directory,
       store,
       signIns,
       remote,
       isTheirs,
+      placesOf: (scope, candidateId) =>
+        imports.placesOf(scope, candidateId).pipe(
+          Effect.mapError(failureFrom),
+          Effect.flatMap((projectIds) =>
+            projectIds === undefined
+              ? Effect.fail(failure("setup_changed"))
+              : Effect.succeed(projectIds),
+          ),
+        ),
+      createInProjects,
       tell: (scope, attemptId, change) =>
         PubSub.publish(events, { kind: "connecting", ...scope, attemptId, update: change }).pipe(
           Effect.asVoid,
@@ -388,6 +425,9 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
               }),
             ),
           );
+    const projectIdsIn = (scope: ConnectionsScope) =>
+      Effect.map(projectsIn(scope), (projects) => projects.map(({ projectId }) => projectId));
+
     const localSettings = makeLocalServerSettings({
       store,
       servers,
@@ -464,7 +504,7 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
       addLinkedApp: (scope, attemptId, choice) =>
         connecting
           .add(scope, attemptId, choice)
-          .pipe(Effect.flatMap((connection) => viewWith(scope, connection, null))),
+          .pipe(Effect.flatMap((connection) => viewAfter(scope, connection))),
       setRule: (scope, connectionId, change) =>
         Effect.suspend(() => {
           let isOutOfDate = false;
@@ -577,6 +617,21 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
           return view;
         }).pipe(Effect.uninterruptible),
       local: localSettings.settings,
+      imports: {
+        review: (scope) =>
+          Effect.flatMap(projectIdsIn(scope), (projectIds) =>
+            imports.review(scope, projectIds).pipe(Effect.mapError(failureFrom)),
+          ),
+        // Each one saved is a change of the store's, which tells the window and the agents.
+        bringIn: (scope, candidateIds) =>
+          imports.import(scope, candidateIds).pipe(Effect.mapError(failureFrom)),
+        ownCopies: (scope, place) =>
+          imports.nativeDuplicates(scope, place).pipe(Effect.mapError(failureFrom)),
+        showFile: (scope, file) => {
+          const found = imports.shownFile(scope, file);
+          return found === undefined ? Effect.fail(failure("gone")) : shell.showItemInFolder(found);
+        },
+      },
       events: Stream.fromPubSub(events),
     });
 

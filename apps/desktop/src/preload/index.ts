@@ -725,6 +725,14 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.stopLocalServerStart, { accountId, workspaceId, connectionId }),
   showLocalScript: (accountId, workspaceId, connectionId) =>
     ipcRenderer.invoke(IpcChannel.showLocalScript, { accountId, workspaceId, connectionId }),
+  reviewAgentSetups: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.reviewAgentSetups, { accountId, workspaceId }),
+  bringInFromAgents: (accountId, workspaceId, candidateIds) =>
+    ipcRenderer.invoke(IpcChannel.bringInFromAgents, { accountId, workspaceId, candidateIds }),
+  findOwnCopies: (accountId, workspaceId, place) =>
+    ipcRenderer.invoke(IpcChannel.findOwnCopies, { accountId, workspaceId, place }),
+  showAgentSetup: (accountId, workspaceId, file) =>
+    ipcRenderer.invoke(IpcChannel.showAgentSetup, { accountId, workspaceId, file }),
   onConnectionsNotice: (listener) => {
     const handler = (_event: IpcRendererEvent, notice: ConnectionsNotice) => listener(notice);
     ipcRenderer.on(connectionsNoticeChannel, handler);
