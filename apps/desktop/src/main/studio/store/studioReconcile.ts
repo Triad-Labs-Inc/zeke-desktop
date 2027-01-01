@@ -23,7 +23,8 @@ import { assertIsoTimestamp } from "./studioValidation.ts";
  * report what they had not (`studioReportOps.ts`). A run that waits for its
  * account's limit stays queued (`studioHeldRunOps.ts`), except on Antigravity,
  * which never goes on without the person (`mayWake`). A call to a connected app
- * that was under way may or may not have happened, and its activity says so
+ * that was under way may or may not have happened, one the person was still
+ * asked about never left, and the activity says which
  * (`studioConnectionOps.ts`).
  */
 

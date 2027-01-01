@@ -689,6 +689,19 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.tryConnectionAgain, { accountId, workspaceId, connectionId }),
   disconnectConnection: (accountId, workspaceId, connectionId) =>
     ipcRenderer.invoke(IpcChannel.disconnectConnection, { accountId, workspaceId, connectionId }),
+  readConnectionActivity: (accountId, workspaceId, connectionId, before) =>
+    ipcRenderer.invoke(IpcChannel.readConnectionActivity, {
+      accountId,
+      workspaceId,
+      connectionId,
+      before,
+    }),
+  clearConnectionActivity: (accountId, workspaceId, connectionId) =>
+    ipcRenderer.invoke(IpcChannel.clearConnectionActivity, {
+      accountId,
+      workspaceId,
+      connectionId,
+    }),
   onConnectionsNotice: (listener) => {
     const handler = (_event: IpcRendererEvent, notice: ConnectionsNotice) => listener(notice);
     ipcRenderer.on(connectionsNoticeChannel, handler);

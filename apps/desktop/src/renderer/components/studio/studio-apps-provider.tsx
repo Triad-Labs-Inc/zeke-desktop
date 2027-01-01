@@ -1,5 +1,5 @@
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
-import type { StudioActivityItem, StudioRun, StudioScope } from "@zeke/shared";
+import type { StudioActivityItem, StudioRun } from "@zeke/shared";
 import {
   lazy,
   type ReactNode,
@@ -19,10 +19,8 @@ import { OpenSettingsContext } from "../../lib/openSettings.ts";
 import { withHiddenShown } from "../../lib/shownText.ts";
 import {
   agentsThatReadAppsOnce,
-  readKeepsAsking,
   type StudioApps,
   StudioAppsContext,
-  writeKeepsAsking,
 } from "../../lib/studioApps.ts";
 import { draftKeyOf, studioStore, useStudioStore } from "../../lib/studioStore.ts";
 import type { StudioStoreState } from "../../lib/studioStoreTypes.ts";
@@ -202,7 +200,8 @@ function OpenThreadApps({
   const [hasSignedIn, setHasSignedIn] = useState(false);
   const fallbackFocus = useRef<HTMLElement | null>(null);
   const [allowedForThread, setAllowedForThread] = useState(noneAllowed);
-  const [asking, setAsking] = useState<{ scope: StudioScope; keepsAsking: boolean } | null>(null);
+  const keepsAsking = useStudioStore((s) => s.keepsAskingAboutApps);
+  const setKeepsAsking = useStudioStore((s) => s.actions.setKeepsAskingAboutApps);
 
   /** Sets what is shown of the thread, unless another one is open by now. */
   const show = useCallback(
@@ -375,12 +374,6 @@ function OpenThreadApps({
     [scope, oneAtATime, begin, readThread, reloadConnections],
   );
 
-  const keepsAsking =
-    scope !== null &&
-    (asking?.scope.accountId === scope.accountId && asking.scope.workspaceId === scope.workspaceId
-      ? asking.keepsAsking
-      : readKeepsAsking(scope));
-
   const signIn = useCallback(
     ({ connectionId, name, appId }: ThreadConnection, opener: HTMLElement) => {
       // Signed in again, the words that offered it are gone, and their button with them.
@@ -424,10 +417,7 @@ function OpenThreadApps({
         openSettingsAt?.("connections", undefined, returnTo);
       },
       keepsAsking,
-      setKeepsAsking: (next) => {
-        writeKeepsAsking(scope, next);
-        setAsking({ scope, keepsAsking: next });
-      },
+      setKeepsAsking,
       allowedForThread,
       noteAllowedForThread: (approvalId, isSaved) =>
         setAllowedForThread((before) => new Map(before).set(approvalId, isSaved)),
@@ -450,6 +440,7 @@ function OpenThreadApps({
     signIn,
     openSettingsAt,
     keepsAsking,
+    setKeepsAsking,
     allowedForThread,
   ]);
 

@@ -1,5 +1,9 @@
-import type { StudioRun, StudioRunStatus } from "@zeke/shared";
-import { studioProviderLimitErrorCode, studioUserStopErrorCode } from "@zeke/shared/studioState";
+import type { RunTarget, StudioRun, StudioRunStatus } from "@zeke/shared";
+import {
+  doesPermissionWiden,
+  studioProviderLimitErrorCode,
+  studioUserStopErrorCode,
+} from "@zeke/shared/studioState";
 import {
   addStudioThreadToCounts,
   chatArchivedErrorCode,
@@ -22,6 +26,12 @@ import {
 } from "./studioRows.ts";
 import { isOpenQuestionSql, waitsForRunSql } from "./studioThreadMessageOps.ts";
 import { holdsUpSenderSql, isHeldByStopSql } from "./studioThreadTalkOps.ts";
+
+const modeOf = (target: RunTarget | null) => target?.options.permissionMode ?? "supervised";
+
+/** Whether a thread or run may do less with its new target than with the one before. */
+export const narrowsMode = (before: RunTarget | null, after: RunTarget | null): boolean =>
+  doesPermissionWiden(modeOf(after), modeOf(before));
 
 /**
  * How threads are doing, read from their runs and messages in two queries

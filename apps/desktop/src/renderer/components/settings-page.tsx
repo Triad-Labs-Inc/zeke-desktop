@@ -15,6 +15,7 @@ import {
 } from "../lib/useNotificationSettings.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { ConnectedAgentsController } from "../lib/useConnectedAgents.ts";
+import { stepIntoStudioThread } from "../lib/studioThreadOpen.ts";
 import type { ConnectionsController } from "../lib/useConnections.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import type { LateRefusal } from "../lib/useLateRefusal.ts";
@@ -247,6 +248,10 @@ export function SettingsPage({
                 }
                 titleId={titleId}
                 title={title}
+                onOpenThread={(chatId) => {
+                  stepIntoStudioThread(chatId);
+                  pages.go("studio");
+                }}
               />
             </Suspense>
           ) : null}

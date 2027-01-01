@@ -35,9 +35,12 @@ export function ToolList({
   // The button that had the focus goes; the first tool it brought takes it.
   useEffect(() => {
     if (showsAll) {
-      list.current?.children[first]
-        ?.querySelector<HTMLInputElement>("input:checked")
-        ?.focus({ preventScroll: true });
+      const brought = `:scope > :nth-child(n + ${first + 1})`;
+      // A tool that agents can't use has nothing to choose, so its row takes the focus itself.
+      const target =
+        list.current?.querySelector<HTMLElement>(`${brought} input:checked`) ??
+        list.current?.querySelector<HTMLElement>(brought);
+      target?.focus({ preventScroll: true });
     }
   }, [showsAll, first]);
 
@@ -82,8 +85,9 @@ const ToolRow = memo(
     const title = withHiddenShown(tool.title);
     return (
       <li
+        tabIndex={tool.isUnusable ? -1 : undefined}
         className={cn(
-          "flex items-center gap-3 [contain-intrinsic-size:auto_56px] [content-visibility:auto]",
+          "flex items-center gap-3 outline-hidden [contain-intrinsic-size:auto_56px] [content-visibility:auto]",
           isNested ? "py-2" : "py-3.5",
         )}
       >
@@ -93,7 +97,11 @@ const ToolRow = memo(
             ? {}
             : { detail: <bdi>{withHiddenShown(tool.description)}</bdi> })}
         />
-        <AccessPicker label={title} value={rule} onChoose={(next) => onChoose(tool, next)} />
+        {tool.isUnusable ? (
+          <span className="shrink-0 text-detail text-muted-foreground">Agents can’t use this</span>
+        ) : (
+          <AccessPicker label={title} value={rule} onChoose={(next) => onChoose(tool, next)} />
+        )}
       </li>
     );
   },

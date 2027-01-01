@@ -2,9 +2,13 @@ import type { ConnectionView } from "@zeke/shared";
 import { Context, Data, Effect, Layer, Stream } from "effect";
 import type { DirectoryApp } from "../../connectionDirectory.ts";
 import type {
+  ActivityCursor,
   ConnectingTarget,
   ConnectingUpdate,
+  ConnectionActivityEnd,
+  ConnectionActivityPage,
   ConnectionRuleChange,
+  ConnectionsStorage,
   LinkedAppChoice,
 } from "../../connectionsIpc.ts";
 
@@ -30,6 +34,7 @@ export type ConnectionsEvent = ConnectionsScope &
         readonly update: ConnectingUpdate;
       }
     | { readonly kind: "changed" }
+    | { readonly kind: "activity_ended"; readonly end: ConnectionActivityEnd }
   );
 
 type Doing<Value> = Effect.Effect<Value, ConnectionsFailure>;
@@ -42,6 +47,7 @@ export class ConnectionsService extends Context.Service<
     /** All of the account's, also those that don't work in the open workspace. */
     list(scope: ConnectionsScope): Doing<ReadonlyArray<ConnectionView>>;
     read(scope: ConnectionsScope, connectionId: string): Doing<ConnectionView>;
+    storage(scope: ConnectionsScope): Doing<ConnectionsStorage>;
     /** The listed apps the person may connect. */
     readonly directory: Effect.Effect<ReadonlyArray<DirectoryApp>>;
     /** Returns once the attempt has begun; `events` says how it goes. */
@@ -88,6 +94,13 @@ export class ConnectionsService extends Context.Service<
     /** Tries to reach the app again, and answers how it is now. */
     tryAgain(scope: ConnectionsScope, connectionId: string): Doing<ConnectionView>;
     disconnect(scope: ConnectionsScope, connectionId: string): Doing<void>;
+    /** What agents did with it in the open workspace, newest first; `null` for the first page. */
+    readActivity(
+      scope: ConnectionsScope,
+      connectionId: string,
+      before: ActivityCursor | null,
+    ): Doing<ConnectionActivityPage>;
+    clearActivity(scope: ConnectionsScope, connectionId: string): Doing<void>;
     readonly events: Stream.Stream<ConnectionsEvent>;
   }
 >()("@zeke/desktop/ConnectionsService") {
@@ -98,6 +111,7 @@ export class ConnectionsService extends Context.Service<
       isEnabled: Effect.succeed(false),
       list: () => Effect.succeed([]),
       read: () => gone,
+      storage: () => Effect.succeed("kept"),
       directory: Effect.succeed([]),
       startConnecting: () => gone,
       openConnectingPage: () => gone,
@@ -109,6 +123,8 @@ export class ConnectionsService extends Context.Service<
       setStillAsksInFullAccess: () => gone,
       tryAgain: () => gone,
       disconnect: () => gone,
+      readActivity: () => gone,
+      clearActivity: () => gone,
       events: Stream.empty,
     });
   });

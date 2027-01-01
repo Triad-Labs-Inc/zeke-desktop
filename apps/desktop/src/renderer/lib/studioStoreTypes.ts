@@ -71,6 +71,7 @@ import type {
   StudioSlidesImageImport,
   StudioStopThreadRequest,
   StudioStopThreadResult,
+  StudioUpdateSettingsRequest,
   StudioZekeApi,
   StudioAnswerSendRequest,
   StudioAnswerSpaceEditRequest,
@@ -305,6 +306,8 @@ export interface StudioStoreState {
   readonly defaultPermissionMode: StudioPermissionMode;
   /** Whether the one-time Full access confirmation was accepted in this scope. */
   readonly fullAccessAcknowledged: boolean;
+  /** The person said no to Full access covering their apps, so that question need not come back. */
+  readonly keepsAskingAboutApps: boolean;
   /** Whether this scope finished first-run setup by an explicit choice. */
   readonly onboardingCompleted: boolean;
   readonly favorites: ReadonlyArray<string>;
@@ -401,8 +404,15 @@ export interface StudioStoreActions {
   readonly forgetAppChoice: (draftKey: string, connectionId: string) => void;
   /** "Allow this for the thread"; whether that was saved, or `null` when nothing was allowed. */
   readonly allowAppTool: (runId: string, approvalId: string) => Promise<boolean | null>;
-  /** The person's yes to Full access covering their apps; whether it was saved. */
-  readonly letFullAccessUseApps: () => Promise<boolean>;
+  /**
+   * The person's yes to Full access covering their apps, or that yes taken back; whether it was
+   * saved. Why not goes to `onFailed`, or without one to Studio's own notice.
+   */
+  readonly letFullAccessUseApps: (
+    mayUseApps: boolean,
+    onFailed?: (message: string) => void,
+  ) => Promise<boolean>;
+  readonly setKeepsAskingAboutApps: (keepsAsking: boolean) => void;
   readonly requestHandoffOrSend: (rawPrompt: string) => Promise<boolean>;
   readonly confirmHandoff: () => Promise<boolean>;
   readonly cancelHandoff: () => void;
@@ -624,7 +634,9 @@ export interface StudioStoreActions {
     fileIds: ReadonlyArray<string>,
     projectId: string | null,
   ) => Promise<ReadonlyArray<string>>;
-  readonly updateStudioSettings: (patch: Partial<StudioSettings>) => Promise<boolean>;
+  readonly updateStudioSettings: (
+    patch: Omit<StudioUpdateSettingsRequest, "expectedScope">,
+  ) => Promise<boolean>;
   /** Sets the sticky mode new threads start in, as the composer's pill does. */
   readonly setDefaultPermissionMode: (mode: StudioPermissionMode) => void;
   /** Opens the system folder picker; answers what Main found, or `null` when closed. */
@@ -814,6 +826,7 @@ export const initialScopedFields = (): Omit<
   selectedPermissionMode: "supervised",
   defaultPermissionMode: "supervised",
   fullAccessAcknowledged: false,
+  keepsAskingAboutApps: false,
   onboardingCompleted: false,
   favorites: [],
   stickyEfforts: {},

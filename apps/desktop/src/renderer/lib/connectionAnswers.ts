@@ -4,6 +4,7 @@ import type { ConnectionsAnswer } from "../../connectionsIpc.ts";
 export const noAnswer = {
   notStarted: "Zeke could not start that. Try again in a moment.",
   notLoaded: "Zeke could not load this. Try again in a moment.",
+  notCleared: "Zeke could not clear that. Try again in a moment.",
   notSaved: "Zeke could not save that. Try again in a moment.",
   unreachable: "The app did not answer. Try again in a moment.",
 } as const;

@@ -548,6 +548,9 @@ describe("signing in again", () => {
           tool: seenIn(yield* world.settings.read(scopeA, connectionId), "create"),
           rule: "allow",
         });
+        yield* world.settings.setWorkspaces(scopeA, connectionId, [scopeA.workspaceId]);
+        yield* world.settings.setOnInNewThreads(scopeA, connectionId, false);
+        yield* world.settings.setStillAsksInFullAccess(scopeA, connectionId, true);
         const refreshToken = () => /refresh-[\w-]+/u.exec(world.onDisk() ?? "")?.[0];
         let renewed: string | undefined;
         world.onPage = async (page) => {
@@ -566,6 +569,11 @@ describe("signing in again", () => {
           all.map((one) => [one.connectionId, one.status, one.rules.tools.create]),
           [[connectionId, "ready", "allow"]],
         );
+        assert.deepInclude(all[0], {
+          workspaceIds: [scopeA.workspaceId],
+          isOnInNewThreads: false,
+          stillAsksInFullAccess: true,
+        });
         // The app forgets the one that nothing uses any more, and only that one.
         yield* eventually(() => world.app.state.revoked.length > 0);
         yield* Effect.sleep(50);
@@ -1335,6 +1343,7 @@ describe("disconnecting", () => {
           Effect.gen(function* () {
             assert.deepStrictEqual(yield* world.settings.list(scopeA), []);
             assert.isTrue(readdirSync(folder).some((file) => file.includes(".unreadable-")));
+            assert.strictEqual(yield* world.settings.storage(scopeA), "unreadable");
             yield* Effect.sleep(100);
             assert.strictEqual((yield* world.studioStore.listKnownConnectionIds(scopeA)).length, 1);
           }),

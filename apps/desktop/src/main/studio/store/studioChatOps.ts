@@ -32,7 +32,7 @@ import {
   StudioInvalidTransitionError,
   StudioNotFoundError,
 } from "./studioStoreErrors.ts";
-import { makeEndPausedWork } from "./studioThreadStates.ts";
+import { makeEndPausedWork, narrowsMode } from "./studioThreadStates.ts";
 import {
   assertAttachments,
   assertBoundedString,
@@ -128,6 +128,8 @@ export const makeChatOps = (args: {
   readonly settleQuestionsOfDeletedInTx: (chatId: string) => ReadonlyArray<StudioThreadMessage>;
   readonly reportDeletedInTx: (chatId: string) => unknown;
   readonly saveDueReportsInTx: (scope: DueReportsScope) => unknown;
+  /** Called right after a save that `onThreadLimitsChanged` is about (`StudioStore.ts`). */
+  readonly onThreadLimitsChanged: () => void;
 }) => {
   const { db, dbPath, runOp, streamingMessageLengths, getCodebase } = args;
 
@@ -414,7 +416,8 @@ export const makeChatOps = (args: {
           if (input.lastTarget !== undefined && input.lastTarget !== null) {
             assertGuard("chat", "lastTarget", "invalid_run_target", isRunTarget, input.lastTarget);
           }
-          return inStudioTransaction(db, () => {
+          let isNarrowed = false;
+          const updated = inStudioTransaction(db, () => {
             const existing = getChatSync(input.chatId);
             if (existing === undefined) {
               throw new StudioNotFoundError({ entity: "chat", id: input.chatId });
@@ -426,6 +429,7 @@ export const makeChatOps = (args: {
             const draftText = input.draftText ?? existing.draftText;
             const lastTarget =
               input.lastTarget === undefined ? existing.lastTarget : input.lastTarget;
+            isNarrowed = narrowsMode(existing.lastTarget, lastTarget);
             const row = updateChatStmt.get(
               title,
               status,
@@ -443,6 +447,8 @@ export const makeChatOps = (args: {
             }
             return decodeChatRow(dbPath, requireRow(dbPath, row, "missing_chat_after_update"));
           });
+          if (isNarrowed) args.onThreadLimitsChanged();
+          return updated;
         }),
 
       /** Names the chat as the person wrote it; no generated title replaces it after. */
@@ -529,7 +535,8 @@ export const makeChatOps = (args: {
         runOp("move_chat_to_project", () => {
           assertNonEmptyId("chat", "chatId", chatId);
           assertNullableId("chat", "projectId", projectId);
-          return inStudioTransaction(db, () => {
+          let isMoved = false;
+          const result = inStudioTransaction(db, () => {
             const existing = getChatSync(chatId);
             if (existing === undefined || existing.deletedAt !== null) {
               throw new StudioNotFoundError({ entity: "chat", id: chatId });
@@ -551,6 +558,7 @@ export const makeChatOps = (args: {
               retireChatSessionsStmt.run(nowIso(), chatId);
             }
             const row = moveChatStmt.get(projectId, chatId);
+            isMoved = true;
             const files = moveChatFilesStmt
               .all(projectId, chatId, existing.projectId)
               .map((fileRow) => decodeLibraryFileRow(dbPath, fileRow));
@@ -559,6 +567,8 @@ export const makeChatOps = (args: {
               files,
             };
           });
+          if (isMoved) args.onThreadLimitsChanged();
+          return result;
         }),
 
       /**
@@ -603,6 +613,8 @@ export const makeChatOps = (args: {
             return { movedChats, questionsForPerson, sentToIt };
           });
           streamingMessageLengths?.clear();
+          // Also for the threads its agents started, which now have nothing to go by.
+          args.onThreadLimitsChanged();
           return result;
         }),
 

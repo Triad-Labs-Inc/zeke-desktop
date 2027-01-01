@@ -59,7 +59,7 @@ describe("an agent with a connected app", () => {
     return inLive((world) =>
       Effect.gen(function* () {
         const connectionId = yield* connectDesk(world);
-        const { tools, runId } = yield* startAgent(world);
+        const { chatId, tools, runId } = yield* startAgent(world);
         const gateway = yield* Effect.acquireRelease(
           Effect.promise(() => startConnectionGateway(tools)),
           ({ close }) => Effect.promise(() => close()),
@@ -112,6 +112,27 @@ describe("an agent with a connected app", () => {
           ],
         );
         assert.isNotNull((yield* world.settings.read(scopeA, connectionId)).lastUsedAt);
+        // The window hears of each end.
+        assert.strictEqual(activity[0]?.approvalId, approvalId);
+        assert.deepStrictEqual(
+          world.events.flatMap((event) => (event.kind === "activity_ended" ? [event] : [])),
+          activity.toReversed().map(({ activityId, outcome }) => ({
+            kind: "activity_ended" as const,
+            ...scopeA,
+            end: { connectionId, activityId, outcome, failure: null },
+          })),
+        );
+
+        const page = yield* world.settings.readActivity(scopeA, connectionId, null);
+        const thread = { chatId, title: "agent" };
+        assert.deepStrictEqual(
+          page.entries.map((entry) => [entry.toolName, entry.outcome, entry.thread]),
+          [
+            ["create", "approved", thread],
+            ["find", "allowed", thread],
+          ],
+        );
+        assert.notMatch(JSON.stringify(page), /words|access-|refresh-|http/);
 
         // The question keeps what it asked about, for the person. Nothing else keeps any of it.
         const kept = everythingIn(path.join(world.harness.storageRoot, "studio"));
@@ -132,6 +153,38 @@ describe("an agent with a connected app", () => {
       }).pipe(Effect.scoped),
     ).pipe(Effect.provide(logs));
   });
+
+  it.live("shows what went wrong, no thread that is gone, and nothing once cleared", () =>
+    inLive((world) =>
+      Effect.gen(function* () {
+        const connectionId = yield* connectDesk(world);
+        const { chatId, runId, tools } = yield* startAgent(world);
+        world.app.state.accessTokens.clear();
+        world.app.state.refreshTokens.clear();
+        yield* callBy(tools, "desk_find", { text: "quiet-words" });
+        // It was over at once, and the window hears of it all the same.
+        yield* eventually(() =>
+          world.events.some(
+            (event) => event.kind === "activity_ended" && event.end.outcome === "failed",
+          ),
+        );
+        yield* world.studio.cancelRun({ runId });
+        yield* eventually(() =>
+          world.studioStore
+            .getRun(scopeA, runId)
+            .pipe(Effect.map((run) => run?.status === "cancelled")),
+        );
+        yield* world.studioStore.deleteChat(scopeA, chatId);
+        const [entry] = (yield* world.settings.readActivity(scopeA, connectionId, null)).entries;
+        assert.deepInclude(entry, { outcome: "failed", failure: "signed_out", thread: null });
+        yield* world.settings.clearActivity(scopeA, connectionId);
+        assert.deepStrictEqual(yield* world.settings.readActivity(scopeA, connectionId, null), {
+          entries: [],
+          next: null,
+        });
+      }),
+    ),
+  );
 
   it.live("writes down that the app was used, but not for every call", () =>
     inLive((world) =>
@@ -509,6 +562,39 @@ describe("an agent with a connected app", () => {
         const before = world.app.state.lists;
         assert.isTrue((yield* callBy(tools, "desk_find")).ok);
         assert.isBelow(world.app.state.lists - before, 3);
+      }),
+    ),
+  );
+
+  it.live("brings back no line of a no that the person cleared before its call ended", () =>
+    inLive((world) =>
+      Effect.gen(function* () {
+        const connectionId = yield* connectDesk(world);
+        const { tools, runId } = yield* startAgent(world);
+        const { studioStore } = world;
+        const cleared: Array<string> = [];
+        const record = studioStore.recordConnectionActivity;
+        // The person clears in the moment between the question and the line of its call.
+        Object.assign(studioStore, {
+          recordConnectionActivity: (...args: Parameters<typeof record>) =>
+            activityIn(world).pipe(
+              Effect.tap((entries) =>
+                Effect.sync(() => void cleared.push(...entries.map(({ toolName }) => toolName))),
+              ),
+              Effect.andThen(studioStore.clearConnectionActivity(scopeA, connectionId)),
+              Effect.andThen(record(...args)),
+            ),
+        });
+        const asking = tools.call("desk_create", {}, signal);
+        const { approvalId } = yield* questionOf(world, runId);
+        yield* world.studio.decideApproval({ runId, approvalId, decision: "denied" });
+        assert.isFalse((yield* Effect.promise(() => asking)).ok);
+        assert.deepStrictEqual(cleared, []);
+        const activity = yield* activityIn(world);
+        assert.deepStrictEqual(
+          activity.map(({ toolName, outcome }) => [toolName, outcome]),
+          [["create", "declined"]],
+        );
       }),
     ),
   );

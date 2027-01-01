@@ -1,9 +1,11 @@
-import type { ConnectionToolView, ConnectionView } from "@zeke/shared";
+import type { ConnectionActivityOutcome, ConnectionToolView, ConnectionView } from "@zeke/shared";
 import type {
   ConnectionAccessRule,
   ConnectionStatus,
   ConnectionToolGroup,
 } from "@zeke/shared/connectionRules";
+import type { StudioProvider } from "@zeke/shared/studioState";
+import type { ConnectionFailure } from "./connectionActivity.ts";
 import type { DirectoryApp } from "./connectionDirectory.ts";
 
 /**
@@ -27,6 +29,8 @@ export const ConnectionsIpcChannel = {
   setConnectionStillAsks: "connections:set-still-asks",
   tryConnectionAgain: "connections:try-again",
   disconnectConnection: "connections:disconnect",
+  readConnectionActivity: "connections:read-activity",
+  clearConnectionActivity: "connections:clear-activity",
 } as const;
 
 /** The channels the window invokes for connections. */
@@ -58,12 +62,59 @@ export interface ConnectionSummary {
   readonly waitingTools: number;
   /** Those of them that changed, rather than being new. */
   readonly changedTools: number;
+  /** "Still ask in Full access". */
+  readonly stillAsksInFullAccess: boolean;
+  /** Where agents may use it. */
+  readonly workspaceIds: ReadonlyArray<string>;
 }
 
 export interface ConnectionsOverview {
   readonly connections: ReadonlyArray<ConnectionSummary>;
   /** The listed apps that are ready. */
   readonly apps: ReadonlyArray<DirectoryApp>;
+  readonly storage: ConnectionsStorage;
+}
+
+/**
+ * How this computer keeps sign-ins. `ends_with_app`: it has no safe place, so they last until Zeke
+ * quits. `unreadable`: there are none, and what was saved before could not be read.
+ */
+export type ConnectionsStorage = "kept" | "ends_with_app" | "unreadable";
+
+/** The last line of a page of activity, after which the next one goes on. */
+export interface ActivityCursor {
+  readonly startedAt: string;
+  readonly activityId: string;
+}
+
+/** One thing an agent did, or tried to do, with an app. Never what it sent or got back. */
+export interface ConnectionActivityView {
+  readonly activityId: string;
+  /** The app's own name for the tool, and what people read. */
+  readonly toolName: string;
+  readonly title: string;
+  readonly group: ConnectionToolGroup;
+  readonly outcome: ConnectionActivityOutcome | "under_way";
+  readonly failure: ConnectionFailure | null;
+  readonly provider: StudioProvider;
+  /** `null` once the thread is deleted. */
+  readonly thread: { readonly chatId: string; readonly title: string } | null;
+  readonly startedAt: string;
+}
+
+/** How a call that was under way ended. */
+export interface ConnectionActivityEnd {
+  readonly connectionId: string;
+  readonly activityId: string;
+  readonly outcome: ConnectionActivityOutcome;
+  readonly failure: ConnectionFailure | null;
+}
+
+export interface ConnectionActivityPage {
+  /** Newest first. */
+  readonly entries: ReadonlyArray<ConnectionActivityView>;
+  /** `null` on the last page. */
+  readonly next: ActivityCursor | null;
 }
 
 /** What to sign in to. */
@@ -117,7 +168,8 @@ export type ConnectionsNotice =
       readonly update: ConnectingUpdate;
     })
   /** The connections are not what they were: the window reads them again. */
-  | (NoticeScope & { readonly kind: "changed" });
+  | (NoticeScope & { readonly kind: "changed" })
+  | (NoticeScope & { readonly kind: "activity_ended"; readonly end: ConnectionActivityEnd });
 
 /** One tool as it was on the screen: a choice counts only for that one. */
 export interface SeenTool {
@@ -232,6 +284,18 @@ export interface ConnectionsZekeApi {
   ): Promise<ConnectionsAnswer<ConnectionEncoded>>;
   /** Removes the sign-in from this computer and ends the agents' access at once. */
   disconnectConnection(
+    accountId: string,
+    workspaceId: string,
+    connectionId: string,
+  ): Promise<ConnectionsAnswer<null>>;
+  /** What agents did with it in this workspace, a page at a time. */
+  readConnectionActivity(
+    accountId: string,
+    workspaceId: string,
+    connectionId: string,
+    before: ActivityCursor | null,
+  ): Promise<ConnectionsAnswer<ConnectionActivityPage>>;
+  clearConnectionActivity(
     accountId: string,
     workspaceId: string,
     connectionId: string,

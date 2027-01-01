@@ -39,7 +39,12 @@ export const makeRunnerMainQuestions = (deps: {
   /** Until its row is closed: one that is answered, or that nobody waits for, may still be here. */
   const open = new Map<
     string,
-    { readonly track: ActiveRunTrack; readonly answer: Deferred.Deferred<MainQuestionAnswer> }
+    {
+      readonly track: ActiveRunTrack;
+      readonly answer: Deferred.Deferred<MainQuestionAnswer>;
+      /** Kept for when closing it has to be tried again. */
+      why?: string | null;
+    }
   >();
   /** Questions of runs that are ending, by the run, until it is saved that it is over. */
   const letGo = new Map<string, string>();
@@ -69,6 +74,14 @@ export const makeRunnerMainQuestions = (deps: {
     return true;
   };
 
+  const whyClosed = (scope: StudioScope, asked: StudioApproval) =>
+    Effect.gen(function* () {
+      const question = open.get(asked.approvalId);
+      const why = question?.why === undefined ? yield* deps.whyClosed(scope, asked) : question.why;
+      if (question !== undefined) question.why = why;
+      return why;
+    });
+
   /** The run works on, unless it waits for another answer. */
   const close = (approvalId: string, { scope, chatId, runId }: ActiveRunTrack) =>
     Effect.gen(function* () {
@@ -78,7 +91,7 @@ export const makeRunnerMainQuestions = (deps: {
         asked.status === "decided"
           ? yield* store.settleApproval(scope, approvalId)
           : asked.status === "pending"
-            ? yield* store.expireApproval(scope, approvalId, yield* deps.whyClosed(scope, asked))
+            ? yield* store.expireApproval(scope, approvalId, yield* whyClosed(scope, asked))
             : asked;
       const working = yield* Effect.gen(function* () {
         const others = yield* store.listApprovals(scope, { runId, pendingOnly: true });

@@ -3,12 +3,21 @@ import {
   connectionRuleOf,
   type ConnectionToolGroup,
 } from "@zeke/shared/connectionRules";
-import type { ConnectionEncoded, ConnectionSummary, GroupAccess } from "./connectionsIpc.ts";
+import type {
+  ConnectionEncoded,
+  ConnectionSummary,
+  ConnectionToolEncoded,
+  GroupAccess,
+} from "./connectionsIpc.ts";
+
+/** Whether the person has to look at it. One that no agent can use asks for no choice. */
+export const isWaitingTool = ({ state, isUnusable }: ConnectionToolEncoded): boolean =>
+  state !== "known" && isUnusable !== true;
 
 /**
  * What a group's tools are set to, as main sums it up for the list and the
  * window shows it. A tool that waits to be looked at is blocked whatever its
- * group says, so it does not count.
+ * group says, so it does not count, and neither does one that no agent can use.
  */
 export const groupAccessOf = (
   { rules, tools }: Pick<ConnectionEncoded, "rules" | "tools">,
@@ -16,7 +25,7 @@ export const groupAccessOf = (
 ): GroupAccess => {
   let found: ConnectionAccessRule | undefined;
   for (const tool of tools) {
-    if (tool.group !== group || tool.state !== "known") {
+    if (tool.group !== group || tool.state !== "known" || tool.isUnusable === true) {
       continue;
     }
     const rule = connectionRuleOf(rules, tool);
@@ -45,6 +54,9 @@ export const summaryOf = (connection: ConnectionEncoded): ConnectionSummary => (
     write: groupAccessOf(connection, "write"),
     delete: groupAccessOf(connection, "delete"),
   },
-  waitingTools: connection.tools.filter((tool) => tool.state !== "known").length,
-  changedTools: connection.tools.filter((tool) => tool.state === "changed").length,
+  waitingTools: connection.tools.filter(isWaitingTool).length,
+  stillAsksInFullAccess: connection.stillAsksInFullAccess,
+  workspaceIds: connection.workspaceIds,
+  changedTools: connection.tools.filter((tool) => isWaitingTool(tool) && tool.state === "changed")
+    .length,
 });

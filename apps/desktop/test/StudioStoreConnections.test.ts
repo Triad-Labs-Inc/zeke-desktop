@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { ConnectionActivityEntry } from "@zeke/shared";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,7 +9,13 @@ import {
   studioDbPath,
   StudioNotFoundError,
   studioSchemaVersion,
+  type StudioStoreService,
 } from "../src/main/studio/store/StudioStore.ts";
+import { detailsOfFailure } from "../src/connectionActivity.ts";
+import { connectionApprovalRecord } from "../src/connectionApproval.ts";
+import type { UpstreamAnswer } from "../src/main/connections/connectionPorts.ts";
+import { ConnectionStore } from "../src/main/connections/ConnectionStore.ts";
+import { makeStudioConnectionPorts } from "../src/main/connections/studioConnectionPorts.ts";
 import { studioMigrations } from "../src/main/studio/store/studioMigrations.ts";
 import {
   assertInvalidInput,
@@ -20,6 +27,8 @@ import {
   withStudioStore,
 } from "./studioStoreTestHelpers.ts";
 
+/** For a test that reaches no app. */
+const unused = () => Effect.die(new Error("No app is asked"));
 const makeTempRoot = createTempRootTracker();
 const fingerprint = "b".repeat(64);
 const dayMillis = 24 * 60 * 60 * 1000;
@@ -47,6 +56,48 @@ const activity = (
   finishedAt: null,
   ...extra,
 });
+
+/** Asks the person about a tool, as a call does before it leaves. */
+const askAbout = (studio: StudioStoreService, runId: string, toolName: string) =>
+  studio.createApproval(scopeA, {
+    runId,
+    kind: "tool",
+    title: toolName,
+    plainSummary: toolName,
+    technicalDetails: connectionApprovalRecord({
+      connection: { id: "conn-1", appId: null, name: "Tracker", accountLabel: null },
+      tool: { name: toolName, title: toolName, group: "write", fingerprint },
+      argumentsHash: "c".repeat(64),
+      arguments: { text: "quiet-words" },
+      argumentsBytes: 22,
+      needsFullAccessConsent: false,
+      canAllowForThread: true,
+    }),
+  });
+
+const askingIn = (studio: StudioStoreService) =>
+  Effect.gen(function* () {
+    const { chatId } = yield* studio.createChat(scopeA, { title: "Thread" });
+    const { run } = yield* startTestRun(studio, scopeA, chatId, "request", "Go");
+    return {
+      ask: (toolName: string) =>
+        askAbout(studio, run.runId, toolName).pipe(Effect.map(({ approvalId }) => approvalId)),
+    };
+  });
+
+/** How each tool's line ends. */
+const endsIn = (studio: StudioStoreService) =>
+  studio.listConnectionActivity(scopeA, { limit: 10 }).pipe(
+    Effect.map(({ entries }) => {
+      assert.notInclude(JSON.stringify(entries), "quiet-words");
+      return Object.fromEntries(
+        entries.map(({ toolName, outcome, finishedAt }) => [
+          toolName,
+          finishedAt === null ? "under way" : outcome,
+        ]),
+      );
+    }),
+  );
 
 describe("StudioStore connections", () => {
   it.effect("migrates a database from the version before, with all that is in it", () =>
@@ -271,9 +322,9 @@ describe("StudioStore connections", () => {
     withStudioStore(makeTempRoot(), (studio) =>
       Effect.gen(function* () {
         const minute = 60_000;
-        const inTime = { startedAt: daysAgo(30, minute) };
+        const inTime = { startedAt: daysAgo(30, minute), finishedAt: daysAgo(30, minute) };
         yield* studio.recordConnectionActivity(scopeA, activity("in time", inTime));
-        const tooOld = { startedAt: daysAgo(30, -minute) };
+        const tooOld = { startedAt: daysAgo(30, -minute), finishedAt: daysAgo(30, -minute) };
         yield* studio.recordConnectionActivity(scopeA, activity("too old", tooOld));
         const { entries } = yield* studio.listConnectionActivity(scopeA, { limit: 10 });
         assert.deepStrictEqual(
@@ -285,6 +336,40 @@ describe("StudioStore connections", () => {
         const later = new Date(Date.now() + dayMillis).toISOString();
         assert.strictEqual(yield* studio.pruneConnectionActivity(scopeA, later), 1);
       }),
+    ),
+  );
+
+  it.effect("deletes what gets too old while the workspace stays open", () =>
+    // Before the store opens, so that what it does now and then isn't due for all the years since 1970.
+    Effect.andThen(
+      TestClock.setTime(Date.now()),
+      withStudioStore(makeTempRoot(), (studio) =>
+        Effect.gen(function* () {
+          const almost = { startedAt: daysAgo(30, 90 * 60_000), finishedAt: daysAgo(29) };
+          yield* studio.recordConnectionActivity(scopeA, activity("almost", almost));
+          yield* studio.recordConnectionActivity(scopeA, activity("new"));
+          const { ports } = yield* makeStudioConnectionPorts({
+            store: yield* ConnectionStore,
+            studio,
+            apps: {
+              listTools: unused,
+              callTool: unused,
+              isTurnedAway: () => false,
+              statusOf: () => "ready" as const,
+            },
+            hasSetAside: () => Effect.succeed(false),
+            activityEnded: () => Effect.void,
+          });
+          yield* ports.workspaces.opened(scopeA);
+          const left = studio
+            .listConnectionActivity(scopeA, { limit: 10 })
+            .pipe(Effect.map(({ entries }) => entries.map((entry) => entry.activityId)));
+          yield* TestClock.adjust("1 hour");
+          assert.deepStrictEqual(yield* left, ["new", "almost"]);
+          yield* TestClock.adjust("1 hour");
+          assert.deepStrictEqual(yield* left, ["new"]);
+        }).pipe(Effect.provide(Layer.mock(ConnectionStore, { endsWithApp: true })), Effect.scoped),
+      ),
     ),
   );
 
@@ -313,6 +398,281 @@ describe("StudioStore connections", () => {
     }),
   );
 
+  it.effect("keeps the line of a call under way through a clean-up and a clear", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      const old = { startedAt: daysAgo(31) };
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          yield* studio.recordConnectionActivity(scopeA, activity("old", old));
+          yield* studio.recordConnectionActivity(scopeA, activity("under way"));
+          const done = { finishedAt: daysAgo(0) };
+          yield* studio.recordConnectionActivity(scopeA, activity("done", done));
+          assert.strictEqual(yield* studio.pruneConnectionActivity(scopeA), 0);
+          yield* studio.clearConnectionActivity(scopeA, "conn-1");
+          assert.isDefined(
+            yield* studio.finishConnectionActivity(scopeA, {
+              activityId: "old",
+              outcome: "approved",
+            }),
+          );
+          yield* studio.recordConnectionActivity(scopeA, activity("old too", old));
+        }),
+      );
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const { entries } = yield* studio.listConnectionActivity(scopeA, { limit: 10 });
+          assert.deepStrictEqual(
+            entries.map((entry) => [entry.activityId, entry.outcome]),
+            [["under way", "unknown"]],
+          );
+          // The start ended the old one before it cleaned up.
+          assert.strictEqual(yield* studio.pruneConnectionActivity(scopeA), 0);
+        }),
+      );
+    }),
+  );
+
+  it.effect("keeps why a call failed that never left, but an answer says it better", () =>
+    withStudioStore(makeTempRoot(), (studio) =>
+      Effect.gen(function* () {
+        const { ports } = yield* makeStudioConnectionPorts({
+          store: yield* ConnectionStore,
+          studio,
+          apps: {
+            listTools: unused,
+            callTool: unused,
+            isTurnedAway: () => false,
+            statusOf: () => "ready" as const,
+          },
+          hasSetAside: () => Effect.succeed(false),
+          activityEnded: () => Effect.void,
+        });
+        yield* ports.workspaces.opened(scopeA);
+        const endOf = (activityId: string, answer: UpstreamAnswer | null) =>
+          Effect.gen(function* () {
+            yield* studio.recordConnectionActivity(scopeA, activity(activityId, { details: [] }));
+            yield* ports.activity.finishConnectionActivity(
+              scopeA,
+              {
+                activityId,
+                outcome: "failed",
+                finishedAt: daysAgo(0),
+                details: detailsOfFailure("signed_out"),
+              },
+              answer,
+            );
+            const { entries } = yield* studio.listConnectionActivity(scopeA, { limit: 10 });
+            return entries.find((entry) => entry.activityId === activityId)?.details;
+          });
+        assert.deepStrictEqual(yield* endOf("a", null), detailsOfFailure("signed_out"));
+        assert.deepStrictEqual(
+          yield* endOf("b", { kind: "answered", content: [], isError: true }),
+          detailsOfFailure("app_error"),
+        );
+      }).pipe(Effect.provide(Layer.mock(ConnectionStore, { endsWithApp: true })), Effect.scoped),
+    ),
+  );
+
+  it.effect("says of a question the app closed on that nothing was sent", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const { chatId } = yield* studio.createChat(scopeA, { title: "Thread" });
+          const { run } = yield* startTestRun(studio, scopeA, chatId, "request", "Go");
+          yield* askAbout(studio, run.runId, "never_answered");
+          const denied = yield* askAbout(studio, run.runId, "denied");
+          yield* studio.decideApproval(scopeA, {
+            approvalId: denied.approvalId,
+            decision: "denied",
+          });
+          const { approvalId } = yield* askAbout(studio, run.runId, "left");
+          yield* studio.recordConnectionActivity(
+            scopeA,
+            activity("left", { toolName: "left", approvalId }),
+          );
+        }),
+      );
+      const outcomes = withStudioStore(root, (studio) =>
+        studio.listConnectionActivity(scopeA, { limit: 10 }).pipe(
+          Effect.map(({ entries }) => {
+            assert.notInclude(JSON.stringify(entries), "quiet-words");
+            return Object.fromEntries(entries.map((entry) => [entry.toolName, entry.outcome]));
+          }),
+        ),
+      );
+      const expected = {
+        never_answered: "expired",
+        denied: "declined",
+        left: "unknown",
+      } as const;
+      assert.deepStrictEqual(yield* outcomes, expected);
+      // The next start adds nothing.
+      assert.deepStrictEqual(yield* outcomes, expected);
+    }),
+  );
+
+  it.effect("gives a question Zeke quit on before its line was saved one at the next start", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const { ask } = yield* askingIn(studio);
+          for (const decision of ["approved", "denied"] as const) {
+            const approvalId = yield* ask(decision);
+            yield* studio.decideApproval(scopeA, { approvalId, decision });
+            yield* studio.settleApproval(scopeA, approvalId);
+          }
+          yield* studio.expireApproval(scopeA, yield* ask("expired"));
+          yield* studio.cancelApproval(scopeA, yield* ask("cancelled"));
+          assert.deepStrictEqual(yield* endsIn(studio), {});
+        }),
+      );
+      const expected = {
+        // Nobody knows whether the call left after the yes.
+        approved: "unknown",
+        denied: "declined",
+        expired: "expired",
+        cancelled: "expired",
+      };
+      assert.deepStrictEqual(yield* withStudioStore(root, endsIn), expected);
+      // The next start adds nothing, and what was cleared stays so.
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          assert.deepStrictEqual(yield* endsIn(studio), expected);
+          yield* studio.clearConnectionActivity(scopeA, "conn-1");
+        }),
+      );
+      assert.deepStrictEqual(yield* withStudioStore(root, endsIn), {});
+    }),
+  );
+
+  it.effect("has no call under way for a yes that was cancelled before the call could go on", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const { ask } = yield* askingIn(studio);
+          for (const end of ["cancelApproval", "orphanApproval"] as const) {
+            const approvalId = yield* ask(end);
+            yield* studio.decideApproval(scopeA, { approvalId, decision: "approved" });
+            yield* studio[end](scopeA, approvalId);
+          }
+          assert.deepStrictEqual(yield* endsIn(studio), {});
+        }),
+      );
+      assert.deepStrictEqual(yield* withStudioStore(root, endsIn), {
+        cancelApproval: "expired",
+        orphanApproval: "expired",
+      });
+    }),
+  );
+
+  // The settle failed at first and is tried again, or a run that was stopped winds down.
+  it.effect.each([
+    ["settleApproval", "clearConnectionActivity"],
+    ["settleApproval", "removeConnection"],
+    ["cancelApproval", "clearConnectionActivity"],
+    ["cancelApproval", "removeConnection"],
+  ] as const)("brings no line back with a late %s after %s", ([close, take]) =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const { ask } = yield* askingIn(studio);
+          const approvalId = yield* ask("late");
+          if (close === "settleApproval") {
+            yield* studio.decideApproval(scopeA, { approvalId, decision: "approved" });
+          }
+          yield* studio.recordConnectionActivity(
+            scopeA,
+            activity("ended", { approvalId, finishedAt: daysAgo(0) }),
+          );
+          yield* studio[take](scopeA, "conn-1");
+          yield* studio[close](scopeA, approvalId);
+          assert.deepStrictEqual(yield* endsIn(studio), {});
+        }),
+      );
+      assert.deepStrictEqual(yield* withStudioStore(root, endsIn), {});
+    }),
+  );
+
+  it.effect("keeps what closed before a clear away, and no question that was still open then", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const { ask } = yield* askingIn(studio);
+          const open = yield* ask("open");
+          yield* studio.expireApproval(scopeA, yield* ask("before"));
+          yield* studio.clearConnectionActivity(scopeA, "conn-2");
+          assert.deepStrictEqual(yield* endsIn(studio), {});
+          yield* studio.clearConnectionActivity(scopeA, "conn-1");
+          yield* studio.expireApproval(scopeA, open);
+        }),
+      );
+      assert.deepStrictEqual(yield* withStudioStore(root, endsIn), { open: "expired" });
+    }),
+  );
+
+  it.effect("brings no line back that got too old just before its question does", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const approvalId = yield* (yield* askingIn(studio)).ask("old");
+          yield* studio.decideApproval(scopeA, { approvalId, decision: "approved" });
+          yield* studio.settleApproval(scopeA, approvalId);
+          const old = { approvalId, startedAt: daysAgo(31), finishedAt: daysAgo(0) };
+          yield* studio.recordConnectionActivity(scopeA, activity("old", old));
+          assert.strictEqual(yield* studio.pruneConnectionActivity(scopeA), 1);
+        }),
+      );
+      assert.deepStrictEqual(yield* withStudioStore(root, endsIn), {});
+    }),
+  );
+
+  it.effect("forgets what was cleared after 30 days, also while the workspace stays open", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      const remembered = () => {
+        const db = new DatabaseSync(studioDbPath(root, scopeA), { readOnly: true });
+        try {
+          return db.prepare("SELECT approval_id FROM connection_activity_gone").all().length;
+        } finally {
+          db.close();
+        }
+      };
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          yield* studio.expireApproval(scopeA, yield* (yield* askingIn(studio)).ask("cleared"));
+          yield* studio.clearConnectionActivity(scopeA, "conn-1");
+          yield* studio.pruneConnectionActivity(scopeA);
+          assert.strictEqual(remembered(), 1);
+          const later = new Date(Date.now() + 31 * dayMillis).toISOString();
+          yield* studio.pruneConnectionActivity(scopeA, later);
+          assert.strictEqual(remembered(), 0);
+        }),
+      );
+    }),
+  );
+
+  it.effect("gives a question that was still open when its app was disconnected no line", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const { ask } = yield* askingIn(studio);
+          const approvalId = yield* ask("open");
+          yield* studio.removeConnection(scopeA, "conn-1");
+          yield* studio.expireApproval(scopeA, approvalId);
+        }),
+      );
+      assert.deepStrictEqual(yield* withStudioStore(root, endsIn), {});
+    }),
+  );
+
   it.effect("clears a connection's activity, or everything about it, and no other's", () =>
     withStudioStore(makeTempRoot(), (studio) =>
       Effect.gen(function* () {
@@ -328,13 +688,17 @@ describe("StudioStore connections", () => {
           });
           yield* studio.recordConnectionActivity(
             scopeA,
-            activity(`act-${connectionId}`, { connectionId }),
+            activity(`act-${connectionId}`, { connectionId, finishedAt: daysAgo(0) }),
+          );
+          yield* studio.recordConnectionActivity(
+            scopeA,
+            activity(`under-way-${connectionId}`, { connectionId }),
           );
         }
         const idsLeft = Effect.gen(function* () {
           const { entries } = yield* studio.listConnectionActivity(scopeA, { limit: 10 });
           return {
-            activity: entries.map((entry) => entry.connectionId),
+            activity: entries.map((entry) => entry.activityId).toSorted(),
             choices: (yield* studio.listConnectionChoices(scopeA, chatId)).map(
               (choice) => choice.connectionId,
             ),
@@ -345,13 +709,13 @@ describe("StudioStore connections", () => {
         });
         yield* studio.clearConnectionActivity(scopeA, "conn-1");
         assert.deepStrictEqual(yield* idsLeft, {
-          activity: ["conn-2"],
+          activity: ["act-conn-2", "under-way-conn-1", "under-way-conn-2"],
           choices: ["conn-1", "conn-2"],
           allowances: ["conn-1", "conn-2"],
         });
         yield* studio.removeConnection(scopeA, "conn-1");
         assert.deepStrictEqual(yield* idsLeft, {
-          activity: ["conn-2"],
+          activity: ["act-conn-2", "under-way-conn-2"],
           choices: ["conn-2"],
           allowances: ["conn-2"],
         });

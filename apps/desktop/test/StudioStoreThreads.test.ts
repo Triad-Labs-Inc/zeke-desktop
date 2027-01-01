@@ -1979,6 +1979,7 @@ describe("StudioStore thread query plans", () => {
       noteSeparateStartInTx: unused,
       takeHeldBackAlongInTx: unused,
       inheritPrivateFilesInTx: unused,
+      onThreadLimitsChanged: unused,
     });
     assert.isAbove(statements.length, 20);
     for (const sql of statements) {

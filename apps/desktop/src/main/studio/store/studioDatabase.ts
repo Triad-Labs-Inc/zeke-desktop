@@ -388,6 +388,8 @@ export interface OpenStudioDatabaseOptions {
    * wait on per-commit disk syncs; production always leaves this unset.
    */
   readonly synchronous?: "FULL" | "OFF" | undefined;
+  /** See `StudioStoreService.onThreadLimitsChanged`. */
+  readonly onThreadLimitsChanged?: () => void;
 }
 
 export type StudioDatabase = ReturnType<typeof openStudioDatabase>;
@@ -473,6 +475,7 @@ export const openStudioDatabase = (
     };
 
     const streamingMessageLengths = new Map<string, number>();
+    const onThreadLimitsChanged = () => options?.onThreadLimitsChanged?.();
     const codebase = makeCodebaseOps({ db: database, dbPath, runOp });
     const talkRules = makeThreadTalkRules({ db: database, dbPath });
     const threadMessages = makeThreadMessageOps({ db: database, dbPath, runOp, talks: talkRules });
@@ -508,6 +511,7 @@ export const openStudioDatabase = (
       settleQuestionsOfDeletedInTx: threadMessages.helpers.settleQuestionsOfDeletedInTx,
       reportDeletedInTx: reports.helpers.reportDeletedInTx,
       saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
+      onThreadLimitsChanged,
     });
     const connections = makeConnectionOps({
       db: database,
@@ -542,6 +546,7 @@ export const openStudioDatabase = (
       personSpokeInTx: talkRules.personSpokeInTx,
       handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
       finalizeAssistantMessageInTx: chat.helpers.finalizeAssistantMessageInTx,
+      onThreadLimitsChanged,
     });
     const threads = makeThreadOps({
       db: database,
@@ -563,6 +568,7 @@ export const openStudioDatabase = (
       saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
       takeHeldBackAlongInTx: reports.helpers.takeHeldBackAlongInTx,
       inheritPrivateFilesInTx: codebase.helpers.inheritPrivateFilesInTx,
+      onThreadLimitsChanged,
     });
     const stops = makeStopOps({
       db: database,

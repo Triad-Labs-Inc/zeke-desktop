@@ -140,6 +140,8 @@ export const makeOutside = () => {
     isActivityBroken: false,
     /** Set, these never answer: the activity, saving an allowance, and a thread's choices. */
     isActivityStuck: false,
+    /** Set, the activity is saved, and never says so. */
+    isActivitySilent: false,
     isAllowingStuck: false,
     stuckChat: undefined as string | undefined,
     isSignedIn: true,
@@ -169,7 +171,9 @@ export const makeOutside = () => {
   const save = (work: () => void) =>
     Effect.suspend(() => {
       if (state.isActivityStuck) return Effect.never;
-      return state.isActivityBroken ? Effect.fail({ _tag: "Broken" as const }) : Effect.sync(work);
+      if (state.isActivityBroken) return Effect.fail({ _tag: "Broken" as const });
+      const saving = Effect.sync(work);
+      return state.isActivitySilent ? saving.pipe(Effect.andThen(Effect.never)) : saving;
     });
   const ports: ConnectionPorts = {
     directory: {
@@ -234,14 +238,16 @@ export const makeOutside = () => {
     activity: {
       recordConnectionActivity: ({ workspaceId }, entry) =>
         save(() => {
-          state.activity.set(entry.activityId, { ...entry, workspaceId });
+          if (!state.activity.has(entry.activityId)) {
+            state.activity.set(entry.activityId, { ...entry, workspaceId });
+          }
           if (entry.finishedAt === null) state.beforeSending?.();
         }),
-      finishConnectionActivity: (_, { activityId, outcome, finishedAt }) =>
+      finishConnectionActivity: (_, { activityId, outcome, finishedAt, details }) =>
         save(() => {
           const entry = state.activity.get(activityId);
           if (entry !== undefined)
-            state.activity.set(activityId, { ...entry, outcome, finishedAt });
+            state.activity.set(activityId, { ...entry, outcome, finishedAt, details });
         }),
     },
     workspaces: { opened: () => Effect.void, closing: () => Effect.void },

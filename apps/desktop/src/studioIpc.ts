@@ -1006,7 +1006,11 @@ export interface StudioUpdateSettingsRequest extends StudioExpectedScopeGuard {
   readonly fullAccessMaySend?: boolean | undefined;
   readonly fullAccessMayEditSpaces?: boolean | undefined;
   readonly fullAccessMayEditPersonal?: boolean | undefined;
-  readonly fullAccessMayUseApps?: boolean | undefined;
+}
+
+/** Whether Full access covers the person's apps. No other request can say so. */
+export interface StudioLetFullAccessUseAppsRequest extends StudioExpectedScopeGuard {
+  readonly mayUseApps: boolean;
 }
 
 export interface StudioUpdateDraftRequest extends StudioExpectedScopeGuard {
@@ -1636,9 +1640,9 @@ export interface StudioZekeApi {
   readonly allowStudioConnectionTool: (
     request: StudioAllowConnectionToolRequest,
   ) => Promise<StudioAnswer<StudioAllowedConnectionTool>>;
-  /** Full access covers the apps from now on, in every thread of this workspace. */
+  /** Whether Full access covers the apps from now on, in every thread of this workspace. */
   readonly letStudioFullAccessUseApps: (
-    request: StudioExpectedScopeGuard,
+    request: StudioLetFullAccessUseAppsRequest,
   ) => Promise<StudioAnswer<StudioSettings>>;
   readonly answerStudioQuestion: (
     request: StudioAnswerQuestionRequest,

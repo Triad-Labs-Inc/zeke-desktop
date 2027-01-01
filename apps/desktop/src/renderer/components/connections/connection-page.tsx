@@ -20,7 +20,7 @@ import type {
   ConnectionSummary,
   ConnectionToolEncoded,
 } from "../../../connectionsIpc.ts";
-import { groupAccessOf } from "../../../connectionSummary.ts";
+import { groupAccessOf, isWaitingTool } from "../../../connectionSummary.ts";
 import { connectedOnWords, usedWords } from "../../lib/connectedAgentWords.ts";
 import { answerOf, noAnswer } from "../../lib/connectionAnswers.ts";
 import { groupTitles, toolCountWords } from "../../lib/connectionWords.ts";
@@ -36,7 +36,9 @@ import { ConfirmDialog, type Confirmation } from "../confirm-dialog.tsx";
 import { Notice } from "../notice.tsx";
 import { Button } from "../ui/button.tsx";
 import { Switch } from "../ui/switch.tsx";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 import { AccessPicker } from "./access-picker.tsx";
+import { ConnectionActivity } from "./connection-activity.tsx";
 import { ConnectionMark } from "./connection-mark.tsx";
 import {
   BackToConnections,
@@ -72,16 +74,21 @@ interface PageProps {
   /** Signs in again, also with another account. */
   readonly onSignIn: (opener: HTMLElement) => void;
   readonly onBack: () => void;
+  readonly onOpenThread: (chatId: string) => void;
   /** It is not connected any more; `message` says so. */
   readonly onEnded: (message: string) => void;
 }
 
-/** One connected app (boards 7 and 8): what agents may do there, where it works, and its account. */
+/**
+ * One connected app (boards 7 and 8): what agents may do there, where it works and its account,
+ * and what agents did.
+ */
 export function ConnectionPage(props: PageProps) {
-  const { summary, scope, readAt, titleId, title, onBack, onEnded } = props;
+  const { summary, scope, readAt, titleId, title, onBack, onOpenThread, onEnded } = props;
   const { accountId, workspaceId } = scope;
   const { connectionId, name } = summary;
   const [connection, setConnection] = useState<ConnectionEncoded | undefined>(undefined);
+  const [tab, setTab] = useState<"access" | "activity">("access");
   const [readError, setReadError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const mounted = useMounted();
@@ -130,8 +137,21 @@ export function ConnectionPage(props: PageProps) {
     [show],
   );
 
+  /** Why the last change was refused, for when it shows on a tab that is not open. */
+  const [refusal, setRefusal] = useState<string | null>(null);
   const choices = useRef<ConnectionChanges["saved"] | null>(null);
-  const allSaved = useCallback(() => choices.current?.() ?? null, []);
+  const allSaved = useCallback(() => {
+    const wait = choices.current?.() ?? null;
+    return (
+      wait?.then((wereKept) => {
+        // Why it was not shows there.
+        if (!wereKept) {
+          setTab("access");
+        }
+        return wereKept;
+      }) ?? null
+    );
+  }, []);
   const { waiting, leave } = useLeaveOnceSaved(allSaved, onBack);
 
   const disconnect = async (): Promise<string | null> => {
@@ -159,7 +179,7 @@ export function ConnectionPage(props: PageProps) {
   }, []);
 
   return (
-    <div className="flex flex-col gap-7">
+    <Tabs value={tab} onValueChange={(next) => setTab(next ?? "access")} className="gap-7">
       <div className="flex flex-col gap-4">
         <div className="flex items-center gap-3">
           <BackToConnections onBack={() => void leave()} />
@@ -201,23 +221,47 @@ export function ConnectionPage(props: PageProps) {
             Disconnect
           </Button>
         </div>
+        <TabsList aria-label={name} className="border-b">
+          <TabsTrigger value="access" className="-mb-px">
+            Access
+          </TabsTrigger>
+          <TabsTrigger value="activity" className="-mb-px">
+            Activity
+          </TabsTrigger>
+        </TabsList>
       </div>
-      {connection === undefined ? (
-        <NotRead error={readError} onTryAgain={load} />
-      ) : (
-        <Choices
-          {...props}
-          connection={connection}
-          savedRef={choices}
-          readError={readError}
-          read={read}
-          onSaved={onSaved}
-          onRead={onRead}
-          onGone={ended}
-        />
-      )}
+      {tab === "access" ? null : <Notice text={refusal} />}
+      {/* Kept, or what is still being saved there would have nobody to answer to. */}
+      <TabsContent value="access" keepMounted className="flex flex-col gap-7 data-hidden:hidden">
+        {connection === undefined ? (
+          <NotRead error={readError} onTryAgain={load} />
+        ) : (
+          <Choices
+            {...props}
+            connection={connection}
+            savedRef={choices}
+            onNotice={setRefusal}
+            readError={readError}
+            read={read}
+            onSaved={onSaved}
+            onRead={onRead}
+            onGone={ended}
+          />
+        )}
+      </TabsContent>
+      <TabsContent value="activity">
+        {tab === "activity" ? (
+          <ConnectionActivity
+            summary={summary}
+            scope={scope}
+            title={title}
+            onOpenThread={onOpenThread}
+            onGone={ended}
+          />
+        ) : null}
+      </TabsContent>
       <ConfirmDialog confirmation={confirmation} onClose={() => setConfirmation(null)} />
-    </div>
+    </Tabs>
   );
 }
 
@@ -248,6 +292,7 @@ function Choices({
   onSignIn,
   connection,
   savedRef,
+  onNotice,
   onRefusedLate,
   readError,
   read,
@@ -258,6 +303,8 @@ function Choices({
   connection: ConnectionEncoded;
   /** Filled with what Back waits for. */
   savedRef: RefObject<ConnectionChanges["saved"] | null>;
+  /** Told what its notice says. */
+  onNotice: (notice: string | null) => void;
   readError: string | null;
   read: () => Promise<ConnectionsAnswer<ConnectionEncoded>>;
   onSaved: (connection: ConnectionEncoded) => void;
@@ -279,6 +326,7 @@ function Choices({
       onRefusedLate: refusedLate,
     });
   useImperativeHandle(savedRef, () => saved, [saved]);
+  useEffect(() => onNotice(notice), [notice, onNotice]);
   const baseId = useId();
   const [choosesWorkspaces, setChoosesWorkspaces] = useState(false);
 
@@ -302,14 +350,14 @@ function Choices({
   // A tool stays under "New" once looked at, until the page is left: a row that
   // went to its group at the first press would take the focus with it.
   const [reviewing, setReviewing] = useState<ReadonlyMap<string, "new" | "changed">>(new Map());
-  const waiting = shown.tools.flatMap(({ name: tool, state }) =>
-    state === "known" ? [] : [[tool, state] as const],
-  );
+  const waiting = shown.tools
+    .filter(isWaitingTool)
+    .flatMap(({ name: tool, state }) => (state === "known" ? [] : [[tool, state] as const]));
   if (waiting.some(([tool, state]) => reviewing.get(tool) !== state)) {
     setReviewing(new Map([...reviewing, ...waiting]));
   }
-  const newTools = shown.tools.filter((tool) => reviewing.has(tool.name));
-  const tools = shown.tools.filter((tool) => !reviewing.has(tool.name));
+  const newTools = shown.tools.filter((tool) => reviewing.has(tool.name) && !tool.isUnusable);
+  const tools = shown.tools.filter((tool) => !reviewing.has(tool.name) || tool.isUnusable);
 
   const saveWorkspaces = (workspaceIds: ReadonlyArray<string>) =>
     save(() =>
@@ -356,9 +404,7 @@ function Choices({
                   rules={shown.rules}
                   // Those just looked at too: the group's rule takes the place of theirs. One that
                   // still waits stays blocked whatever the rule.
-                  tools={shown.tools.filter(
-                    (tool) => tool.group === group && tool.state === "known",
-                  )}
+                  tools={shown.tools.filter((tool) => tool.group === group && !isWaitingTool(tool))}
                   onGroup={setGroup}
                   onTool={setTool}
                 />
@@ -515,7 +561,7 @@ function GroupRules({
   const [isOpen, setOpen] = useState(false);
   const listId = useId();
   const access = groupAccessOf({ rules, tools }, group);
-  if (access === "none") {
+  if (tools.length === 0) {
     return null;
   }
   const count = toolCountWords(tools.length);
@@ -529,11 +575,13 @@ function GroupRules({
           title={groupTitles[group]}
           detail={access === "mixed" ? `${count}, set one by one` : count}
         />
-        <AccessPicker
-          label={groupTitles[group]}
-          value={access === "mixed" ? null : access}
-          onChoose={(rule) => onGroup(group, rule)}
-        />
+        {access === "none" ? null : (
+          <AccessPicker
+            label={groupTitles[group]}
+            value={access === "mixed" ? null : access}
+            onChoose={(rule) => onGroup(group, rule)}
+          />
+        )}
       </div>
       {isOpen ? (
         <ToolList

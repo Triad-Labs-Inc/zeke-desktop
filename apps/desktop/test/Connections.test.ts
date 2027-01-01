@@ -87,6 +87,9 @@ const setUp = ({
             setStillAsksInFullAccess: doing("setStillAsksInFullAccess", view),
             tryAgain: doing("tryAgain", view),
             disconnect: doing("disconnect", undefined),
+            storage: () => Effect.succeed("kept"),
+            readActivity: doing("readActivity", { entries: [], next: null }),
+            clearActivity: doing("clearActivity", undefined),
             events,
           }),
         ),
@@ -143,6 +146,8 @@ const everyCall = (named: { accountId: string; workspaceId: string }) => {
     [IpcChannel.setConnectionStillAsks, { ...named, connectionId, isOn: true }],
     [IpcChannel.tryConnectionAgain, { ...named, connectionId }],
     [IpcChannel.disconnectConnection, { ...named, connectionId }],
+    [IpcChannel.readConnectionActivity, { ...named, connectionId, before: null }],
+    [IpcChannel.clearConnectionActivity, { ...named, connectionId }],
   ] as const;
 };
 
@@ -168,7 +173,11 @@ describe("Connections in the main process", () => {
       );
       assert.deepStrictEqual(
         answers[0],
-        answered({ connections: [summaryOf(setup.connection)], apps: [linearApp] }),
+        answered({
+          connections: [summaryOf(setup.connection)],
+          apps: [linearApp],
+          storage: "kept",
+        }),
       );
       assert.strictEqual(setup.asked.length, everyCall(scope).length);
       for (const { args } of setup.asked) {

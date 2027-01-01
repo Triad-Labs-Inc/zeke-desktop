@@ -5,7 +5,9 @@ import {
 } from "@zeke/shared";
 import { connectionLimits } from "@zeke/shared/connectionRules";
 import { Schema } from "effect";
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { connectionApprovalOf } from "../../../connectionApproval.ts";
 import {
   decodeSafe,
   inStudioTransaction,
@@ -67,6 +69,41 @@ const pageSql = (where: string) => `
 
 const invalid = (entity: "connection" | "connection_activity", field: string): never => {
   throw new StudioInvalidInputError({ entity, field, reason: "invalid_value" });
+};
+
+/** `null` for what is no record: an approval nobody can read must not hold up the start. */
+const recordOf = (json: unknown): Readonly<Record<string, unknown>> | null => {
+  try {
+    const value: unknown = JSON.parse(String(json));
+    return typeof value === "object" && value !== null ? { ...value } : null;
+  } catch {
+    return null;
+  }
+};
+
+/** `null` for an approval that is not about a connected app, or that can't be read. */
+const lineOfClosed = (row: SqlRow): ConnectionActivityEntry | null => {
+  const asked = connectionApprovalOf(recordOf(row.technical_details_json));
+  if (asked === null) return null;
+  const isLetThrough = row.status === "settled" && row.decision === "approved";
+  const entry = {
+    activityId: randomUUID(),
+    connectionId: asked.connection.id,
+    appName: asked.connection.name,
+    toolName: asked.tool.name,
+    title: asked.tool.title,
+    group: asked.tool.group,
+    outcome: row.decision === "denied" ? "declined" : isLetThrough ? "unknown" : "expired",
+    details: [],
+    link: null,
+    provider: row.provider,
+    chatId: row.chat_id,
+    runId: row.run_id,
+    approvalId: row.approval_id,
+    startedAt: row.requested_at,
+    finishedAt: row.settled_at,
+  };
+  return isActivity(entry) ? entry : null;
 };
 
 const oldestKept = (now: string): string =>
@@ -131,7 +168,13 @@ export const makeConnectionOps = (args: {
   const listChatConnectionActivityStmt = db.prepare(
     pageSql("chat_id = ? AND connection_id = ? AND"),
   );
-  const pruneActivityStmt = db.prepare("DELETE FROM connection_activity WHERE started_at < ?");
+  // A call under way keeps its line in both: without it, a crash could not say that nobody knows.
+  const pruneActivityStmt = db.prepare(
+    "DELETE FROM connection_activity WHERE started_at < ? AND finished_at IS NOT NULL",
+  );
+  const clearActivityStmt = db.prepare(
+    "DELETE FROM connection_activity WHERE connection_id = ? AND finished_at IS NOT NULL",
+  );
   const deleteActivityStmt = db.prepare("DELETE FROM connection_activity WHERE connection_id = ?");
   const listConnectionIdsStmt = db.prepare(
     `SELECT connection_id FROM connection_projects
@@ -139,9 +182,43 @@ export const makeConnectionOps = (args: {
       UNION SELECT connection_id FROM connection_thread_allowances
       UNION SELECT connection_id FROM connection_activity`,
   );
+  const lineGoneStmt = db.prepare(`
+    INSERT OR IGNORE INTO connection_activity_gone (approval_id, gone_at)
+    SELECT approval_id, ? FROM connection_activity
+     WHERE connection_id = ? AND finished_at IS NOT NULL AND approval_id IS NOT NULL`);
+  /** Also those that never had a line; with 1 for the third, only those that closed. */
+  const questionsGoneStmt = db.prepare(`
+    INSERT OR IGNORE INTO connection_activity_gone (approval_id, gone_at)
+    SELECT approval_id, ? FROM approvals
+     WHERE requested_at >= ? AND (settled_at IS NOT NULL OR ? = 0)
+       AND CASE WHEN json_valid(technical_details_json)
+                THEN json_extract(technical_details_json, '$.connection.id') END = ?`);
+  const oldLineGoneStmt = db.prepare(`
+    INSERT OR IGNORE INTO connection_activity_gone (approval_id, gone_at)
+    SELECT approval_id, ? FROM connection_activity
+     WHERE started_at < ? AND finished_at IS NOT NULL AND approval_id IS NOT NULL`);
+  const pruneGoneStmt = db.prepare("DELETE FROM connection_activity_gone WHERE gone_at < ?");
+  const closedWithoutLineStmt = db.prepare(`
+    SELECT a.approval_id, a.run_id, a.chat_id, a.technical_details_json, a.requested_at,
+           a.settled_at, a.status, a.decision, json_extract(r.target_json, '$.provider') AS provider
+      FROM approvals a JOIN runs r ON r.run_id = a.run_id
+     WHERE a.settled_at IS NOT NULL AND a.requested_at >= ?
+       AND a.technical_details_json IS NOT NULL
+       AND a.approval_id NOT IN
+           (SELECT approval_id FROM connection_activity WHERE approval_id IS NOT NULL)
+       AND a.approval_id NOT IN (SELECT approval_id FROM connection_activity_gone)`);
   const loseUnfinishedStmt = db.prepare(
     "UPDATE connection_activity SET outcome = 'unknown', finished_at = ? WHERE finished_at IS NULL",
   );
+
+  /** Answers how many lines went. */
+  const dropOldInTx = (now: string): number => {
+    const oldest = oldestKept(now);
+    // A call starts a little before its question is asked, so its line gets too old first.
+    oldLineGoneStmt.run(now, oldest);
+    pruneGoneStmt.run(oldest);
+    return Number(pruneActivityStmt.run(oldest).changes);
+  };
 
   const assertChat = (chatId: string): void => {
     assertNonEmptyId("chat", "chatId", chatId);
@@ -172,12 +249,40 @@ export const makeConnectionOps = (args: {
     return row === undefined ? undefined : decode(row);
   };
 
+  const insertActivity = (entry: ConnectionActivityEntry): void => {
+    insertActivityStmt.run(
+      entry.activityId,
+      entry.connectionId,
+      entry.appName,
+      entry.toolName,
+      entry.title,
+      entry.group,
+      entry.outcome,
+      JSON.stringify(entry.details),
+      entry.link,
+      entry.provider,
+      entry.chatId,
+      entry.runId,
+      entry.approvalId,
+      storedInstant(entry.startedAt),
+      entry.finishedAt === null ? null : storedInstant(entry.finishedAt),
+    );
+  };
+
   return {
     helpers: {
-      /** For the start, when no call can be under way: nobody can say what became of these. */
+      /**
+       * For the start, when no call can be under way. One that had left ends as `unknown`. A call
+       * writes its line only after its question closed, so Zeke can have quit in between: such a
+       * question gets its line here, unless the person cleared the one it had.
+       */
       reconcileActivityInTx: (now: string): void => {
-        pruneActivityStmt.run(oldestKept(now));
+        for (const row of closedWithoutLineStmt.all(oldestKept(now))) {
+          const entry = lineOfClosed(row);
+          if (entry !== null) insertActivity(entry);
+        }
         loseUnfinishedStmt.run(now);
+        dropOldInTx(now);
       },
     },
 
@@ -279,29 +384,13 @@ export const makeConnectionOps = (args: {
           if (!isActivity(entry)) invalid("connection_activity", "entry");
           if (entry.chatId !== null) assertChat(entry.chatId);
           return inStudioTransaction(db, () => {
-            pruneActivityStmt.run(oldestKept(nowIso()));
-            insertActivityStmt.run(
-              entry.activityId,
-              entry.connectionId,
-              entry.appName,
-              entry.toolName,
-              entry.title,
-              entry.group,
-              entry.outcome,
-              JSON.stringify(entry.details),
-              entry.link,
-              entry.provider,
-              entry.chatId,
-              entry.runId,
-              entry.approvalId,
-              storedInstant(entry.startedAt),
-              entry.finishedAt === null ? null : storedInstant(entry.finishedAt),
-            );
+            dropOldInTx(nowIso());
+            insertActivity(entry);
             return findActivity(entry.activityId) ?? entry;
           });
         }),
 
-      /** The first end counts. `undefined` when the person cleared the activity meanwhile. */
+      /** The first end counts. `undefined` when the connection was removed meanwhile. */
       finishConnectionActivity: (
         input: FinishConnectionActivityInput,
       ): ConnectionActivityEntry | undefined =>
@@ -379,12 +468,19 @@ export const makeConnectionOps = (args: {
       pruneConnectionActivity: (now: string = nowIso()): number =>
         runOp("prune_connection_activity", () => {
           assertIsoTimestamp("connection_activity", "now", now);
-          return Number(pruneActivityStmt.run(oldestKept(now)).changes);
+          return inStudioTransaction(db, () => dropOldInTx(now));
         }),
 
+      /** All but the calls under way. */
       clearConnectionActivity: (connectionId: string): void =>
         runOp("clear_connection_activity", () => {
-          deleteActivityStmt.run(connectionId);
+          inStudioTransaction(db, () => {
+            const now = nowIso();
+            lineGoneStmt.run(now, connectionId);
+            // One that is open can still have a line, for what comes after this.
+            questionsGoneStmt.run(now, oldestKept(now), 1, connectionId);
+            clearActivityStmt.run(connectionId);
+          });
         }),
 
       /** Every connection this workspace keeps anything about, those that are gone too. */
@@ -400,6 +496,9 @@ export const makeConnectionOps = (args: {
             deleteProjectsStmt.run(connectionId);
             deleteChoicesStmt.run(connectionId);
             deleteAllowancesStmt.run(connectionId);
+            const now = nowIso();
+            // What closes one that is open must not bring back an app that is gone.
+            questionsGoneStmt.run(now, oldestKept(now), 0, connectionId);
             deleteActivityStmt.run(connectionId);
           });
         }),

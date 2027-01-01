@@ -14,6 +14,8 @@ import type { WorkspacesViewEncoded } from "@zeke/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   ConnectingUpdate,
+  ConnectionActivityPage,
+  ConnectionActivityView,
   ConnectionEncoded,
   ConnectionsAnswer,
   FoundApp,
@@ -924,9 +926,13 @@ describe("The connected apps", () => {
     expect(screen.getByText(/^mcp\.linear\.example · /)).toBeTruthy();
   });
 
-  it("says when sign-ins are kept only while Zeke is open", async () => {
-    await openConnected(mainWith([fakeConnection({ endsWithApp: true })]).answers);
-    expect(await screen.findByText("You’ll sign in again after you quit Zeke")).toBeTruthy();
+  it.each([
+    ["ends_with_app", "You’ll sign in again after you quit Zeke"],
+    ["unreadable", "Zeke couldn’t read your saved connections"],
+  ] as const)("says how sign-ins are kept, also with none: %s", async (storage, words) => {
+    await openConnected({ getConnections: () => overviewOf([], undefined, storage) });
+    expect(await screen.findByText(words)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Find an app" })).toBeTruthy();
   });
 });
 
@@ -1341,6 +1347,56 @@ describe("One connection", () => {
     },
   );
 
+  it("waits at Back from Activity too, and shows there what was refused", async () => {
+    const save = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    const { user } = await openLinear({
+      ...mainWith([fakeConnection()]).answers,
+      readConnectionActivity: () => answered({ entries: [], next: null }),
+      setConnectionRule: () => save.promise,
+    });
+    await user.click(ruleIn("Delete", "Ask"));
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+    await user.click(screen.getByRole("button", { name: "Back to Connections" }));
+    await act(async () => save.resolve(notSaved));
+    expect(screen.getByRole("tab", { name: "Access" }).ariaSelected).toBe("true");
+    expect(screen.getByRole("alert").textContent).toBe(notSaved.message);
+  });
+
+  it("says over Activity what was refused while it shows", async () => {
+    const save = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    const { user } = await openLinear({
+      ...mainWith([fakeConnection()]).answers,
+      readConnectionActivity: () => answered({ entries: [], next: null }),
+      setConnectionRule: () => save.promise,
+    });
+    await user.click(ruleIn("Delete", "Ask"));
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+    await act(async () => save.resolve(notSaved));
+    expect(screen.getByRole("tab", { name: "Activity" }).ariaSelected).toBe("true");
+    expect(screen.getByRole("alert").textContent).toBe(notSaved.message);
+    await user.click(screen.getByRole("tab", { name: "Access" }));
+    expect(screen.getByRole("alert").textContent).toBe(notSaved.message);
+  });
+
+  it("shows a change that was saved while Activity shows", async () => {
+    const { main, answers } = mainWith([fakeConnection()]);
+    const save = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    const { user } = await openLinear({
+      ...answers,
+      readConnectionActivity: () => answered({ entries: [], next: null }),
+      setConnectionRule: () => save.promise,
+    });
+    await user.click(ruleIn("Delete", "Ask"));
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+    const before = main.connections[0] ?? fakeConnection();
+    const groups = { ...before.rules.groups, delete: "ask" as const };
+    await act(async () =>
+      save.resolve(answered({ ...before, rules: { ...before.rules, groups } })),
+    );
+    await user.click(screen.getByRole("tab", { name: "Access" }));
+    expect(chosenIn("Delete")).toBe("Ask");
+  });
+
   it("holds the workspaces until they are saved, and says when they are not", async () => {
     const { user, save, dialog, button } = await saveWorkspaces();
     await user.click(button);
@@ -1525,6 +1581,49 @@ describe("One connection", () => {
     expect(screen.getByRole("tab", { name: "Connected" })).toBeTruthy();
   });
 
+  it("shows a tool that agents can't take as such, with nothing to choose", async () => {
+    const odd = fakeTool("merge_issues", "write", { state: "new", isUnusable: true });
+    const { user } = await openLinear(
+      mainWith([fakeConnection({ tools: [odd, ...linearTools] })]).answers,
+    );
+    expect(screen.queryByRole("region", { name: "New from Linear" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^Create and update/ }));
+    const row = screen.getByText("Merge issues").closest("li");
+    expect(row?.textContent).toContain("Agents can’t use this");
+    expect(screen.queryByRole("radiogroup", { name: "Merge issues" })).toBeNull();
+  });
+
+  it("takes a tool from the new ones once agents can't use it any more", async () => {
+    const fresh = fakeTool("merge_issues", "write", { state: "new" });
+    const { main, answers } = mainWith([fakeConnection({ tools: [fresh, ...linearTools] })]);
+    const { user } = await openLinear(answers);
+    expect(screen.getByRole("region", { name: "New from Linear" })).toBeTruthy();
+    main.connections = main.connections.map((one) => ({
+      ...one,
+      tools: one.tools.map((tool) =>
+        tool.name === fresh.name
+          ? { ...tool, isUnusable: true, fingerprint: fingerprintOf(9) }
+          : tool,
+      ),
+    }));
+    await user.click(ruleIn("Delete", "Ask"));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "New from Linear" })).toBeNull(),
+    );
+    expect(screen.getByText("6 tools")).toBeTruthy();
+  });
+
+  it("keeps the focus when Show more brings only tools that agents can't use", async () => {
+    const odd = fakeTool("zip_issues", "write", { isUnusable: true });
+    const three = linearTools.filter((tool) => tool.group === "write").slice(0, 3);
+    const { user } = await openLinear(
+      mainWith([fakeConnection({ tools: [...three, odd] })]).answers,
+    );
+    await user.click(screen.getByRole("button", { name: /^Create and update/ }));
+    await user.click(screen.getByRole("button", { name: "Show 1 more" }));
+    expect(focused()).toBe(screen.getByText("Zip issues").closest("li"));
+  });
+
   it("lists an unlisted app's tools one by one, all 500 once asked for", async () => {
     const tools = Array.from({ length: 500 }, (_, index) => fakeTool(`tool_${index}`, "write"));
     const { user } = await openLinear(mainWith([fakeConnection({ appId: null, tools })]).answers);
@@ -1533,5 +1632,361 @@ describe("One connection", () => {
     await user.click(screen.getByRole("button", { name: "Show 480 more" }));
     const section = screen.getByRole("region", { name: "What agents may do" });
     expect(section.querySelectorAll("[role=radiogroup]")).toHaveLength(500);
+  });
+});
+
+const did = (
+  activityId: string,
+  more: Partial<ConnectionActivityView> = {},
+): ConnectionActivityView => ({
+  activityId,
+  toolName: "create_issue",
+  title: `Create ${activityId}`,
+  group: "write",
+  outcome: "approved",
+  failure: null,
+  provider: "claude-code",
+  thread: { chatId: "chat-1", title: "Double charges" },
+  startedAt: new Date().toISOString(),
+  ...more,
+});
+const endOf = (activityId: string) => ({
+  ...scope,
+  kind: "activity_ended" as const,
+  end: {
+    connectionId: "connection-linear",
+    activityId,
+    outcome: "approved" as const,
+    failure: null,
+  },
+});
+const linesShown = () =>
+  [...document.querySelectorAll<HTMLElement>("[data-activity]")].map(
+    ({ dataset }) => dataset.activity,
+  );
+const openActivity = async (answers: ConnectionsAnswers) => {
+  const opened = await openLinear({ ...mainWith([fakeConnection()]).answers, ...answers });
+  act(() => screen.getByRole("tab", { name: "Access" }).focus());
+  await opened.user.keyboard("{ArrowRight}");
+  expect(screen.getByRole("tab", { name: "Activity" }).ariaSelected).toBe("true");
+  return opened;
+};
+
+describe("What agents did", () => {
+  it("brings older lines only when asked, and goes on from the first of them", async () => {
+    const cursor = { startedAt: new Date().toISOString(), activityId: "one" };
+    const { user, callsTo } = await openActivity({
+      readConnectionActivity: (_account, _workspace, _id, before) =>
+        answered(
+          before === null
+            ? { entries: [did("one")], next: cursor }
+            : { entries: [did("two")], next: null },
+        ),
+    });
+    expect(await screen.findByRole("button", { name: /Create one/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Create two/ })).toBeNull();
+    act(() => screen.getByRole("button", { name: "Show older" }).focus());
+    await user.keyboard("{Enter}");
+    const older = await screen.findByRole("button", { name: /Create two/ });
+    expect(focused()).toBe(older);
+    expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
+    expect(callsTo("readConnectionActivity").map(({ args }) => args[3])).toEqual([null, cursor]);
+  });
+
+  it("opens a line with the keyboard, and links to no thread that is gone", async () => {
+    const { user } = await openActivity({
+      readConnectionActivity: () =>
+        answered({
+          entries: [did("one"), did("two", { outcome: "unknown", thread: null })],
+          next: null,
+        }),
+    });
+    act(() => screen.getByRole("button", { name: /Create two/ }).focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByText(/^It may or may not have gone through/)).toBeTruthy();
+    expect(screen.getByText("Claude Code in a deleted thread")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show the thread" })).toBeNull();
+    await user.keyboard("{Shift>}{Tab}{/Shift}{Enter}");
+    await user.click(screen.getByRole("button", { name: "Show the thread" }));
+    // Out of Settings.
+    await waitFor(() =>
+      expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull(),
+    );
+  });
+
+  it("clears it once the person is sure, and says why it could not be read", async () => {
+    let works = false;
+    let entries = [did("one")];
+    const { user, callsTo } = await openActivity({
+      readConnectionActivity: () =>
+        works
+          ? answered({ entries, next: null })
+          : { status: "error", message: "Zeke could not load this." },
+      clearConnectionActivity: () => {
+        entries = [];
+        return answered(null);
+      },
+    });
+    expect((await screen.findByRole("alert")).textContent).toBe("Zeke could not load this.");
+    works = true;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await user.click(await screen.findByRole("button", { name: "Clear activity" }));
+    expect(callsTo("clearConnectionActivity")).toHaveLength(0);
+    const dialog = await screen.findByRole("alertdialog", { name: "Clear Linear’s activity?" });
+    await user.click(within(dialog).getByRole("button", { name: "Clear activity" }));
+    expect(await screen.findByText(/^Nothing yet/)).toBeTruthy();
+    await waitFor(() =>
+      expect(focused()).toBe(screen.getByRole("heading", { level: 1, name: "Linear" })),
+    );
+  });
+
+  it("says so when main never answers a read or a clear, and can try again", async () => {
+    let works = false;
+    const { user } = await openActivity({
+      readConnectionActivity: async () => {
+        if (!works) throw new Error("gone");
+        return answered({ entries: [did("one")], next: null });
+      },
+      clearConnectionActivity: () => Promise.reject(new Error("gone")),
+    });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Zeke could not load this. Try again in a moment.",
+    );
+    works = true;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await user.click(await screen.findByRole("button", { name: "Clear activity" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Clear activity" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "Zeke could not clear that. Try again in a moment.",
+    );
+  });
+
+  type Page = ConnectionsAnswer<ConnectionActivityPage>;
+  const cursor = { startedAt: new Date().toISOString(), activityId: "one" };
+  const failed: Page = { status: "error", message: "Zeke could not load this." };
+  const older: Page = answered({ entries: [did("two")], next: null });
+  /** The first page at once; the ones after it, and after a clear, as the test says. */
+  const openPaged = async (first: () => Page) => {
+    const waiting: Array<(answer: Page) => void> = [];
+    const opened = await openActivity({
+      readConnectionActivity: (_account, _workspace, _id, before) =>
+        before === null ? first() : new Promise<Page>((resolve) => void waiting.push(resolve)),
+      clearConnectionActivity: () => answered(null),
+    });
+    await screen.findByRole("button", { name: /Create one/ });
+    act(() => screen.getByRole("button", { name: "Show older" }).focus());
+    await opened.user.keyboard("{Enter}");
+    expect(waiting).toHaveLength(1);
+    const answer = (nth: number, page: Page) => act(async () => waiting[nth]?.(page));
+    return { ...opened, waiting, answer };
+  };
+  const firstPage: Page = answered({ entries: [did("one")], next: cursor });
+
+  it("says how a call under way ended as main tells it, and leaves the rest as it is", async () => {
+    const going = [did("going", { outcome: "under_way" }), did("other", { outcome: "under_way" })];
+    const { user, zeke, callsTo, answer } = await openPaged(() =>
+      answered({ entries: [did("one"), ...going], next: cursor }),
+    );
+    await answer(0, older);
+    const line = screen.getByRole("button", { name: /Create going/ });
+    await user.click(line);
+    expect(line.textContent).toContain("Under way");
+    const reads = callsTo("readConnectionActivity").length;
+    const end = { connectionId: "connection-linear", outcome: "failed", failure: null } as const;
+    act(() => {
+      zeke.pushConnectionsNotice({
+        ...scope,
+        kind: "activity_ended",
+        end: { ...end, activityId: "going" },
+      });
+      zeke.pushConnectionsNotice({
+        ...scope,
+        workspaceId: "w-other",
+        kind: "activity_ended",
+        end: { ...end, activityId: "other" },
+      });
+    });
+    expect(line.textContent).toContain("Failed");
+    expect(screen.getByRole("button", { name: /Create other/ }).textContent).toContain("Under way");
+    expect(focused()).toBe(line);
+    expect(line.ariaExpanded ?? line.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: /Create two/ })).toBeTruthy();
+    expect(callsTo("readConnectionActivity")).toHaveLength(reads);
+  });
+
+  it("shows a call that ended since, also when there was none yet", async () => {
+    let entries: ReadonlyArray<ConnectionActivityView> = [];
+    const { zeke } = await openActivity({
+      readConnectionActivity: () => answered({ entries, next: null }),
+    });
+    await screen.findByText(/Nothing yet/);
+    entries = [did("fresh")];
+    act(() => zeke.pushConnectionsNotice(endOf("fresh")));
+    await screen.findByRole("button", { name: /Create fresh/ });
+    expect(screen.queryByText(/Nothing yet/)).toBeNull();
+  });
+
+  it("puts new calls before the lines it has, and keeps the older ones and the focus", async () => {
+    let entries = [did("one")];
+    const { user, zeke, answer, waiting } = await openPaged(() =>
+      answered({ entries, next: cursor }),
+    );
+    entries = [did("newest"), did("newer"), did("one")];
+    // Told while older lines are on their way: those come first.
+    act(() => {
+      zeke.pushConnectionsNotice(endOf("newer"));
+      zeke.pushConnectionsNotice(endOf("newest"));
+    });
+    await answer(0, answered({ entries: [did("two")], next: cursor }));
+    await waitFor(() => expect(linesShown()).toEqual(["newest", "newer", "one", "two"]));
+    expect(focused()).toBe(screen.getByRole("button", { name: /Create two/ }));
+    await user.click(screen.getByRole("button", { name: "Show older" }));
+    await answer(1, answered({ entries: [did("three")], next: null }));
+    expect(waiting).toHaveLength(2);
+    expect(linesShown()).toEqual(["newest", "newer", "one", "two", "three"]);
+  });
+
+  it("leaves no gap when more calls came than one page holds", async () => {
+    let entries = [did("one")];
+    const { zeke, answer } = await openPaged(() => answered({ entries, next: cursor }));
+    await answer(0, older);
+    entries = [did("later"), did("sooner")];
+    act(() => zeke.pushConnectionsNotice(endOf("later")));
+    await waitFor(() => expect(linesShown()).toEqual(["later", "sooner"]));
+    // The line that had the focus is among the older ones now.
+    await waitFor(() =>
+      expect(focused()).toBe(screen.getByRole("button", { name: /Create later/ })),
+    );
+    expect(screen.getByRole("button", { name: "Show older" })).toBeTruthy();
+  });
+
+  it("reads once at a time however many calls end at once", async () => {
+    const waiting: Array<(page: Page) => void> = [];
+    let isFirst = true;
+    const { zeke, callsTo } = await openActivity({
+      readConnectionActivity: () => {
+        if (isFirst) {
+          isFirst = false;
+          return answered({ entries: [], next: null });
+        }
+        return new Promise<Page>((resolve) => void waiting.push(resolve));
+      },
+    });
+    await screen.findByText(/Nothing yet/);
+    for (const id of ["a", "b", "c"]) {
+      await act(async () => zeke.pushConnectionsNotice(endOf(id)));
+    }
+    expect(waiting).toHaveLength(1);
+    await act(async () => waiting[0]?.(answered({ entries: [did("a")], next: null })));
+    expect(linesShown()).toEqual(["a"]);
+    expect(waiting).toHaveLength(2);
+    const all = ["c", "b", "a"].map((id) => did(id));
+    await act(async () => waiting[1]?.(answered({ entries: all, next: null })));
+    expect(linesShown()).toEqual(["c", "b", "a"]);
+    expect(callsTo("readConnectionActivity")).toHaveLength(3);
+  });
+
+  it("says when new calls could not be read, and tries again when asked to", async () => {
+    let page: Page = answered({ entries: [did("one")], next: null });
+    const { user, zeke, callsTo } = await openActivity({ readConnectionActivity: () => page });
+    await screen.findByRole("button", { name: /Create one/ });
+    page = failed;
+    act(() => zeke.pushConnectionsNotice(endOf("newer")));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    expect(linesShown()).toEqual(["one"]);
+    expect(callsTo("readConnectionActivity")).toHaveLength(2);
+    page = answered({ entries: [did("newer"), did("one")], next: null });
+    await user.click(again);
+    await waitFor(() => expect(linesShown()).toEqual(["newer", "one"]));
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    await waitFor(() =>
+      expect(focused()).toBe(screen.getByRole("button", { name: /Create newer/ })),
+    );
+  });
+
+  it("still says that older lines could not be read once a new call shows", async () => {
+    let entries = [did("one")];
+    const { zeke, answer } = await openPaged(() => answered({ entries, next: cursor }));
+    await answer(0, failed);
+    entries = [did("newer"), did("one")];
+    act(() => zeke.pushConnectionsNotice(endOf("newer")));
+    await waitFor(() => expect(linesShown()).toEqual(["newer", "one"]));
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("waits with new calls until all is cleared", async () => {
+    const clearing = Promise.withResolvers<ConnectionsAnswer<null>>();
+    let entries = [did("one")];
+    const { user, zeke, callsTo } = await openActivity({
+      readConnectionActivity: () => answered({ entries, next: null }),
+      clearConnectionActivity: () => clearing.promise,
+    });
+    await user.click(await screen.findByRole("button", { name: "Clear activity" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Clear activity" }));
+    await act(async () => zeke.pushConnectionsNotice(endOf("gone")));
+    expect(callsTo("readConnectionActivity")).toHaveLength(1);
+    entries = [];
+    await act(async () => clearing.resolve(answered(null)));
+    await screen.findByText(/Nothing yet/);
+    expect(callsTo("readConnectionActivity")).toHaveLength(2);
+  });
+
+  it("takes an end that main tells of before the page with the call comes", async () => {
+    const page = Promise.withResolvers<Page>();
+    const { zeke } = await openActivity({ readConnectionActivity: () => page.promise });
+    act(() =>
+      zeke.pushConnectionsNotice({
+        ...scope,
+        kind: "activity_ended",
+        end: {
+          connectionId: "connection-linear",
+          activityId: "going",
+          outcome: "approved",
+          failure: null,
+        },
+      }),
+    );
+    await act(async () =>
+      page.resolve(answered({ entries: [did("going", { outcome: "under_way" })], next: null })),
+    );
+    const line = await screen.findByRole("button", { name: /Create going/ });
+    expect(line.textContent).not.toContain("Under way");
+  });
+
+  it("keeps calls under way after a clear, and no older lines that were asked for before", async () => {
+    const going = did("going", { outcome: "under_way" });
+    let entries = [going, did("one")];
+    const { user, answer } = await openPaged(() =>
+      answered({ entries, next: entries.length > 1 ? cursor : null }),
+    );
+    entries = [going];
+    await user.click(screen.getByRole("button", { name: "Clear activity" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Clear activity" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Create one/ })).toBeNull());
+    await answer(0, older);
+    expect(screen.queryByRole("button", { name: /Create two/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Create going/ })).toBeTruthy();
+  });
+
+  it("tries again once however often it is pressed, with the focus on it until it works", async () => {
+    const { user, waiting, answer } = await openPaged(() => firstPage);
+    await answer(0, failed);
+    const again = screen.getByRole("button", { name: "Try again" });
+    expect(focused()).toBe(again);
+    await user.keyboard("{Enter}{Enter}");
+    expect(waiting).toHaveLength(2);
+    await answer(1, older);
+    expect(screen.getAllByRole("button", { name: /Create two/ })).toHaveLength(1);
+    expect(focused()).toBe(screen.getByRole("button", { name: /Create two/ }));
+  });
+
+  it("puts the focus on the last line when there is nothing older", async () => {
+    const { answer } = await openPaged(() => firstPage);
+    await answer(0, answered({ entries: [], next: null }));
+    expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
+    expect(focused()).toBe(screen.getByRole("button", { name: /Create one/ }));
   });
 });

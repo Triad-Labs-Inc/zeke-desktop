@@ -1,5 +1,5 @@
 import type { StudioScope } from "@zeke/shared";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Layer, type Scope } from "effect";
 import {
   openStudioDatabase,
   type OpenStudioDatabaseOptions,
@@ -50,6 +50,14 @@ export interface StudioStoreService extends ScopedStudioDatabaseOperations {
     scope: StudioScope,
   ) => Effect.Effect<StartupReconciliationReport, StudioStoreError>;
   readonly closeScope: (scope: StudioScope) => Effect.Effect<void>;
+  /**
+   * Called within each save after which a thread, or one below it, may be allowed less: it moved
+   * to another project or thread, its mode or its run's got narrower, or a thread was deleted. At
+   * once, so nothing can run between the save and this. It must not wait or throw.
+   */
+  readonly onThreadLimitsChanged: (
+    follower: (scope: StudioScope) => void,
+  ) => Effect.Effect<void, never, Scope.Scope>;
   readonly hasAccountData: (
     accountId: string,
     knownWorkspaceIds?: ReadonlyArray<string>,
@@ -78,7 +86,7 @@ const emptyReconciliation: StartupReconciliationReport = {
 
 const keyOf = (scope: StudioScope) => studioScopeHash(scope.accountId, scope.workspaceId);
 
-export interface StudioStoreLayerOptions extends OpenStudioDatabaseOptions {
+export interface StudioStoreLayerOptions extends Pick<OpenStudioDatabaseOptions, "synchronous"> {
   readonly storageRoot: string;
 }
 
@@ -91,6 +99,7 @@ const makeStudioStore = (options: StudioStoreLayerOptions) =>
     >();
     const reconciledScopes = new Set<string>();
     const pendingReports = new Map<string, StartupReconciliationReport>();
+    const limitFollowers = new Set<(scope: StudioScope) => void>();
 
     const closeEntry = (key: string, db: StudioDatabase) => {
       openDatabases.delete(key);
@@ -118,7 +127,12 @@ const makeStudioStore = (options: StudioStoreLayerOptions) =>
         openDatabases.delete(key);
       }
 
-      const db = openStudioDatabase(storageRoot, scope, { synchronous });
+      const db = openStudioDatabase(storageRoot, scope, {
+        synchronous,
+        onThreadLimitsChanged: () => {
+          for (const follower of limitFollowers) follower(scope);
+        },
+      });
       try {
         if (!reconciledScopes.has(key)) {
           const report = db.reconcileStartup();
@@ -200,6 +214,16 @@ const makeStudioStore = (options: StudioStoreLayerOptions) =>
             pendingReports.delete(key);
           }
         }),
+      onThreadLimitsChanged: (follower) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            limitFollowers.add(follower);
+          }),
+          () =>
+            Effect.sync(() => {
+              limitFollowers.delete(follower);
+            }),
+        ),
       hasAccountData: (accountId, knownWorkspaceIds, knownScopeHashes) =>
         Effect.sync(
           () =>

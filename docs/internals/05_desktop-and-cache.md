@@ -77,7 +77,15 @@
   that file must have the new one on the disk before anyone uses what came with it, and a sign-in is
   saved only over the generation it was read at.
 - **An activity line without an end is a call that left,** so the next start says nobody knows what
-  became of it. Never save one while the person is still being asked.
+  became of it. Never save one while the person is still being asked. Only the call writes its line,
+  never what closes its question: that can come before the call's end or long after it, when the
+  person has already cleared the line. A question Zeke quit on before its line was written gets one at
+  the next start, so clearing, or disconnecting the app, notes which questions must stay without.
+- **Activity keeps the tool's name and one of Zeke's own reasons for a failure, nothing else**
+  ([connectionActivity.ts](../../apps/desktop/src/connectionActivity.ts)). What an agent sent, what
+  the app answered and the links in it can each hold a secret, and no rule can tell which do.
+- **Nothing opens a closed workspace's store to delete old activity:** it goes as that workspace
+  opens, and each hour in one that is open.
 - **Scope-owned private library:** Library files, originals, versions, and search entries belong to
   the scope rather than individual chats ([studioLibraryOps.ts](../../apps/desktop/src/main/studio/store/studioLibraryOps.ts)).
   Deleting a chat removes transient chat history and clears the source link while preserving library
@@ -658,13 +666,18 @@
   are not shown to the runner, which could otherwise answer them. A yes covers only what it was given
   for, and ends with the sign-in it was given for (`signInId`), as the next one may be to another
   account. A thread that an agent started has no app and no wider mode than the thread it came
-  from, or starting one would be a way around a no.
+  from, or starting one would be a way around a no. So every save in Studio's store that moves a
+  thread, narrows its mode or deletes one must call `onThreadLimitsChanged`, or a call checked just
+  before it still leaves.
+- **Full access does not cover connected apps until the person says so**, once per account and
+  workspace: threads had Full access before apps could be connected, so what was agreed to then was
+  only this computer. Turning Full access on must never set `fullAccessMayUseApps`, and
+  neither may a general save of Studio's settings. Only `letFullAccessUseApps` does, both ways, as
+  calls under way must hear of it: a yes lets go what waits, and taking it back stops what was
+  checked but has not left.
 - **A call that may have left for an app is never repeated by Zeke, nor called failed.** The app may
   have done it, so without an answer its outcome is unknown. Agents repeat calls they lost patience
   with, and such a repeat must not become a second change.
-- **Full access does not cover connected apps until the person says so**, once per account and
-  workspace: threads had Full access before apps could be connected, so what was agreed to then was
-  only this computer. Turning Full access on must never set `fullAccessMayUseApps`.
 - **In Antigravity and OpenCode that server has a new name each run, without a `_`**
   ([runGateway.ts](../../apps/desktop/src/runner/adapters/runGateway.ts)). Both write a tool as
   `<server>_<tool>`, and there a server of the person's called `zeke` could spell `zeke_gateway_…`.

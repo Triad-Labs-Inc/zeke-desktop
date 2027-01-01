@@ -9,8 +9,13 @@ import {
   type StudioApproval,
   type StudioScope,
 } from "@zeke/shared";
-import { Deferred, Effect, Fiber, Schema } from "effect";
+import { Deferred, Effect, Fiber, FiberSet, Schema } from "effect";
 import { createHash, randomUUID } from "node:crypto";
+import {
+  type ConnectionFailure,
+  detailsOfFailure,
+  failureOfRefusal,
+} from "../../connectionActivity.ts";
 import {
   connectionApprovalOf,
   connectionApprovalRecord,
@@ -25,6 +30,7 @@ import type {
 import {
   StudioInvalidTransitionError,
   type StudioStoreError,
+  type StudioStoreService,
 } from "../studio/store/StudioStore.ts";
 import { callKeyOf } from "../studio/studioCallKey.ts";
 import {
@@ -38,6 +44,7 @@ import {
   refuse,
   runIsOver,
 } from "./connectionChecks.ts";
+import { failureOfAnswer } from "./connectionActivity.ts";
 import type { ConnectionPorts, PortError, UpstreamAnswer } from "./connectionPorts.ts";
 import { isStillOffered } from "./connectionTools.ts";
 import { nextMoment } from "./keptTools.ts";
@@ -56,7 +63,8 @@ import { nextMoment } from "./keptTools.ts";
  */
 
 export interface ConnectionCallsDeps
-  extends Omit<ConnectionChecksDeps, "directory" | "upstream">, ConnectionPorts {
+  extends Omit<ConnectionChecksDeps, "directory" | "store" | "upstream">, ConnectionPorts {
+  readonly store: ConnectionChecksDeps["store"] & Pick<StudioStoreService, "onThreadLimitsChanged">;
   readonly supervisor: Pick<
     RunnerSupervisorService,
     "decideApproval" | "tellConnectionCatalogChanged"
@@ -82,6 +90,11 @@ export interface ConnectionCalls extends ConnectionCallHandler {
    * longer let through, and has the agents at work ask for their tools again.
    */
   readonly changed: (accountId: string) => Effect.Effect<void>;
+  /**
+   * From this very step on, no call leaves that was checked before it: each is checked again. Part
+   * of `changed`, and apart for a save that other work follows before `changed` can run.
+   */
+  readonly voidChecks: () => void;
   /** "Allow this for the thread": a yes to the open question, and to the same tool from now on. */
   readonly allowForThread: (
     scope: StudioScope,
@@ -194,13 +207,18 @@ const summaryOf = ({ app, tool }: CalledTool): string =>
       ? `The agent wants to change something in ${app.name}.`
       : `The agent wants to delete something in ${app.name}.`;
 
+interface OpenQuestion {
+  readonly approvalId: string;
+  readonly called: CalledTool;
+}
+
 interface OpenCall {
   readonly key: string;
   readonly caller: ConnectionCaller;
   readonly agentToolName: string;
   readonly done: Deferred.Deferred<ConnectionToolResponse>;
   fiber: Fiber.Fiber<void> | undefined;
-  question: { readonly approvalId: string; readonly called: CalledTool } | undefined;
+  question: OpenQuestion | undefined;
   /** Why its question was taken back, when a change did that. */
   refusal: ConnectionRefusal | undefined;
   waiting: number;
@@ -241,12 +259,15 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
     const checks = makeConnectionChecks(deps);
     const callTimeoutMillis = deps.callTimeoutMillis ?? defaultCallTimeoutMillis;
 
-    const saveActivity = (work: Effect.Effect<unknown, PortError>) =>
+    /** Whether it is known to be saved: one that took too long may be, too. */
+    const saveActivity = (work: Effect.Effect<unknown, PortError>): Effect.Effect<boolean> =>
       checks.inTime(work).pipe(
+        Effect.as(true),
         Effect.catch((error) =>
-          Effect.logWarning(`A connected app's activity was not saved: ${error["_tag"]}`),
+          Effect.logWarning(`A connected app's activity was not saved: ${error["_tag"]}`).pipe(
+            Effect.as(false),
+          ),
         ),
-        Effect.asVoid,
       );
 
     /**
@@ -325,17 +346,24 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       const { scope, runId, chatId } = caller;
       let activityId = randomUUID();
       let startedAt = nowIso();
-      let isRecorded = false;
+      /** Its line in the activity; `maybe` when saving it began and nobody knows that it worked. */
+      let line: "none" | "maybe" | "saved" = "none";
       let called: CalledTool | undefined;
-      let asked: { readonly approvalId: string; readonly called: CalledTool } | undefined;
+      let asked: OpenQuestion | undefined;
       let isApproved = false;
       let timesHeldBack = 0;
       let checksLeft = maxChecks;
       let since = nextMoment();
+      let failure: ConnectionFailure | null = null;
+
+      /** An end that was broken off can be followed by another, which has no reason to give. */
+      const detailsOf = (outcome: ConnectionActivityOutcome) =>
+        detailsOfFailure(outcome === "failed" ? failure : null);
 
       const record = (outcome: ConnectionActivityOutcome, finishedAt: string | null) => {
         if (called === undefined) return Effect.void;
         const { app, tool, provider } = called;
+        if (line === "none") line = "maybe";
         return saveActivity(
           activity.recordConnectionActivity(
             scope,
@@ -347,7 +375,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
               title: tool.title,
               group: tool.group,
               outcome,
-              details: [],
+              details: detailsOf(outcome),
               link: null,
               provider,
               chatId,
@@ -358,21 +386,31 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
             },
             args,
           ),
+        ).pipe(
+          Effect.map((isSaved) => {
+            if (isSaved) line = "saved";
+          }),
         );
       };
 
       const end = (outcome: ConnectionActivityOutcome, answer: UpstreamAnswer | null = null) =>
-        Effect.suspend(() =>
-          isRecorded
-            ? saveActivity(
-                activity.finishConnectionActivity(
-                  scope,
-                  { activityId, outcome, finishedAt: nowIso() },
-                  answer,
-                ),
-              )
-            : record(outcome, nowIso()),
-        );
+        Effect.suspend((): Effect.Effect<unknown> => {
+          const finishedAt = nowIso();
+          if (answer !== null && outcome === "failed") failure = failureOfAnswer(answer);
+          if (line === "none") return record(outcome, finishedAt);
+          const finishLine = saveActivity(
+            activity.finishConnectionActivity(
+              scope,
+              { activityId, outcome, finishedAt, details: detailsOf(outcome) },
+              answer,
+            ),
+          );
+          // Saving one that is there changes nothing. One known to be saved may be gone by now with
+          // its connection, and must not come back.
+          return line === "saved"
+            ? finishLine
+            : record(outcome, finishedAt).pipe(Effect.andThen(finishLine));
+        });
 
       const ask = (about: CalledTool, needsFullAccessConsent: boolean) => {
         const { app, tool } = about;
@@ -473,7 +511,10 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       };
 
       const turnDown = (refusal: ConnectionRefusal) =>
-        end(refusal.error === "not_allowed" ? "blocked" : "failed").pipe(Effect.as(refusal));
+        Effect.suspend(() => {
+          failure = failureOfRefusal(refusal.error);
+          return end(refusal.error === "not_allowed" ? "blocked" : "failed");
+        }).pipe(Effect.as(refusal));
 
       const carryOut = Effect.gen(function* () {
         const kept = missed.get(runId)?.get(call.key);
@@ -506,10 +547,13 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
             return toolChanged;
           }
           if (decision.kind === "ask" && !isApproved) {
-            if (isRecorded) {
-              // Nothing left yet, and a line that is there can't take the question's ID any more.
+            if (line !== "none" || asked !== undefined) {
+              // Nothing left yet, and the line can't take the next question's ID any more. One that
+              // was let go needs its own: the next start takes a yes without a line for a call that
+              // may have left.
               yield* end("expired");
-              isRecorded = false;
+              asked = undefined;
+              line = "none";
               activityId = randomUUID();
               startedAt = nowIso();
             }
@@ -534,10 +578,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
               refuse("expired", "The question closed without an answer. Nothing was done.")
             );
           }
-          if (!isRecorded) {
-            yield* record(isApproved ? "approved" : "allowed", null);
-            isRecorded = true;
-          }
+          if (line === "none") yield* record(isApproved ? "approved" : "allowed", null);
           const answer = yield* send(checked, checkedAt);
           if (answer !== undefined) {
             yield* end(outcomeOf(answer), answer);
@@ -564,7 +605,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
             ? Effect.sync(() => finish(call, exit.value))
             : Effect.suspend(() => {
                 if (call.sent !== undefined) return end("unknown");
-                return isRecorded || asked !== undefined ? end("expired") : Effect.void;
+                return line !== "none" || asked !== undefined ? end("expired") : Effect.void;
               }).pipe(Effect.ensuring(Effect.sync(() => finish(call, brokenOff())))),
         ),
         Effect.asVoid,
@@ -685,9 +726,13 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         );
       });
 
+    const voidChecks = () => {
+      changes += 1;
+    };
+
     const changed = (accountId: string) =>
       Effect.suspend(() => {
-        changes += 1;
+        voidChecks();
         if (isClosed) return Effect.void;
         const lookAtQuestions = Effect.forEach(
           Array.from(working).filter(({ caller }) => caller.scope.accountId === accountId),
@@ -769,7 +814,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
                 Effect.gen(function* () {
                   const { question, caller } = each;
                   if (question === undefined) return;
-                  const now = yield* checks.recheck(caller, each.agentToolName);
+                  const now = yield* recheck(each);
                   if (
                     now.kind !== "cleared" ||
                     now.decision.kind === "ask" ||
@@ -785,7 +830,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
                     decisionNote: connectionLetGo,
                     isLetGo: true,
                   });
-                }).pipe(Effect.ignore),
+                }).pipe(Effect.ignore, logDefect),
               { discard: true, concurrency: "unbounded" },
             ),
           ),
@@ -801,6 +846,20 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       );
 
     yield* directory.changes(({ accountId }) => changed(accountId));
+    const runFork = yield* FiberSet.makeRuntime<never, void, never>();
+    yield* deps.store.onThreadLimitsChanged((scope) => {
+      voidChecks();
+      // Not within the save, which may hold Studio's scope lock: this can wait for the keychain.
+      runFork(
+        Effect.yieldNow.pipe(
+          Effect.andThen(
+            Effect.suspend(() =>
+              deps.isScopeOpen(scope) ? changed(scope.accountId) : Effect.void,
+            ),
+          ),
+        ),
+      );
+    });
 
     const calls: ConnectionCalls = {
       checks,
@@ -830,6 +889,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       changed,
       allowForThread,
       goAhead,
+      voidChecks,
       closeScope: (scope) => endAll(({ caller }) => sameStudioScope(caller.scope, scope)),
       close: Effect.suspend(() => {
         isClosed = true;
