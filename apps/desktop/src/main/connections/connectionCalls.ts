@@ -132,6 +132,17 @@ const lostAnswer = ({ app, tool }: CalledTool): ConnectionRefusal =>
       : `${app.name} didn't answer, so this may or may not have happened. Look in ${app.name} whether it did before you try again, or it could happen twice. If you can't tell, ask the person.`,
   );
 
+/** For the same call with another tool or sign-in, which the answer there is says nothing about. */
+const earlierCall = ({ app, tool }: CalledTool, isUnderWay: boolean): ConnectionRefusal =>
+  refuse(
+    "outcome_unknown",
+    `An identical call was sent before this tool, or the sign-in to ${app.name}, changed. ${
+      mayRetryConnectionCall(tool.group)
+        ? "This only looks something up, so you can call it again."
+        : `It ${isUnderWay ? "is still under way and " : ""}may have happened. Look in ${app.name} whether it did before you repeat it, or it could happen twice. If you can't tell, ask the person.`
+    }`,
+  );
+
 const responseTo = (answer: UpstreamAnswer, called: CalledTool): ConnectionToolResponse => {
   const { name } = called.app;
   if (answer.kind === "lost") return lostAnswer(called);
@@ -179,9 +190,8 @@ interface OpenCall {
   sent: CalledTool | undefined;
   isRunOver: boolean;
   answer: ConnectionToolResponse | undefined;
+  /** Somebody had its answer, or was told that nobody knows it. The next one like it is a new call. */
   isDelivered: boolean;
-  /** The same call was made anew, with another tool or sign-in, so its answer is of no use. */
-  isReplaced: boolean;
 }
 
 /** An answer nobody was there for, and the tool it is from. */
@@ -221,8 +231,12 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         Effect.asVoid,
       );
 
-    /** The ones that can be joined. A call that is being given up is no longer here. */
+    /**
+     * The ones that can be joined, also one that is finished while nobody has had its answer. A
+     * call that is being given up is no longer here.
+     */
     const openCalls = new Map<string, OpenCall>();
+    /** Until each is finished and nobody waits for it. */
     const working = new Set<OpenCall>();
     /** Answers nobody was there for, by run and then by call. */
     const missed = new Map<string, Map<string, MissedAnswer>>();
@@ -230,14 +244,22 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
     let changes = 0;
     let isClosed = false;
 
+    /** Whether to make the call again, as nobody had its answer, could do the same thing twice. */
+    const isOwed = ({ answer, sent, isDelivered }: OpenCall) =>
+      answer !== undefined &&
+      sent !== undefined &&
+      !isDelivered &&
+      // A lookup whose answer got lost can simply be made again.
+      (answer.ok || !mayRetryConnectionCall(sent.tool.group));
+
     const keepIfMissed = (call: OpenCall) => {
       const { answer, caller, key, sent } = call;
       if (answer === undefined || sent === undefined) return;
-      if (call.isDelivered || call.isReplaced || call.isRunOver || call.waiting > 0) return;
-      // A lookup whose answer got lost can simply be made again.
-      if (!answer.ok && mayRetryConnectionCall(sent.tool.group)) return;
+      if (!isOwed(call) || call.isRunOver || call.waiting > 0) return;
       const ofRun = missed.get(caller.runId) ?? new Map<string, MissedAnswer>();
       missed.set(caller.runId, ofRun);
+      // The one that was to hand it over has nothing newer to say.
+      if (ofRun.has(key)) return;
       ofRun.set(key, {
         called: sent,
         answer:
@@ -249,11 +271,23 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       });
     };
 
+    const canBeJoined = (call: OpenCall) =>
+      !call.isDelivered && (call.answer === undefined || (isOwed(call) && call.waiting > 0));
+
+    const release = (call: OpenCall) => {
+      if (openCalls.get(call.key) === call) openCalls.delete(call.key);
+    };
+
+    /** In one step with what ends the call, or with one less who waits: its answer is never lost between. */
+    const settle = (call: OpenCall) => {
+      keepIfMissed(call);
+      if (!canBeJoined(call)) release(call);
+      if (call.answer !== undefined && call.waiting === 0) working.delete(call);
+    };
+
     const finish = (call: OpenCall, answer: ConnectionToolResponse) => {
       call.answer = answer;
-      working.delete(call);
-      if (openCalls.get(call.key) === call) openCalls.delete(call.key);
-      keepIfMissed(call);
+      settle(call);
       Deferred.doneUnsafe(call.done, Effect.succeed(answer));
     };
 
@@ -373,8 +407,9 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         Effect.promise(async (signal): Promise<UpstreamAnswer | undefined> => {
           let isHeldBack = false;
           const mayLeave = () => {
-            // One that goes out again, as with a new token, may have nobody left who wants it.
-            const isWanted = call.sent === undefined || call.waiting > 0;
+            // One that goes out again, as with a new token, may have nobody left who wants it, or a
+            // newer one beside it.
+            const isWanted = !call.isDelivered && (call.sent === undefined || call.waiting > 0);
             isHeldBack = signal.aborted || checkedAt !== changes || isOver() || !isWanted;
             if (!isHeldBack) call.sent = about;
             return !isHeldBack;
@@ -394,7 +429,8 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
             );
             if (answer.kind !== "not_sent") return answer;
             call.sent = undefined;
-            if (!isHeldBack || timesHeldBack === maxTimesHeldBack) return answer;
+            if (!isHeldBack || call.isDelivered || timesHeldBack === maxTimesHeldBack)
+              return answer;
             timesHeldBack += 1;
             return undefined;
           } catch {
@@ -424,12 +460,9 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
             called = now.called;
             return yield* turnDown(now.refusal);
           }
-          missed.get(runId)?.delete(call.key);
-          if (isSameTool(now, kept.called)) {
-            // Kept once more if nobody is there for it again.
-            call.sent = kept.called;
-            return kept.answer;
-          }
+          // It stays until somebody is there for this.
+          call.sent = kept.called;
+          return isSameTool(now, kept.called) ? kept.answer : earlierCall(kept.called, false);
         }
         while (true) {
           if (isOver()) {
@@ -512,7 +545,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
 
     const giveUp = (call: OpenCall) =>
       Effect.suspend(() => {
-        if (openCalls.get(call.key) === call) openCalls.delete(call.key);
+        release(call);
         return call.fiber === undefined ? Effect.void : Fiber.interrupt(call.fiber);
       });
 
@@ -523,14 +556,19 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         if (call.waiting === 0 && call.answer === undefined && call.sent === undefined) {
           return giveUp(call);
         }
-        keepIfMissed(call);
+        settle(call);
         return Effect.void;
       });
 
     const deliver = (call: OpenCall) =>
       Effect.sync(() => {
         call.waiting -= 1;
+        // One that was handed over before says nothing about what was kept since.
+        if (!call.isDelivered && call.sent !== undefined) {
+          missed.get(call.caller.runId)?.delete(call.key);
+        }
         call.isDelivered = true;
+        settle(call);
       });
 
     /** For an uninterruptible region, where nobody can leave without being counted. */
@@ -543,12 +581,11 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         return restore(Deferred.await(call.done));
       }).pipe(Effect.onExit((exit) => (exit["_tag"] === "Success" ? deliver(call) : leave(call))));
 
-    /** `undefined` when this would now be another call: of a changed tool, or with another sign-in. */
+    /** Never makes the call again: while nobody had the answer, that could do the same thing twice. */
     const joinSent = (
       joined: OpenCall,
-      sent: CalledTool,
       restore: <A>(effect: Effect.Effect<A>) => Effect.Effect<A>,
-    ): Effect.Effect<ConnectionToolResponse | undefined> => {
+    ): Effect.Effect<ConnectionToolResponse> => {
       let isLetIn = false;
       // Counted from the start, or its answer would be kept for the next one as well.
       joined.waiting += 1;
@@ -556,9 +593,14 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         recheck(joined).pipe(
           Effect.flatMap((now) => {
             if (now.kind === "refused") return Effect.succeed(now.refusal);
-            if (!isSameTool(now, sent)) return Effect.succeed(undefined);
-            isLetIn = true;
-            return Deferred.await(joined.done);
+            const { answer, sent } = joined;
+            if (sent === undefined || isSameTool(now, sent)) {
+              isLetIn = true;
+              return Deferred.await(joined.done);
+            }
+            // A change that is still on its way goes on counting, or it could be made beside itself.
+            isLetIn = answer !== undefined || mayRetryConnectionCall(sent.tool.group);
+            return Effect.succeed(earlierCall(sent, answer === undefined));
           }),
         ),
       ).pipe(
@@ -589,17 +631,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
           );
         }
         const underWay = openCalls.get(key);
-        if (underWay?.sent !== undefined) {
-          return joinSent(underWay, underWay.sent, restore).pipe(
-            Effect.flatMap((answer) => {
-              if (answer !== undefined) return Effect.succeed(answer);
-              if (openCalls.get(key) === underWay) openCalls.delete(key);
-              underWay.isReplaced = true;
-              // Within this region nothing could interrupt it, as it would restore the region.
-              return restore(call(caller, agentToolName, args));
-            }),
-          );
-        }
+        if (underWay?.sent !== undefined) return joinSent(underWay, restore);
         if (underWay !== undefined) return waitFor(underWay, restore);
         const opened: OpenCall = {
           key,
@@ -614,7 +646,6 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
           isRunOver: false,
           answer: undefined,
           isDelivered: false,
-          isReplaced: false,
         };
         openCalls.set(key, opened);
         working.add(opened);

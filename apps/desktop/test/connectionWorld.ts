@@ -104,6 +104,8 @@ interface SentCall {
   readonly signal: AbortSignal;
   readonly answer: (answer: UpstreamAnswer) => void;
   readonly breakOff: () => void;
+  /** Whether it may go out once more, as with a new token. */
+  readonly mayLeaveAgain: () => boolean;
 }
 
 export const answered = (text: string): UpstreamAnswer => ({
@@ -216,6 +218,7 @@ export const makeOutside = () => {
             signal,
             answer: resolve,
             breakOff: () => reject(new Error("broken off")),
+            mayLeaveAgain: mayLeave,
           };
           state.sent.push(sent);
           if (state.reply !== undefined) resolve(state.reply(sent));

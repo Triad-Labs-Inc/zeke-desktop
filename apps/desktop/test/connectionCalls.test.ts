@@ -1236,6 +1236,155 @@ describe("answers that get lost", () => {
       expect(world.state.sent).toHaveLength(2);
     }));
 
+  it("hands an answer that came while the next one was checked to all who ask until then", () => {
+    let checking: Promise<void> | undefined;
+    return inWorld(
+      async (world) => {
+        allowWrites(world);
+        const run = await world.startRun();
+        const create = (signal?: AbortSignal) =>
+          run.call("linear_create", { title: "Trip" }, signal);
+        const leaving = new AbortController();
+        const first = create(leaving.signal);
+        await waitFor(() => world.state.sent.length === 1);
+        const look = Promise.withResolvers<void>();
+        checking = look.promise;
+        const second = create();
+        await pause();
+        leaving.abort();
+        await expect(first).rejects.toThrow("call_cancelled");
+        world.state.sent[0]?.answer(answered("made"));
+        await allEnded(world);
+        const third = create();
+        await pause();
+        world.state.reply = () => answered("made again");
+        checking = undefined;
+        look.resolve();
+        expect(await second).toMatchObject({ content: [{ text: "made" }] });
+        expect(await third).toMatchObject({ content: [{ text: "made" }] });
+        expect(world.state.sent).toHaveLength(1);
+        // It was handed over, so this is a new one.
+        expect(await create()).toMatchObject({ content: [{ text: "made again" }] });
+        expect(world.state.sent).toHaveLength(2);
+      },
+      {
+        overrideStore: (real) => ({
+          getChat: (...of) =>
+            Effect.promise(async () => checking).pipe(Effect.andThen(real.getChat(...of))),
+        }),
+      },
+    );
+  });
+
+  it.each(["under way", "finished"] as const)(
+    "tells of a call with another sign-in that is %s, and makes or asks nothing",
+    (state) =>
+      inWorld(async (world) => {
+        allowWrites(world);
+        const run = await world.startRun();
+        const create = () => run.call("linear_create", { title: "Trip" });
+        const sent = await leaveOne(world, run, "linear_create");
+        if (state === "finished") {
+          sent?.answer(answered("made"));
+          await allEnded(world);
+        }
+        world.state.reply = () => answered("made again");
+        await world.change("linear", { signInId: "second", rules: withRules({ write: "ask" }) });
+        const told = await create();
+        expect(told).toMatchObject(refused("outcome_unknown"));
+        expect(JSON.stringify(told)).toContain("before you repeat it");
+        await world.questions(run.run.runId, 0);
+        sent?.answer(answered("made"));
+        await allEnded(world);
+        expect(world.state.sent).toHaveLength(1);
+        expect(world.outcomes()).toEqual(["allowed"]);
+
+        await world.change("linear", { rules: withRules({ write: "allow" }) });
+        // What was not over when that was said is told of once more.
+        const toldLast = state === "under way" ? await create() : told;
+        expect(toldLast).toMatchObject(refused("outcome_unknown"));
+        expect(world.state.sent).toHaveLength(1);
+        // It was told, so this is a new one.
+        expect(await create()).toMatchObject({ content: [{ text: "made again" }] });
+        expect(world.state.sent.map(({ signInId }) => signInId)).toEqual(["first", "second"]);
+      }),
+  );
+
+  it("makes no change twice when the sign-in changes back while the same call comes again", () =>
+    inWorld(async (world) => {
+      allowWrites(world);
+      const run = await world.startRun();
+      const create = () => run.call("linear_create", { title: "Trip" });
+      const first = create();
+      await waitFor(() => world.state.sent.length === 1);
+      world.state.reply = () => answered("made again");
+      await world.change("linear", { signInId: "second" });
+      const told = await create();
+      expect(told).toMatchObject(refused("outcome_unknown"));
+      expect(JSON.stringify(told)).toContain("still under way");
+      await world.change("linear", { signInId: "first" });
+      const third = create();
+      await pause();
+      world.state.sent[0]?.answer(answered("made"));
+      expect(await first).toMatchObject({ content: [{ text: "made" }] });
+      expect(await third).toMatchObject({ content: [{ text: "made" }] });
+      expect(world.state.sent).toHaveLength(1);
+    }));
+
+  it("makes no change twice when the sign-in changes several times and back", () => {
+    let checking: Promise<void> | undefined;
+    return inWorld(
+      async (world) => {
+        allowWrites(world);
+        const run = await world.startRun();
+        const create = (signal?: AbortSignal) =>
+          run.call("linear_create", { title: "Trip" }, signal);
+        const first = create();
+        await waitFor(() => world.state.sent.length === 1);
+        world.state.reply = () => answered("made again");
+        // Nobody is told anything, so the first one still counts after each of these.
+        for (const signInId of ["second", "third"]) {
+          const look = Promise.withResolvers<void>();
+          checking = look.promise;
+          await world.change("linear", { signInId });
+          const leaving = new AbortController();
+          const cancelled = create(leaving.signal);
+          await pause();
+          leaving.abort();
+          await expect(cancelled).rejects.toThrow("call_cancelled");
+          checking = undefined;
+          look.resolve();
+        }
+        expect(await create()).toMatchObject(refused("outcome_unknown"));
+        await world.change("linear", { signInId: "first" });
+        world.state.sent[0]?.answer(answered("made"));
+        expect(await first).toMatchObject({ content: [{ text: "made" }] });
+        expect(world.state.sent).toHaveLength(1);
+      },
+      {
+        overrideStore: (real) => ({
+          getChat: (...of) =>
+            Effect.promise(async () => checking).pipe(Effect.andThen(real.getChat(...of))),
+        }),
+      },
+    );
+  });
+
+  it("sends no lookup once more after its caller was told to make it again", () =>
+    inWorld(async (world) => {
+      const run = await world.startRun();
+      const find = () => run.call("linear_find");
+      const first = find();
+      await waitFor(() => world.state.sent.length === 1);
+      await world.change("linear", { signInId: "second" });
+      expect(await find()).toMatchObject(refused("outcome_unknown"));
+      const [sent] = world.state.sent;
+      expect(sent?.mayLeaveAgain()).toBe(false);
+      sent?.answer({ kind: "not_sent", error: "unavailable" });
+      expect(await first).toMatchObject(refused("unavailable"));
+      expect(world.state.sent).toHaveLength(1);
+    }));
+
   it("gives a missed answer only to who may still use the tool, and never makes the change twice", () =>
     inWorld(async (world) => {
       allowWrites(world);
@@ -1252,19 +1401,6 @@ describe("answers that get lost", () => {
       await world.change("linear", { rules: withRules({ write: "ask" }), accountLabel: "ana" });
       expect(await again()).toMatchObject({ content: [{ text: "made" }] });
       expect(world.state.sent).toHaveLength(1);
-    }));
-
-  it("gives no answer of one sign-in for another", () =>
-    inWorld(async (world) => {
-      allowWrites(world);
-      const run = await world.startRun();
-      (await leaveOne(world, run, "linear_create"))?.answer(answered("made"));
-      await allEnded(world);
-      await world.change("linear", { signInId: "second" });
-      world.state.reply = () => answered("made there");
-      expect(await run.call("linear_create", { title: "Trip" })).toMatchObject({
-        content: [{ text: "made there" }],
-      });
     }));
 
   it.each([
@@ -1311,38 +1447,19 @@ describe("answers that get lost", () => {
       expect(world.state.sent).toHaveLength(1);
     }));
 
-  it("makes a call of its own with another sign-in, though the same one is under way", () =>
+  it("tells of an earlier lookup with another sign-in, which can be made again", () =>
     inWorld(async (world) => {
-      allowWrites(world);
       const run = await world.startRun();
-      const create = () => run.call("linear_create", { title: "Trip" });
-      const first = create();
+      const first = run.call("linear_find");
       await waitFor(() => world.state.sent.length === 1);
       await world.change("linear", { signInId: "second" });
-      const second = create();
-      await waitFor(() => world.state.sent.length === 2);
-      expect(world.state.sent.map(({ signInId }) => signInId)).toEqual(["first", "second"]);
-      world.state.sent[1]?.answer(answered("there"));
-      expect(await second).toMatchObject({ content: [{ text: "there" }] });
+      const told = await run.call("linear_find");
+      expect(told).toMatchObject(refused("outcome_unknown"));
+      expect(JSON.stringify(told)).toContain("you can call it again");
+      world.state.reply = () => answered("there");
+      expect(await run.call("linear_find")).toMatchObject({ content: [{ text: "there" }] });
       world.state.sent[0]?.answer(answered("here"));
       expect(await first).toMatchObject({ content: [{ text: "here" }] });
-    }));
-
-  it("can cancel the call it makes when it could not join the one under way", () =>
-    inWorld(async (world) => {
-      allowWrites(world);
-      const run = await world.startRun();
-      const first = run.call("linear_create", { title: "Trip" });
-      await waitFor(() => world.state.sent.length === 1);
-      await world.change("linear", { signInId: "second", rules: withRules({ write: "ask" }) });
-      const leaving = new AbortController();
-      const { response } = await askOne(world, run, leaving.signal);
-      leaving.abort();
-      await expect(response).rejects.toThrow("call_cancelled");
-      await world.questions(run.run.runId, 0);
-      world.state.sent[0]?.answer(answered("here"));
-      expect(await first).toMatchObject({ content: [{ text: "here" }] });
-      expect(world.state.sent).toHaveLength(1);
     }));
 
   it("joins no call by a look that a change made old", () =>
@@ -1351,34 +1468,34 @@ describe("answers that get lost", () => {
         allowWrites(world);
         const run = await world.startRun();
         const create = () => run.call("linear_create", { title: "Trip" });
-        void create();
+        const first = create();
         await waitFor(() => world.state.sent.length === 1);
         world.state.stuckChat = run.chatId;
         const second = create();
         await pause();
         world.state.stuckChat = undefined;
         await world.change("linear", { signInId: "second" });
-        await waitFor(() => world.state.sent.length === 2);
+        expect(await second).toMatchObject(refused("outcome_unknown"));
         world.state.sent[0]?.answer(answered("here"));
-        world.state.sent[1]?.answer(answered("there"));
-        expect(await second).toMatchObject({ content: [{ text: "there" }] });
+        expect(await first).toMatchObject({ content: [{ text: "here" }] });
       },
       { portTimeoutMillis: 300 },
     ));
 
-  it("keeps the newer answer when the call it replaced ends after it", () =>
+  it("keeps the newer answer when the lookup before it ends after it", () =>
     inWorld(async (world) => {
-      allowWrites(world);
       const run = await world.startRun();
-      const first = await leaveOne(world, run, "linear_create");
+      const find = () => run.call("linear_find", { title: "Trip" });
+      const first = find();
+      await waitFor(() => world.state.sent.length === 1);
       await world.change("linear", { signInId: "second" });
-      (await leaveOne(world, run, "linear_create"))?.answer(answered("there"));
+      expect(await find()).toMatchObject(refused("outcome_unknown"));
+      (await leaveOne(world, run, "linear_find"))?.answer(answered("there"));
       await pause();
-      first?.answer(answered("here"));
+      world.state.sent[0]?.answer(answered("here"));
+      expect(await first).toMatchObject({ content: [{ text: "here" }] });
       await allEnded(world);
-      expect(await run.call("linear_create", { title: "Trip" })).toMatchObject({
-        content: [{ text: "there" }],
-      });
+      expect(await find()).toMatchObject({ content: [{ text: "there" }] });
       expect(world.state.sent).toHaveLength(2);
     }));
 
