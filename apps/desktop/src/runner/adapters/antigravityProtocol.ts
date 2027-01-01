@@ -25,6 +25,7 @@ import {
   studioClientVersion,
 } from "./adapterUtils.ts";
 import type { CliExecResult, ProviderCliAuthStatus } from "./cliDiscovery.ts";
+import { withPlainServerName } from "./documentOpsTools.ts";
 import type { JsonRpcNotification } from "./jsonRpcTransport.ts";
 import {
   buildModelOptionDescriptor,
@@ -1050,6 +1051,8 @@ export const handleAcpNotification = (
   input: Pick<AdapterRunInput, "emitter">,
   notification: JsonRpcNotification,
   trackedTools: Map<string, TrackedAcpToolCall>,
+  /** What this run's own tool server is registered as. */
+  serverName: string,
 ): void => {
   if (notification.method !== "session/update" || !isRecord(notification.params)) {
     return;
@@ -1147,13 +1150,13 @@ export const handleAcpNotification = (
       {
         id,
         kind,
-        title,
+        title: withPlainServerName(title, serverName),
         detail: mergedDetail,
         status,
         startedAt,
         finishedAt: status !== "running" ? now : null,
       },
-      { name: title, input: update.rawInput },
+      { name: title, input: update.rawInput, serverName },
     );
   }
 };

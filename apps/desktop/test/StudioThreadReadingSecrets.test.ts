@@ -182,6 +182,7 @@ const harnesses: ReadonlyArray<readonly [StudioProvider, Harness]> = [
             },
           },
           new Map(),
+          "studio_documents_k3v9x2ab",
         );
       }
       for (const toolCall of [

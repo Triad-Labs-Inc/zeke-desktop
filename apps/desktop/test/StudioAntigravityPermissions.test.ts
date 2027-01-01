@@ -9,6 +9,7 @@ import {
   handleAcpPermissionRequest,
   isVerifiedStudioMcpCall,
 } from "../src/runner/adapters/antigravityPermissions.ts";
+import { uniqueMcpServerName } from "../src/runner/adapters/studioDocumentMcpHttp.ts";
 import type {
   AdapterApprovalOutcome,
   AdapterApprovalRequest,
@@ -20,6 +21,7 @@ import {
   makeReadyAntigravityDeps,
   makeStandardMockAcpServer,
   type MockAcpServer,
+  registeredServersIn,
 } from "./studioAntigravityTestHelpers.ts";
 import { cleanupTempDirs, makeTempDir, waitFor } from "./studioRunnerTestHelpers.ts";
 
@@ -679,11 +681,16 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Read-Only Folde
       const responses = new Map<number, Record<string, unknown>>();
       const promptReady = deferred();
       const srvRef: { current?: MockAcpServer } = {};
+      let server = "";
       const adapter = makeAntigravityAdapter({
         discoveryDeps: makeReadyAntigravityDeps(),
         spawnAcp: async () => {
           const srv = makeStandardMockAcpServer({
             sessionId: opts.sessionId,
+            onMethod: (msg) => {
+              server = registeredServersIn(msg)[0]?.name ?? server;
+              return false;
+            },
             onResponse: (id, msg) => responses.set(id, msg),
             onPrompt: () => promptReady.resolve(),
           });
@@ -726,11 +733,12 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Read-Only Folde
         await handle.done;
         adapter.dispose?.();
       };
-      return { responses, sendPerm, close };
+      return { responses, sendPerm, close, server };
     };
 
-    // 1. Active `studio_documents` loopback MCP server: all 4 canonical tools auto-approve via `allow_once`;
-    //    foreign servers, bare titles, unknown tools, and spoofed kinds still prompt (never auto-approve).
+    // 1. Active loopback MCP server: all 4 canonical tools auto-approve via `allow_once` by this run's
+    //    name for it; plain `studio_documents`, another run's name, foreign servers, bare titles,
+    //    unknown tools, and spoofed kinds still prompt (never auto-approve).
     const activePrompted: Array<AdapterApprovalRequest> = [];
     const active = await startPermSession({
       sessionId: "acp-mcp-1",
@@ -740,34 +748,36 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Read-Only Folde
         return { decision: "denied", decisionNote: null };
       },
     });
+    const { server } = active;
+    assert.match(server, /^studio_documents_[a-z0-9]{8}$/);
     try {
       active.sendPerm(501, {
         kind: "other",
-        title: "mcp(studio_documents/studio_document_read)",
+        title: `mcp(${server}/studio_document_read)`,
         rawInput: { fileId: "doc-1", page: 2, itemIds: ["a"] },
       });
       active.sendPerm(502, {
         kind: "tool",
-        title: "studio_documents/studio_document_patch",
+        title: `${server}/studio_document_patch`,
         rawInput: { fileId: "doc-1", expectedBaseVersionNumber: 1, ops: [] },
       });
       active.sendPerm(503, {
         kind: "other",
-        title: "mcp__studio_documents__studio_document_create",
+        title: `mcp__${server}__studio_document_create`,
         rawInput: { kind: "whiteboard", title: "Board", initialBody: { boardOps: [] } },
       });
       active.sendPerm(504, {
         kind: "read",
         title: "studio_document_export",
-        _meta: { mcpServer: "studio_documents", toolName: "studio_document_export" },
+        _meta: { mcpServer: server, toolName: "studio_document_export" },
         rawInput: { fileId: "doc-1", format: "pdf" },
       });
       // Allow-always-only option -> MUST cancel (never mint allow_always!).
-      active.sendPerm(505, { kind: "other", title: "mcp(studio_documents/studio_document_read)" }, [
+      active.sendPerm(505, { kind: "other", title: `mcp(${server}/studio_document_read)` }, [
         { optionId: "only-always", kind: "allow_always" },
       ]);
       // Fallback optionId matching when `kind` is omitted:
-      active.sendPerm(506, { kind: "other", title: "mcp(studio_documents/studio_document_read)" }, [
+      active.sendPerm(506, { kind: "other", title: `mcp(${server}/studio_document_read)` }, [
         { optionId: "allow_once" },
         { optionId: "reject_once" },
       ]);
@@ -777,21 +787,27 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Read-Only Folde
       active.sendPerm(511, { kind: "other", title: "studio_document_read" });
       active.sendPerm(512, {
         kind: "other",
-        title: "mcp(studio_documents/studio_document_delete)",
+        title: `mcp(${server}/studio_document_delete)`,
       });
       active.sendPerm(513, {
         kind: "other",
-        title: "mcp(studio_documents/studio_document_read)",
+        title: `mcp(${server}/studio_document_read)`,
         _meta: { mcpServer: "evil_server", toolName: "studio_document_read" },
       });
       active.sendPerm(514, {
         kind: "execute",
-        title: "mcp(studio_documents/studio_document_read)",
+        title: `mcp(${server}/studio_document_read)`,
         rawInput: { command: "rm -rf /tmp/x" },
       });
 
+      active.sendPerm(515, { kind: "other", title: "mcp(studio_documents/studio_document_read)" });
+      active.sendPerm(516, {
+        kind: "other",
+        title: "mcp(studio_documents_abcdefgh/studio_document_read)",
+      });
+
       await waitFor(() =>
-        [501, 502, 503, 504, 505, 506, 510, 511, 512, 513, 514].every((id) =>
+        [501, 502, 503, 504, 505, 506, 510, 511, 512, 513, 514, 515, 516].every((id) =>
           active.responses.has(id),
         ),
       );
@@ -806,8 +822,10 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Read-Only Folde
       assert.deepStrictEqual(active.responses.get(506)?.result, {
         outcome: { outcome: "selected", optionId: "allow_once" },
       });
-      assert.strictEqual(activePrompted.length, 5);
-      for (const promptedId of [510, 511, 512, 513, 514]) {
+      assert.strictEqual(activePrompted.length, 7);
+      // The person is never shown the random part of the name.
+      assert.notInclude(activePrompted.map(({ title }) => title).join(), server);
+      for (const promptedId of [510, 511, 512, 513, 514, 515, 516]) {
         assert.deepStrictEqual(active.responses.get(promptedId)?.result, {
           outcome: { outcome: "selected", optionId: "deny-1" },
         });
@@ -853,11 +871,12 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Read-Only Folde
     try {
       withoutAuto.sendPerm(530, {
         kind: "other",
-        title: "Run mcp_studio_documents_studio_document_create?",
+        title: `Run mcp_${withoutAuto.server}_studio_document_create?`,
         rawInput: { kind: "slides", title: "Deck" },
       });
       await waitFor(() => withoutAuto.responses.has(530));
       assert.lengthOf(fellBack, 1);
+      assert.strictEqual(fellBack[0]?.title, "Run mcp_studio_documents_studio_document_create?");
     } finally {
       await withoutAuto.close();
     }
@@ -912,10 +931,8 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Read-Only Folde
   });
 
   it("recognizes Studio's document tools by the titles agy 1.5.8+ sends, and nobody else's", () => {
-    const context = {
-      studioMcpActive: true,
-      registeredMcpServerName: "studio_documents",
-    };
+    const server = uniqueMcpServerName("studio_documents");
+    const context = { studioMcpActive: true, registeredMcpServerName: server };
     const documentOps: AdapterDocumentOpsBridge = {
       execute: stubDocOpsFail,
       create: stubDocOpsFail,
@@ -934,24 +951,24 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Read-Only Folde
       );
     const create = { kind: "slides", title: "Deck" };
     const proxied = (over: Record<string, unknown> = {}) => ({
-      ServerName: "studio_documents",
+      ServerName: server,
       ToolName: "studio_document_create",
       Arguments: create,
       ...over,
     });
 
-    assert.isTrue(verified("Run mcp_studio_documents_studio_document_create?", create));
-    assert.isTrue(verified("Run mcp_studio_documents_studio_document_create", create));
+    assert.isTrue(verified(`Run mcp_${server}_studio_document_create?`, create));
+    assert.isTrue(verified(`Run mcp_${server}_studio_document_create`, create));
     assert.isTrue(verified("MCP Tool studio_document_create?", proxied()));
 
     // A server named `studio` could spell this title too, so other modes still ask.
-    assert.isFalse(verified("Run mcp_studio_documents_studio_document_create?", create, false));
-    const flatName = { kind: "other", name: "mcp_studio_documents_studio_document_create" };
+    assert.isFalse(verified(`Run mcp_${server}_studio_document_create?`, create, false));
+    const flatName = { kind: "other", name: `mcp_${server}_studio_document_create` };
     assert.isFalse(isVerifiedStudioMcpCall({ toolCall: flatName }, { documentOps }, context));
     assert.isFalse(verified("Run mcp_other_studio_document_create?", create));
-    assert.isFalse(verified("Run mcp_studio_documents_delete_everything?", {}));
+    assert.isFalse(verified(`Run mcp_${server}_delete_everything?`, {}));
     assert.isFalse(
-      verified("Run mcp_studio_documents_studio_document_create?", { ...create, command: "rm" }),
+      verified(`Run mcp_${server}_studio_document_create?`, { ...create, command: "rm" }),
     );
     assert.isFalse(verified("MCP Tool studio_document_create", create));
     assert.isFalse(verified("MCP Tool studio_document_create", proxied({ ServerName: "other" })));
@@ -965,7 +982,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Read-Only Folde
     // The request agy 1.6.2 sent in a live run.
     const guideInput = {
       Arguments: { kind: "slides" },
-      ServerName: "studio_documents",
+      ServerName: server,
       ToolName: "studio_document_guide",
     };
     const live = (over: Record<string, unknown> = {}) =>
@@ -988,11 +1005,24 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Read-Only Folde
         context,
       );
     assert.isTrue(live());
+    for (const notOurs of ["studio_documents", uniqueMcpServerName("studio_documents")]) {
+      assert.isFalse(verified("MCP Tool studio_document_create", proxied({ ServerName: notOurs })));
+      for (const title of [
+        `mcp(${notOurs}/studio_document_create)`,
+        `mcp__${notOurs}__studio_document_create`,
+        `Run mcp_${notOurs}_studio_document_create?`,
+        `${notOurs}/studio_document_create`,
+        `${notOurs}:studio_document_create`,
+        `${notOurs}.studio_document_create`,
+      ]) {
+        assert.isFalse(verified(title, create), title);
+      }
+    }
     assert.isFalse(live({ name: "run_command" }));
     // Names that would only look like Studio's after being joined together.
     const spliced = {
       Arguments: {},
-      ServerName: "mcp(studio_documents",
+      ServerName: `mcp(${server}`,
       ToolName: "studio_document_read)",
     };
     assert.isFalse(
@@ -1000,7 +1030,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Read-Only Folde
     );
     assert.isFalse(live({ args: { ...guideInput, ServerName: "other" } }));
     assert.isFalse(live({ rawInput: { ...guideInput, CommandLine: "rm -rf ~" }, args: undefined }));
-    assert.isFalse(live({ title: "studio_documents/studio_document_guide" }));
+    assert.isFalse(live({ title: `${server}/studio_document_guide` }));
   });
 
   it("runs what it asks for in full access unasked, but never answers its questions", async () => {

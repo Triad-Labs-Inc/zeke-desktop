@@ -1,6 +1,9 @@
 import type { RunnerProviderCapability, RunProviderLimit } from "@zeke/shared";
 import { type StudioPermissionMode, studioProviderPermissionModes } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
 import type {
   AdapterRunHandle,
   AdapterRunInput,
@@ -63,11 +66,16 @@ import {
   type JsonRpcTransport,
 } from "./jsonRpcTransport.ts";
 import { createProbeTracker } from "./modelDiscovery.ts";
-import { hasStudioTools, tryHandleStudioToolRpcRequest } from "./documentOpsTools.ts";
+import {
+  hasStudioTools,
+  studioDocumentMcpServerName,
+  tryHandleStudioToolRpcRequest,
+} from "./documentOpsTools.ts";
 import {
   type AcpHttpMcpServerConfig,
   startStudioDocumentMcpHttpServer,
   type StudioDocumentMcpHttpServerHandle,
+  uniqueMcpServerName,
 } from "./studioDocumentMcpHttp.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
 import { unsupportedSetupStep } from "./vendorCliInstall.ts";
@@ -113,6 +121,8 @@ export interface AntigravityAdapterOptions {
   readonly promptTimeoutMillis?: number;
   /** Where `agy` keeps its session records. */
   readonly sessionRecordsDir?: string;
+  /** Where `agy` keeps what it learned of each tool server, a folder by the server's name. */
+  readonly toolServersDir?: string;
   readonly spawnAcp?: (options: {
     readonly runId: string;
     readonly binaryPath: string;
@@ -692,6 +702,9 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
       let acpSessionId: string | undefined;
       let terminateProc: ((graceMillis?: number) => Promise<void>) | undefined;
       let docMcpServer: StudioDocumentMcpHttpServerHandle | undefined;
+      // `agy` caches a server's tools by its name, across sessions too, so under one shared
+      // name a run could be shown another run's tools.
+      const docMcpServerName = uniqueMcpServerName(studioDocumentMcpServerName);
       let cancelPromise: Promise<void> | undefined;
       let terminalEmitted = false;
       let cancelNotifySent = false;
@@ -872,7 +885,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 return;
               }
               if (isAntigravityWork(notification)) lastNotice = null;
-              handleAcpNotification(proseInput, notification, trackedTools);
+              handleAcpNotification(proseInput, notification, trackedTools, docMcpServerName);
             },
             onServerRequest: (request) => {
               if (request.method === "session/request_permission") {
@@ -936,7 +949,12 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           }
 
           if (hasStudioTools(input) && !agentDisallowsHttpMcp(initResp)) {
-            docMcpServer = await startStudioDocumentMcpHttpServer(input, cancelController.signal);
+            docMcpServer = await startStudioDocumentMcpHttpServer(
+              input,
+              cancelController.signal,
+              undefined,
+              docMcpServerName,
+            );
           }
           const opened = await openOrResumeAcpSession({
             rpc,
@@ -1121,6 +1139,15 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           transport?.close("run_finished");
           await docMcpServer?.close().catch(() => undefined);
           await terminateProc?.(disposeGraceMillis).catch(() => undefined);
+          if (docMcpServer !== undefined) {
+            // `agy` never removes these, and no other run will use this name.
+            const serversDir =
+              options.toolServersDir ?? path.join(homedir(), ".gemini", "antigravity-cli", "mcp");
+            await rm(path.join(serversDir, docMcpServerName), {
+              recursive: true,
+              force: true,
+            }).catch(() => undefined);
+          }
         }
       })();
 

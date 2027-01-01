@@ -4,6 +4,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { isRecord } from "../src/runner/adapters/adapterUtils.ts";
 import type { CliExecResult } from "../src/runner/adapters/cliDiscovery.ts";
+import type { AcpHttpMcpServerConfig } from "../src/runner/adapters/studioDocumentMcpHttp.ts";
 import type {
   AdapterApprovalOutcome,
   AdapterApprovalRequest,
@@ -185,6 +186,20 @@ export const makeStandardMockAcpServer = (options: StandardMockAcpOptions = {}):
       }
     }
   });
+};
+
+const isServerConfig = (value: unknown): value is AcpHttpMcpServerConfig =>
+  isRecord(value) &&
+  typeof value.name === "string" &&
+  typeof value.url === "string" &&
+  Array.isArray(value.headers);
+
+/** The tool servers a `session/new`, `session/resume` or `session/load` names. */
+export const registeredServersIn = (
+  msg: Record<string, unknown>,
+): ReadonlyArray<AcpHttpMcpServerConfig> => {
+  const servers: unknown = isRecord(msg.params) ? msg.params.mcpServers : undefined;
+  return Array.isArray(servers) ? servers.filter(isServerConfig) : [];
 };
 
 export const makeAntigravityRunInput = (overrides: {
