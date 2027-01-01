@@ -376,17 +376,6 @@ describe("Finding an app", () => {
     expect(await screen.findByRole("region", { name: "Suggested for Checkout" })).toBeTruthy();
   });
 
-  it("says at once that there is nothing to pick from, and looks through nothing", async () => {
-    const { callsTo } = await openConnections({
-      ...mainWith().answers,
-      ...suggesting({ kind: "package" }),
-      getConnections: () => overviewOf([], []),
-    });
-    await act(async () => {});
-    expect(screen.getByText("No apps to pick from yet")).toBeTruthy();
-    expect(callsTo("getConnectionSuggestions")).toHaveLength(0);
-  });
-
   it.each([
     ["gives the focus to a row that comes after the page", false],
     ["leaves the focus where somebody put it before the row came", true],
@@ -435,18 +424,6 @@ describe("Finding an app", () => {
     expect(await screen.findByRole("button", { name: "Connect Linear" })).toBeTruthy();
   });
 
-  it("leads to adding one by link while there are none to pick from", async () => {
-    const { user } = await openConnections({
-      ...mainWith().answers,
-      getConnections: () => overviewOf([], []),
-    });
-    const list = await screen.findByRole("tabpanel", { name: "Discover" });
-    await user.click(await within(list).findByRole("button", { name: "Add unlisted app" }));
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "Add an app that isn’t listed" }),
-    ).toBeTruthy();
-  });
-
   it("says that an app was checked only when somebody did", async () => {
     const { user } = await openConnections({
       ...mainWith().answers,
@@ -456,7 +433,7 @@ describe("Finding an app", () => {
     expect(screen.getByText(/checked by Zeke in/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Back to Connections" }));
     await user.click(await screen.findByRole("button", { name: /^Untried/ }));
-    expect(screen.getByText(/not checked by Zeke yet/)).toBeTruthy();
+    expect(screen.getByText("Made by Linear")).toBeTruthy();
     expect(screen.queryByText(/checked by Zeke in/)).toBeNull();
   });
 

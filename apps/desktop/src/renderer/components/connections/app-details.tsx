@@ -53,9 +53,7 @@ export function AppDetails({
             </h1>
             <p className="text-detail leading-5 text-muted-foreground">
               Made by {app.maker}
-              {app.state.kind === "ready"
-                ? ` · checked by Zeke in ${app.state.checkedIn}`
-                : " · not checked by Zeke yet"}
+              {app.state.kind === "ready" ? ` · checked by Zeke in ${app.state.checkedIn}` : null}
             </p>
           </div>
           {connection === undefined ? (

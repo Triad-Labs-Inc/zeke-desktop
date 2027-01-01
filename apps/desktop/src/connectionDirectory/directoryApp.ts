@@ -28,7 +28,7 @@ export type UnsupportedReason =
 export type DirectoryAppState =
   /** Somebody signed in with Zeke and an agent used a tool of each group; the month they did. */
   | { readonly kind: "ready"; readonly checkedIn: string }
-  /** Its documentation says it will work, and nobody has tried. */
+  /** Its server says it takes the sign-in Zeke has, and nobody has tried it with Zeke. */
   | { readonly kind: "awaiting_check" }
   | { readonly kind: "unsupported"; readonly reason: UnsupportedReason };
 
@@ -42,7 +42,7 @@ export interface DirectoryApp {
    * "Look up only" is offered for it, and connects there.
    */
   readonly readOnlyUrl?: string;
-  /** Only a ready app is shown, but for `offeredApps` in a development run. */
+  /** Every app is shown but the unsupported ones. */
   readonly state: DirectoryAppState;
   /** Where its maker writes about the server and its tools, and the day Zeke read it. */
   readonly source: { readonly urls: ReadonlyArray<string>; readonly readOn: string };
@@ -75,7 +75,11 @@ export interface DirectoryApp {
   };
 }
 
-/** One group's tools, by name. A tool that *can* delete or overwrite goes under "delete". */
+/**
+ * One group's tools, by name. A tool that *can* delete a thing, or empty it for good, goes under
+ * "delete". Editing one thing's own text or fields is "write" in every app, though an edit can
+ * also take text out. By default "write" asks and "delete" is blocked; the person can change both.
+ */
 export const sorted = (
   group: ConnectionToolGroup,
   titles: Readonly<Record<string, string>>,
@@ -84,5 +88,5 @@ export const sorted = (
 
 export const awaitingCheck: DirectoryAppState = { kind: "awaiting_check" };
 
-export const isReadyApp = ({ state }: Pick<DirectoryApp, "state">): boolean =>
-  state.kind === "ready";
+export const isListedApp = ({ state }: Pick<DirectoryApp, "state">): boolean =>
+  state.kind !== "unsupported";

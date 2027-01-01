@@ -1,19 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { connectionDirectory, readyApps } from "../src/connectionDirectory.ts";
-import type { DirectoryApp } from "../src/connectionDirectory/directoryApp.ts";
-import { offeredApps, uncheckedAppsSetting } from "../src/main/connections/offeredApps.ts";
-
-const isAwaiting = ({ state }: DirectoryApp) => state.kind === "awaiting_check";
+import { connectionDirectory, listedApps } from "../src/connectionDirectory.ts";
 
 describe("The apps Zeke lists", () => {
-  it("lists an untried app only in a development run that asks for it", () => {
-    const asking = { [uncheckedAppsSetting]: "1" };
-    expect(offeredApps("installed", asking)).toEqual(readyApps);
-    expect(offeredApps("development", {})).toEqual(readyApps);
-    expect(readyApps.some(isAwaiting)).toBe(false);
-    const offered = offeredApps("development", asking);
-    expect(offered.filter(isAwaiting)).toEqual(connectionDirectory.filter(isAwaiting));
-    expect(offered.some(({ state }) => state.kind === "unsupported")).toBe(false);
+  it("lists every app but those Zeke can't sign in to", () => {
+    const left = connectionDirectory.filter((app) => !listedApps.includes(app));
+    expect(left.map(({ appId }) => appId).toSorted()).toEqual([
+      "asana",
+      "figma",
+      "hubspot",
+      "vercel",
+    ]);
   });
 
   it("names each app and each of its tools once", () => {
@@ -36,8 +32,8 @@ describe("The apps Zeke lists", () => {
   });
 
   // Without sorted tools everything in a connected app would be blocked, and its page empty.
-  it("has sorted tools and things to ask for each ready app", () => {
-    for (const { tools, tryAsking } of readyApps) {
+  it("has sorted tools and things to ask for each of them", () => {
+    for (const { tools, tryAsking } of listedApps) {
       expect(tools.some((tool) => tool.group === "read")).toBe(true);
       expect(tryAsking.length).toBeGreaterThan(0);
     }

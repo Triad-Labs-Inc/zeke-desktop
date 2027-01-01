@@ -675,12 +675,12 @@
   neither may a general save of Studio's settings. Only `letFullAccessUseApps` does, both ways, as
   calls under way must hear of it: a yes lets go what waits, and taking it back stops what was
   checked but has not left.
-- **A listed app is shown only once somebody has tried it with Zeke
-  ([connectionDirectory.ts](../../apps/desktop/src/connectionDirectory.ts)):** a maker's documentation
-  and sign-in metadata do not say whether it lets this app in, nor which tools it really has. Only a
-  development run with `ZEKE_TRY_UNCHECKED_APPS=1` offers the others, to try them. A tool
+- **Discover lists every app whose server takes the sign-in Zeke has
+  ([connectionDirectory.ts](../../apps/desktop/src/connectionDirectory.ts)):** its OAuth metadata
+  offers dynamic client registration and S256, and its maker doesn't let in only its own list of
+  clients. Only the page of an app that somebody has tried says "checked by Zeke". A tool
   that can delete, even as one of many things it does, is sorted under Delete, as is one that runs
-  any SQL. But one that can move money (also when it can delete too), hands out a password, or
+  any SQL. Editing one thing's own text or fields is Write in every app, though it can take text out. But one that can move money (also when it can delete too), hands out a password, or
   passes for reading without its maker saying that it only reads, is left unsorted. It counts as one
   that deletes all the same, and stays blocked until the person looks at it.
 - **Suggested apps come from the person's own words
