@@ -17,6 +17,8 @@ import {
 import { resolveStudioSettings, studioUntitledChatTitle } from "@zeke/shared/studioTitles";
 import { Context, Deferred, Effect, Layer, Semaphore } from "effect";
 import type {
+  StudioAddConnectionToProjectRequest,
+  StudioAllowConnectionToolRequest,
   StudioAnswer,
   StudioBoardRun,
   StudioAnswerQuestionRequest,
@@ -44,11 +46,13 @@ import type {
   StudioDecideApprovalRequest,
   StudioDecideTalkRequest,
   StudioDecideTalkResult,
+  StudioExpectedScopeGuard,
   StudioHandoffPreviewRequest,
   StudioInvalidatedEvent,
   StudioProviderActionRequest,
   StudioProviderActionResult,
   StudioRecoverRunRequest,
+  StudioSetThreadConnectionRequest,
   StudioSnapshot,
   StudioStartRunRequest,
   StudioUpdateDraftRequest,
@@ -58,10 +62,13 @@ import type {
   StudioMoveThreadRequest,
   StudioMoveThreadResult,
   StudioStopThreadResult,
+  StudioThreadConnections,
+  StudioThreadConnectionsRequest,
 } from "../../studioIpc.ts";
 import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
 import { type AllowedForThread, makeConnectionCalls } from "../connections/connectionCalls.ts";
 import type { ConnectionPorts } from "../connections/connectionPorts.ts";
+import { makeThreadConnections } from "../connections/threadConnections.ts";
 import { Clipboard } from "../members/Members.ts";
 import { ConnectionStore } from "../connections/ConnectionStore.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
@@ -308,8 +315,21 @@ export interface StudioService
   ) => Effect.Effect<StudioAnswer<StudioApproval>>;
   /** "Allow this for the thread", for an open question about a connected app's tool. */
   readonly allowConnectionToolForThread: (
-    request: Pick<StudioDecideApprovalRequest, "runId" | "approvalId" | "expectedScope">,
+    request: StudioAllowConnectionToolRequest,
   ) => Effect.Effect<StudioAnswer<AllowedForThread>>;
+  readonly getThreadConnections: (
+    request: StudioThreadConnectionsRequest,
+  ) => Effect.Effect<StudioAnswer<StudioThreadConnections>>;
+  readonly setThreadConnection: (
+    request: StudioSetThreadConnectionRequest,
+  ) => Effect.Effect<StudioAnswer<StudioThreadConnections | null>>;
+  readonly addConnectionToProject: (
+    request: StudioAddConnectionToProjectRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly added: true }>>;
+  /** The person's own yes to Full access covering their apps, which nothing else counts as. */
+  readonly letFullAccessUseApps: (
+    request: StudioExpectedScopeGuard,
+  ) => Effect.Effect<StudioAnswer<StudioSettings>>;
   /**
    * To be called after a change to what a workspace keeps about connected apps: their projects,
    * the choices in a thread, the consent for Full access. It counts at once.
@@ -1395,15 +1415,16 @@ const makeStudio = Effect.gen(function* () {
     }),
   );
 
-  const connectionCalls =
+  const connectionDeps =
     config.connections === undefined
       ? undefined
-      : yield* makeConnectionCalls({
+      : {
           ...config.connections,
           store,
           supervisor,
-          isScopeOpen: (scope) => config.enabled && knownOpenScopes.has(scopeKeyOf(scope)),
-          isSignedIn: (accountId) =>
+          isScopeOpen: (scope: StudioScope) =>
+            config.enabled && knownOpenScopes.has(scopeKeyOf(scope)),
+          isSignedIn: (accountId: string) =>
             accounts.view.pipe(
               Effect.map(
                 (view) =>
@@ -1413,8 +1434,23 @@ const makeStudio = Effect.gen(function* () {
                   ),
               ),
             ),
+        };
+  const connectionCalls =
+    connectionDeps === undefined ? undefined : yield* makeConnectionCalls(connectionDeps);
+  const threadConnections =
+    connectionDeps === undefined || connectionCalls === undefined
+      ? undefined
+      : makeThreadConnections({
+          ...connectionDeps,
+          checks: connectionCalls.checks,
+          changed: connectionCalls.changed,
         });
   supervisor.setConnectionHandler?.(connectionCalls);
+  const noConnections = {
+    ok: false as const,
+    error: "not_found" as const,
+    message: "There are no connected apps.",
+  };
 
   const titleGenerator = makeStudioTitleGenerator({
     store,
@@ -2094,6 +2130,44 @@ const makeStudio = Effect.gen(function* () {
             })
           : runStoreAnswer(scope, connectionCalls.allowForThread(scope, input)),
       ),
+
+    getThreadConnections: ({ expectedScope, ...request }) =>
+      readActiveScope(expectedScope, (scope) =>
+        threadConnections === undefined
+          ? Effect.succeed(noConnections)
+          : threadConnections.read(scope, request),
+      ),
+
+    setThreadConnection: ({ expectedScope, ...choice }) =>
+      withActiveScope(expectedScope, (scope) =>
+        threadConnections === undefined
+          ? Effect.succeed(noConnections)
+          : threadConnections.choose(scope, choice),
+      ),
+
+    addConnectionToProject: ({ expectedScope, ...input }) =>
+      withActiveScope(expectedScope, (scope) =>
+        threadConnections === undefined
+          ? Effect.succeed(noConnections)
+          : threadConnections.addToProject(scope, input),
+      ),
+
+    letFullAccessUseApps: ({ expectedScope }) =>
+      Effect.gen(function* () {
+        if (connectionCalls === undefined) return noConnections;
+        const active = yield* withActiveScope(expectedScope, (scope) =>
+          Effect.succeed({ ok: true as const, data: scope }),
+        );
+        if (!active.ok) return active;
+        // One after the other: each holds the scope's lock.
+        const saved = yield* organize.updateSettings({
+          fullAccessMayUseApps: true,
+          expectedScope: active.data,
+        });
+        if (!saved.ok) return saved;
+        yield* connectionCalls.goAhead(active.data);
+        return saved;
+      }),
 
     connectionsChanged: (accountId) => connectionCalls?.changed(accountId) ?? Effect.void,
 

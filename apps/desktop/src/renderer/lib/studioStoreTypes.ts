@@ -259,6 +259,11 @@ export interface StudioStoreState {
   readonly dirtyChats: Readonly<Record<string, boolean>>;
   readonly draftsByChat: Readonly<Record<string, string>>;
   readonly pendingAttachmentsByChat: Readonly<Record<string, ReadonlyArray<StudioAttachmentRef>>>;
+  /**
+   * Which connected apps the person turned on or off for a thread main can't save that for yet, by
+   * draft and connection. Saved before its next message starts, so a run never has more.
+   */
+  readonly appChoicesByDraft: Readonly<Record<string, Readonly<Record<string, boolean>>>>;
   readonly libraryFiles: ReadonlyArray<StudioLibraryFile>;
   readonly fileVersionsById: Readonly<Record<string, ReadonlyArray<StudioLibraryFileVersion>>>;
   readonly renameAmbiguitiesByFileId: Readonly<Record<string, StudioRenameAmbiguityNotice>>;
@@ -386,6 +391,18 @@ export interface StudioStoreActions {
       readonly fromMessageBox?: boolean;
     },
   ) => Promise<boolean>;
+  /** Turns a connected app on or off for the draft's thread, once it starts. */
+  readonly chooseAppForDraft: (draftKey: string, connectionId: string, isOn: boolean) => void;
+  /** Turns a connected app on or off for a thread there is. A message sent meanwhile waits for it. */
+  readonly saveAppChoice: (
+    request: Parameters<StudioZekeApi["setStudioThreadConnection"]>[0],
+  ) => ReturnType<StudioZekeApi["setStudioThreadConnection"]>;
+  /** Main has the person's choice now, or can't have it. */
+  readonly forgetAppChoice: (draftKey: string, connectionId: string) => void;
+  /** "Allow this for the thread"; whether that was saved, or `null` when nothing was allowed. */
+  readonly allowAppTool: (runId: string, approvalId: string) => Promise<boolean | null>;
+  /** The person's yes to Full access covering their apps; whether it was saved. */
+  readonly letFullAccessUseApps: () => Promise<boolean>;
   readonly requestHandoffOrSend: (rawPrompt: string) => Promise<boolean>;
   readonly confirmHandoff: () => Promise<boolean>;
   readonly cancelHandoff: () => void;
@@ -405,11 +422,12 @@ export interface StudioStoreActions {
   ) => Promise<StudioStopThreadResult | null>;
   /** Moves a thread, with everything inside it, under another one, or out to the top (`null`). */
   readonly moveThread: (chatId: string, parentChatId: string | null) => Promise<void>;
+  /** Whether the answer was saved. */
   readonly decideApproval: (
     runId: string,
     approvalId: string,
     decision: StudioApprovalDecision,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   /** Lets a run that waits for its AI account's usage limit go now. */
   readonly tryHeldRunNow: (runId: string) => Promise<void>;
   /** Lets a thread read the messages that wait for the person. */
@@ -767,6 +785,7 @@ export const initialScopedFields = (): Omit<
   dirtyChats: {},
   draftsByChat: {},
   pendingAttachmentsByChat: {},
+  appChoicesByDraft: {},
   libraryFiles: [],
   fileVersionsById: {},
   renameAmbiguitiesByFileId: {},

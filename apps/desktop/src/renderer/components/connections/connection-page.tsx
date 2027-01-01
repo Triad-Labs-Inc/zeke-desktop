@@ -166,7 +166,7 @@ export function ConnectionPage(props: PageProps) {
           <SavingStatus waiting={waiting} />
         </div>
         <div className="flex items-center gap-3.5">
-          <ConnectionMark appId={summary.appId} large />
+          <ConnectionMark appId={summary.appId} size="page" />
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <h1
               ref={title}

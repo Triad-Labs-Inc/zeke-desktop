@@ -933,6 +933,7 @@ export const cancelApprovalState = (
 export const expireApprovalState = (
   current: ApprovalLifecycleState,
   expiredAt: string,
+  note: string | null = null,
 ): ApprovalTransitionResult => {
   if (isTerminalApprovalStatus(current.status)) {
     return { ok: false, reason: "terminal_immutable", from: current.status, to: "expired" };
@@ -946,6 +947,7 @@ export const expireApprovalState = (
       ...current,
       status: "expired",
       settledAt: expiredAt,
+      decisionNote: note ?? current.decisionNote,
     },
   };
 };

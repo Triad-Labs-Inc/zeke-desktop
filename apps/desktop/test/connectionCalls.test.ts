@@ -2,7 +2,7 @@ import { connectionToolIdentity, type ConnectionToolResponse } from "@zeke/share
 import { Effect } from "effect";
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { connectionApprovalOf } from "../src/connectionApproval.ts";
+import { connectionApprovalOf, connectionLetGo } from "../src/connectionApproval.ts";
 import { StudioStoreIOError } from "../src/main/studio/store/StudioStore.ts";
 import {
   agentNameOf,
@@ -236,9 +236,12 @@ describe("who may call what", () => {
   it("takes an app that names no sign-in for signed out", () =>
     inWorld(async (world) => {
       const run = await world.startRun();
-      const { response } = await askOne(world, run);
+      const { response, question } = await askOne(world, run);
       await world.change("linear", { signInId: null });
       expect(await response).toMatchObject(refused("signed_out"));
+      expect(await world.run(world.store.getApproval(home, question.approvalId))).toMatchObject({
+        decisionNote: "signed_out",
+      });
       expect(await run.call("linear_find")).toMatchObject(refused("signed_out"));
       expect((await run.input.connectionTools?.catalog())?.tools).toEqual([]);
       expect(world.state.sent).toEqual([]);
@@ -274,6 +277,79 @@ describe("who may call what", () => {
       expect(await run.call("linear_create", { title: "Next" })).toMatchObject({ ok: true });
       world.state.apps = [makeApp("linear", { stillAsksInFullAccess: true })];
       expect((await askOne(world, run)).question.status).toBe("pending");
+    }));
+
+  it("lets waiting questions go once Full access covers apps, but only what would run now", () =>
+    inWorld(async (world) => {
+      world.state.reply = () => answered("made");
+      world.state.apps = [makeApp("linear"), makeApp("stripe")];
+      const run = await world.startRun({ mode: "full_access" });
+      const free = run.call("linear_create", {});
+      void run.call("stripe_create", {}).catch(() => undefined);
+      const top = await world.startRun({ mode: "full_access" });
+      const inside = await world.startRun({
+        chatId: await startChild(world, top),
+        mode: "full_access",
+      });
+      const { question: narrowed } = await askOne(world, inside);
+      expect(await world.questions(run.run.runId, 2)).toHaveLength(2);
+      // Both were asked for want of the consent alone, and changed since without a word of it.
+      const target = targetWith("supervised");
+      await world.run(world.store.updateChat(home, { chatId: top.chatId, lastTarget: target }));
+      world.state.apps = [makeApp("linear"), makeApp("stripe", { stillAsksInFullAccess: true })];
+      world.state.consentIn.add("home");
+      await world.run(world.calls.goAhead(home));
+      expect(await free).toMatchObject({ ok: true });
+      const all = await world.run(world.store.listApprovals(home, { runId: run.run.runId }));
+      expect(all.find(({ title }) => title === "linear: create")).toMatchObject({
+        decision: "approved",
+        decisionNote: connectionLetGo,
+      });
+      const [left] = await world.questions(run.run.runId);
+      expect(left?.title).toBe("stripe: create");
+      expect((await world.questions(inside.run.runId))[0]?.approvalId).toBe(narrowed.approvalId);
+      expect(world.state.sent).toHaveLength(1);
+    }));
+
+  it.each([
+    ["counts just before the question is let go", true, false],
+    ["counts just before, and Full access is taken back", false, false],
+    ["comes after the question could not be let go", false, true],
+  ] as const)("goes by the person's own yes when it %s", (_, isStillCovered, isBroken) =>
+    inWorld(async (world) => {
+      world.state.reply = () => answered("made");
+      const run = await world.startRun({ mode: "full_access" });
+      const { response, question } = await askOne(world, run);
+      const { approvalId, runId } = question;
+      const real = world.supervisor.decideApproval;
+      const sayYes = real(home, { approvalId, runId, decision: "approved" });
+      vi.spyOn(world.supervisor, "decideApproval").mockImplementationOnce((...letGo) => {
+        if (!isStillCovered) world.state.consentIn.clear();
+        return isBroken
+          ? Effect.fail(busy)
+          : sayYes.pipe(Effect.andThen(Effect.promise(pause)), Effect.andThen(real(...letGo)));
+      });
+      world.state.consentIn.add("home");
+      await world.run(world.calls.goAhead(home));
+      if (isBroken) await world.run(sayYes);
+      await waitFor(() => world.state.sent.length === 1);
+      expect(await response).toMatchObject({ ok: true });
+      expect(world.outcomes()).toEqual(["approved"]);
+    }),
+  );
+
+  it("asks after all when Full access covers it no longer as the call is let go", () =>
+    inWorld(async (world) => {
+      const run = await world.startRun({ mode: "full_access" });
+      const { question } = await askOne(world, run);
+      // What the change and the consent look at says yes, and what the call itself sees no.
+      vi.spyOn(world.state.consentIn, "has").mockReturnValueOnce(true).mockReturnValueOnce(true);
+      await world.run(world.calls.goAhead(home));
+      await waitFor(async () => {
+        const [next] = await world.questions(run.run.runId);
+        return next !== undefined && next.approvalId !== question.approvalId;
+      });
+      expect(world.state.sent).toEqual([]);
     }));
 
   it("offers none of more than 500 tools, and says why", () =>
@@ -746,6 +822,18 @@ describe("taking it back", () => {
       expect(world.state.sent).toEqual([]);
     }));
 
+  it("doesn't say that the agent stopped waiting when the person signed in to anew", () =>
+    inWorld(async (world) => {
+      const run = await world.startRun();
+      const { response, question } = await askOne(world, run);
+      await world.change("linear", { signInId: "second" });
+      expect(await response).toMatchObject(refused("expired"));
+      expect(await world.run(world.store.getApproval(home, question.approvalId))).toMatchObject({
+        status: "expired",
+        decisionNote: null,
+      });
+    }));
+
   it("ends a yes, and one for the thread, with the sign-in it was given for", () =>
     inWorld(async (world) => {
       world.state.reply = () => answered("made");
@@ -812,6 +900,19 @@ describe("taking it back", () => {
       log.mockRestore();
       expect(logged.match(/broke off: TypeError/g)).toHaveLength(2);
       expect(logged).not.toContain("private words");
+    }));
+
+  it("blames no app for a question that closed as Zeke's own session ended", () =>
+    inWorld(async (world) => {
+      const run = await world.startRun();
+      const { response, question } = await askOne(world, run);
+      world.state.isSignedIn = false;
+      await world.run(world.calls.changed("account"));
+      expect(await response).toMatchObject(refused("not_found"));
+      expect(await world.run(world.store.getApproval(home, question.approvalId))).toMatchObject({
+        status: "expired",
+        decisionNote: null,
+      });
     }));
 
   it("ends a question though another one can't be checked", () =>

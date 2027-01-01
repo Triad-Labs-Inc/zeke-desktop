@@ -126,6 +126,7 @@ export const makeStudioConnectionPorts = (deps: {
                   Effect.map((signInId) => ({
                     ...connection,
                     signInId,
+                    seenStatus: apps.statusOf(connection),
                     // One that did not answer last time is asked again: nobody else would find out
                     // that it is back. One that turned the sign-in away waits for the person.
                     status:

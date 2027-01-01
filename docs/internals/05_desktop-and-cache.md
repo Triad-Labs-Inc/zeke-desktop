@@ -662,6 +662,9 @@
 - **A call that may have left for an app is never repeated by Zeke, nor called failed.** The app may
   have done it, so without an answer its outcome is unknown. Agents repeat calls they lost patience
   with, and such a repeat must not become a second change.
+- **Full access does not cover connected apps until the person says so**, once per account and
+  workspace: threads had Full access before apps could be connected, so what was agreed to then was
+  only this computer. Turning Full access on must never set `fullAccessMayUseApps`.
 - **In Antigravity and OpenCode that server has a new name each run, without a `_`**
   ([runGateway.ts](../../apps/desktop/src/runner/adapters/runGateway.ts)). Both write a tool as
   `<server>_<tool>`, and there a server of the person's called `zeke` could spell `zeke_gateway_…`.

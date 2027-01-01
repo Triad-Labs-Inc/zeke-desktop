@@ -313,6 +313,61 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       };
       return Promise.resolve({ ok: true, data: approval });
     },
+    getStudioThreadConnections: (request) => {
+      record("getStudioThreadConnections", request);
+      return (
+        options.studioHandlers?.getStudioThreadConnections?.(request) ??
+        Promise.resolve({
+          ok: false,
+          error: "not_found",
+          message: "There are no connected apps.",
+        })
+      );
+    },
+    setStudioThreadConnection: (request) => {
+      record("setStudioThreadConnection", request);
+      return (
+        options.studioHandlers?.setStudioThreadConnection?.(request) ??
+        Promise.resolve({
+          ok: false,
+          error: "not_found",
+          message: "There are no connected apps.",
+        })
+      );
+    },
+    addStudioConnectionToProject: (request) => {
+      record("addStudioConnectionToProject", request);
+      return (
+        options.studioHandlers?.addStudioConnectionToProject?.(request) ??
+        Promise.resolve({
+          ok: false,
+          error: "not_found",
+          message: "There are no connected apps.",
+        })
+      );
+    },
+    allowStudioConnectionTool: (request) => {
+      record("allowStudioConnectionTool", request);
+      return (
+        options.studioHandlers?.allowStudioConnectionTool?.(request) ??
+        Promise.resolve({
+          ok: false,
+          error: "not_found",
+          message: "There are no connected apps.",
+        })
+      );
+    },
+    letStudioFullAccessUseApps: (request) => {
+      record("letStudioFullAccessUseApps", request);
+      return (
+        options.studioHandlers?.letStudioFullAccessUseApps?.(request) ??
+        Promise.resolve({
+          ok: false,
+          error: "not_found",
+          message: "There are no connected apps.",
+        })
+      );
+    },
     answerStudioQuestion: (request) => {
       record("answerStudioQuestion", request);
       if (options.studioHandlers?.answerStudioQuestion !== undefined) {

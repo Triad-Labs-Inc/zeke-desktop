@@ -11,7 +11,11 @@ import {
 } from "@zeke/shared";
 import { Deferred, Effect, Fiber, Schema } from "effect";
 import { createHash, randomUUID } from "node:crypto";
-import { connectionApprovalRecord } from "../../connectionApproval.ts";
+import {
+  connectionApprovalOf,
+  connectionApprovalRecord,
+  connectionLetGo,
+} from "../../connectionApproval.ts";
 import { safeErrorTag } from "../studio/runnerSupervisorControls.ts";
 import type {
   ConnectionCaller,
@@ -26,6 +30,7 @@ import { callKeyOf } from "../studio/studioCallKey.ts";
 import {
   allowanceOf,
   type CalledTool,
+  type ConnectionChecks,
   type ConnectionChecksDeps,
   type ConnectionRefusal,
   isSameTool,
@@ -71,6 +76,7 @@ export interface AllowedForThread {
 }
 
 export interface ConnectionCalls extends ConnectionCallHandler {
+  readonly checks: ConnectionChecks;
   /**
    * Something about an account's connections changed. Ends each question that a yes could no
    * longer let through, and has the agents at work ask for their tools again.
@@ -81,6 +87,11 @@ export interface ConnectionCalls extends ConnectionCallHandler {
     scope: StudioScope,
     input: AllowForThreadInput,
   ) => Effect.Effect<AllowedForThread, StudioStoreError>;
+  /**
+   * The person just agreed that Full access covers their apps: lets the open questions go that
+   * nobody would be asked now. May wait for the keychain, so never under Studio's scope lock.
+   */
+  readonly goAhead: (scope: StudioScope) => Effect.Effect<void>;
   /** Before the workspace's database closes: what is still under way ends as `unknown`. */
   readonly closeScope: (scope: StudioScope) => Effect.Effect<void>;
   readonly close: Effect.Effect<void>;
@@ -505,8 +516,8 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
             // Saving that took a moment, in which a change finds no question here to take back.
             if (checkedAt !== changes) continue;
             const answer = yield* ask({ app, tool, provider }, decision.needsFullAccessConsent);
-            if (answer === "approved") {
-              isApproved = true;
+            if (answer === "approved" || answer === "let_go") {
+              isApproved = answer === "approved";
               checksLeft = maxChecks;
               since = nextMoment();
               continue;
@@ -748,6 +759,39 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         return { approval, isAllowedForThread };
       }).pipe(Effect.uninterruptible);
 
+    const goAhead: ConnectionCalls["goAhead"] = (scope) =>
+      changed(scope.accountId).pipe(
+        Effect.andThen(
+          Effect.suspend(() =>
+            Effect.forEach(
+              Array.from(working).filter(({ caller }) => sameStudioScope(caller.scope, scope)),
+              (each) =>
+                Effect.gen(function* () {
+                  const { question, caller } = each;
+                  if (question === undefined) return;
+                  const now = yield* checks.recheck(caller, each.agentToolName);
+                  if (
+                    now.kind !== "cleared" ||
+                    now.decision.kind === "ask" ||
+                    !isSameTool(now, question.called) ||
+                    each.question !== question
+                  ) {
+                    return;
+                  }
+                  yield* supervisor.decideApproval(scope, {
+                    runId: caller.runId,
+                    approvalId: question.approvalId,
+                    decision: "approved",
+                    decisionNote: connectionLetGo,
+                    isLetGo: true,
+                  });
+                }).pipe(Effect.ignore),
+              { discard: true, concurrency: "unbounded" },
+            ),
+          ),
+        ),
+      );
+
     const endAll = (isOne: (call: OpenCall) => boolean) =>
       Effect.suspend(() =>
         Effect.forEach(Array.from(working).filter(isOne), giveUp, {
@@ -759,6 +803,19 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
     yield* directory.changes(({ accountId }) => changed(accountId));
 
     const calls: ConnectionCalls = {
+      checks,
+      whyClosed: (scope, { approvalId, chatId, technicalDetails }) =>
+        Effect.suspend(() => {
+          const asked = connectionApprovalOf(technicalDetails);
+          if (asked === null) return Effect.succeed(null);
+          const isTakenBack = Array.from(working).some(
+            ({ question, refusal }) => question?.approvalId === approvalId && refusal !== undefined,
+          );
+          // The question doesn't say for which sign-in it was, so a new one looks like no reason.
+          return checks
+            .whyClosed(scope, chatId, asked)
+            .pipe(Effect.map((why) => (why === "stopped_waiting" && isTakenBack ? null : why)));
+        }),
       catalog: (caller) =>
         Effect.suspend(() =>
           isClosed ? Effect.succeed({ tools: [], notice: null }) : checks.catalog(caller),
@@ -772,6 +829,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       },
       changed,
       allowForThread,
+      goAhead,
       closeScope: (scope) => endAll(({ caller }) => sameStudioScope(caller.scope, scope)),
       close: Effect.suspend(() => {
         isClosed = true;

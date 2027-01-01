@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ConnectionsOverview } from "../../connectionsIpc.ts";
 import { noAnswer } from "./connectionAnswers.ts";
 
@@ -20,6 +20,9 @@ export interface ConnectionsController {
   /** Reads them again; done once the answer is shown. */
   readonly reload: () => Promise<void>;
 }
+
+/** The same, for Studio; `null` outside the app shell, which then has no apps. */
+export const ConnectionsContext = createContext<ConnectionsController | null>(null);
 
 type Shown = Omit<ConnectionsController, "reload">;
 

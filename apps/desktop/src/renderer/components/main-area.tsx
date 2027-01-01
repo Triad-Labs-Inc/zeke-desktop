@@ -51,6 +51,7 @@ import { PageHeader } from "./page-header.tsx";
 import { SearchResultsPage } from "./search-results-page.tsx";
 import { OpenStudioFileContext } from "../lib/studioPrivateCopy.ts";
 import { studioStore, useStudioStore } from "../lib/studioStore.ts";
+import { StudioAppsProvider } from "./studio/studio-apps-provider.tsx";
 import { StudioPage } from "./studio/studio-page.tsx";
 import { StudioPlacesSource } from "./studio/studio-places.tsx";
 
@@ -420,11 +421,9 @@ export function MainArea({
               docs={docs}
               pages={pages}
             />
-            <StudioPage
-              key={`${accountId} ${workspaceId}`}
-              notices={notices}
-              coveredBySettings={coveredBySettings}
-            />
+            <StudioAppsProvider key={`${accountId} ${workspaceId}`}>
+              <StudioPage notices={notices} coveredBySettings={coveredBySettings} />
+            </StudioAppsProvider>
           </OpenDocContext>
         ) : (
           channelPage({ kind: "channel" })

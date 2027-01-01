@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { createContext, useCallback, useMemo, useState } from "react";
 import { withHiddenShown } from "./shownText.ts";
 
 export interface LateRefusal {
@@ -9,6 +9,9 @@ export interface LateRefusal {
   /** The person is back where they see how the apps are. */
   readonly clear: () => void;
 }
+
+/** The same, for Studio, which connects apps too; `null` outside the app shell. */
+export const LateRefusalContext = createContext<LateRefusal | null>(null);
 
 /**
  * Why a change to a connected app was not kept, for a person who has left its page by then. Each

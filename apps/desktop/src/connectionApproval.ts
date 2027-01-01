@@ -31,6 +31,29 @@ export interface ConnectionApprovalDetails {
   readonly canAllowForThread: boolean;
 }
 
+/** Why such a question closed without an answer, kept as the approval's `decisionNote`. */
+export const connectionQuestionEnds = [
+  "stopped_waiting",
+  "disconnected",
+  "signed_out",
+  "unavailable",
+  "off_in_thread",
+  "not_used_here",
+  "blocked",
+  "tool_changed",
+  "only_reads",
+] as const;
+export type ConnectionQuestionEnd = (typeof connectionQuestionEnds)[number];
+
+/** The `decisionNote` of one approved because Full access came to cover the apps: nobody answered it. */
+export const connectionLetGo = "let_go";
+
+/** `null` when nobody noted why. */
+export const connectionQuestionEndOf = (
+  decisionNote: string | null,
+): ConnectionQuestionEnd | null =>
+  connectionQuestionEnds.find((each) => each === decisionNote) ?? null;
+
 const kind = "connection_tool";
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>

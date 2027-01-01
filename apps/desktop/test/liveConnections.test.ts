@@ -1125,6 +1125,7 @@ describe("choosing what agents may do", () => {
         // Agents may still try, or none would find out that it is back.
         const [port] = yield* portsOf(world).directory.list(scopeA.accountId);
         assert.strictEqual(port?.status, "ready");
+        assert.strictEqual(port?.seenStatus, "unreachable");
         world.app.state.intercept = intercept;
         yield* Effect.promise(() =>
           portsOf(world).upstream.listTools(

@@ -73,6 +73,7 @@ export const makeApp = (
   accountLabel: null,
   signInId: "first",
   status: "ready",
+  seenStatus: "ready",
   workspaceIds: [home.workspaceId],
   rules: listedAppRules,
   isOnInNewThreads: true,

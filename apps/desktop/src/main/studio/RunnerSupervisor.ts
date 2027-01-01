@@ -253,7 +253,14 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       return task;
     };
 
-    const mainQuestions = makeRunnerMainQuestions({ store, runPromise, enqueueCommit, notify });
+    const mainQuestions = makeRunnerMainQuestions({
+      store,
+      runPromise,
+      enqueueCommit,
+      notify,
+      whyClosed: (scope, approval) =>
+        connectionHandler?.whyClosed?.(scope, approval) ?? Effect.succeed(null),
+    });
 
     const postToRunner = (payload: MainToRunnerMessage, targetEpoch = epoch): boolean => {
       if (currentProcess === undefined) {
@@ -1239,7 +1246,8 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             decisionNote: input.decisionNote ?? null,
           });
           const track = activeRuns.get(updated.runId);
-          if (isForMain && !mainQuestions.answer(input.approvalId, input.decision)) {
+          const answer = input.isLetGo === true ? "let_go" : input.decision;
+          if (isForMain && !mainQuestions.answer(input.approvalId, answer)) {
             return yield* tooLate;
           }
           if (!isForMain && track !== undefined && track.epoch === epoch) {

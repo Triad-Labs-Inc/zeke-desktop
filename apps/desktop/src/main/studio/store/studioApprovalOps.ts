@@ -303,9 +303,13 @@ export const makeApprovalOps = (args: {
         cancelApprovalState(state, cancelledAt),
       ),
 
-    expireApproval: (approvalId: string, expiredAt = nowIso()): StudioApproval =>
+    expireApproval: (
+      approvalId: string,
+      note: string | null = null,
+      expiredAt = nowIso(),
+    ): StudioApproval =>
       applyApprovalTransition("expire_approval", approvalId, expiredAt, (state) =>
-        expireApprovalState(state, expiredAt),
+        expireApprovalState(state, expiredAt, note),
       ),
 
     upsertProviderSession: (input: UpsertProviderSessionInput): StudioProviderSession =>

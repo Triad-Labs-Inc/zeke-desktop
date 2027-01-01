@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { withHiddenShown } from "../src/renderer/lib/shownText.ts";
+import { shownFieldsOf, withHiddenShown } from "../src/renderer/lib/shownText.ts";
+
+const startOf = (text: string) => shownFieldsOf({ text })[0]?.start;
 
 describe("text that Zeke did not write", () => {
   it.each([
@@ -20,5 +22,35 @@ describe("text that Zeke did not write", () => {
     ["日本語 العربية é", "日本語 العربية é"],
   ])("%j shows as %j", (text, shown) => {
     expect(withHiddenShown(text)).toBe(shown);
+  });
+
+  it("shows each kind of value as text, long and nested ones from their start", () => {
+    const fields = shownFieldsOf({
+      teamId: 7,
+      is_urgent: false,
+      note: "",
+      parent: null,
+      long: "word ".repeat(200),
+      labels: ["a", "b"],
+    });
+    expect(fields.map(({ label, text }) => [label, text.slice(0, 12)])).toEqual([
+      ["Team id", "7"],
+      ["Is urgent", "No"],
+      ["Note", "Empty"],
+      ["Parent", "Nothing"],
+      ["Long", "word word wo"],
+      ["Labels", '[\n  "a",\n  "'],
+    ]);
+    expect(fields.find(({ key }) => key === "long")?.start?.length).toBeLessThan(241);
+    expect(fields.find(({ key }) => key === "labels")?.start).toBeNull();
+  });
+
+  it("cuts a long text and a long name between characters, and loses none before the cut", () => {
+    expect(startOf("one\ntwo\nthree\nfour\nfive")).toBe("one\ntwo\nthree\nfour");
+    expect(startOf("x".repeat(500))).toBe("x".repeat(240));
+    expect(startOf(`${"x".repeat(239)}😀 and more`)).toBe("x".repeat(239));
+    const [field] = shownFieldsOf({ [`Approve this ${"now ".repeat(500)}`]: "a" });
+    expect(field?.label).toMatch(/^Approve this now .+…$/);
+    expect(field?.label.length).toBeLessThan(62);
   });
 });

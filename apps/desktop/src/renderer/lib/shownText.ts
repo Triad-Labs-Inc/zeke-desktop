@@ -22,3 +22,60 @@ export const withHiddenShown = (text: string): string =>
           /^\p{Extended_Pictographic}/u.test(text.slice(offset + 1, offset + 3));
     return holdsEmoji ? found : markOf(found);
   });
+
+export interface ShownField {
+  readonly key: string;
+  readonly label: string;
+  /** The whole value. */
+  readonly text: string;
+  /** Its start, when it is too long to show at once; else `null`. */
+  readonly start: string | null;
+  /** Not words: a list or an object, as it is sent. */
+  readonly isCode: boolean;
+}
+
+const maxShownAtOnce = 240;
+const maxLinesAtOnce = 4;
+const maxLabelLength = 60;
+
+/** Not through the middle of a character. */
+const cutAt = (text: string, length: number): string =>
+  text
+    .slice(0, length)
+    .replace(/[\uD800-\uDBFF]$/u, "")
+    .trimEnd();
+
+const startOf = (text: string): string | null => {
+  const lines = text.split("\n");
+  const firstLines = lines.slice(0, maxLinesAtOnce).join("\n");
+  if (lines.length <= maxLinesAtOnce && firstLines.length <= maxShownAtOnce) return null;
+  return cutAt(firstLines, maxShownAtOnce);
+};
+
+/** "teamId" and "team_id" as "Team id". The agent names what it sends, at any length. */
+const labelOf = (key: string): string => {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/gu, "$1 $2")
+    .replace(/[_-]+/gu, " ")
+    .trim()
+    .toLowerCase();
+  const label = words === "" ? key : `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+  const shown = withHiddenShown(label === "" ? "No name" : label);
+  return shown.length > maxLabelLength ? `${cutAt(shown, maxLabelLength)}…` : shown;
+};
+
+const textOf = (value: unknown): string => {
+  if (value === null || value === undefined) return "Nothing";
+  if (value === "") return "Empty";
+  if (typeof value === "string") return value;
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  return JSON.stringify(value, null, 2);
+};
+
+/** What a call sends, field by field, as text and nothing else. */
+export const shownFieldsOf = (sent: Readonly<Record<string, unknown>>): ReadonlyArray<ShownField> =>
+  Object.entries(sent).map(([key, value]) => {
+    const isCode = typeof value === "object" && value !== null;
+    const shown = withHiddenShown(textOf(value));
+    return { key, label: labelOf(key), text: shown, start: startOf(shown), isCode };
+  });
