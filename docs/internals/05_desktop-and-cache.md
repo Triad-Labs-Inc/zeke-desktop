@@ -644,20 +644,15 @@
   those names. Ours go by the connection and the tool alone, and always end in a mark of the two, so
   a name that an old thread knows never comes to mean another account. They are 45 characters at
   most, so that they fit providers' 64 with an agent's prefix.
-- **Main decides each call to a connected app, twice when it asks**
-  ([connectionCalls.ts](../../apps/desktop/src/main/connections/connectionCalls.ts)): a yes can come
-  minutes later, so it only lets the call through to the same checks again, for the same tool and
-  arguments. The question is main's own approval and never reaches the runner, which could otherwise
-  answer it. A yes, also one for the whole thread, ends with the sign-in it was given for (`signInId`),
-  as the next one may be to another account; a renewed token is the same sign-in. A thread that an
-  agent started has no app and no wider mode than the thread it came
+- **Main decides each call to a connected app, never the agent or its runner**
+  ([connectionCalls.ts](../../apps/desktop/src/main/connections/connectionCalls.ts)). Its questions
+  are not shown to the runner, which could otherwise answer them. A yes covers only what it was given
+  for, and ends with the sign-in it was given for (`signInId`), as the next one may be to another
+  account. A thread that an agent started has no app and no wider mode than the thread it came
   from, or starting one would be a way around a no.
-- **A call that has left for an app is never taken back or repeated by Zeke.** The app may do it
-  whatever happens here, so a Stop or a disconnect lets it end, and without an answer its outcome is
-  unknown, not failed. Agents repeat calls they lost patience with, so the same call in the same run
-  joins the one under way, and gets the answer the first request missed if it may still use the tool.
-  A change to a connection doesn't drop that answer, as every renewed sign-in is one, and the agent
-  would then make its own change twice. After an answer was handed over, the same call is a new one.
+- **A call that may have left for an app is never repeated by Zeke, nor called failed.** The app may
+  have done it, so without an answer its outcome is unknown. Agents repeat calls they lost patience
+  with, and such a repeat must not become a second change.
 - **Isolated IronCalc WASM worker (`studioSheetsEngine.ts`):** Both Studio workbooks and Space
   workbooks evaluate formulas in a stateless worker (`utilityProcess.fork` in Electron,
   `node:worker_threads` in Node) with a 15-second hard timeout that recycles wedged workers, a
