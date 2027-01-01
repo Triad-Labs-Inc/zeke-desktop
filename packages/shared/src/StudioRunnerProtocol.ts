@@ -27,7 +27,10 @@ import {
   ConnectionToolCancelledEvent,
   ConnectionToolRequestEvent,
   ConnectionToolResponseCommand,
+  EnvironmentName,
+  LocalConnectionServer,
 } from "./StudioConnections.ts";
+import { localServerLimits } from "./localServerRules.ts";
 import { StudioDocumentOpResponseSchema } from "./StudioDocuments.ts";
 import { runnerModelOptionLimits } from "./studioState.ts";
 import { zekeMaxToolNameLength, ZekeToolResponse } from "./StudioZekeTools.ts";
@@ -281,6 +284,41 @@ export const ZekeToolResponseCommand = Schema.TaggedStruct("zeke_tool_response",
   response: ZekeToolResponse,
 });
 
+/** One start of a local MCP server. A later one of the same server has another id. */
+const LocalServerId = StudioNonEmptyId;
+/** JSON-RPC as text, so the runner passes on what only Main reads. */
+const LocalServerText = Schema.String.check(Schema.isMaxLength(localServerLimits.maxMessageBytes));
+
+/** Starts a local MCP server the person trusts, if it still is what they trusted. */
+export const LocalServerStartCommand = Schema.TaggedStruct("local_server_start", {
+  serverId: LocalServerId,
+  server: LocalConnectionServer,
+  /** The `PATH` Main looked for the program in, and the one the server gets. */
+  searchPath: Schema.String,
+  /** What the person said yes to; the runner looks at the files again and compares. */
+  fingerprint: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  /** The named variables with their values. Never logged, and never sent back. */
+  environment: Schema.Record(
+    EnvironmentName,
+    Schema.String.check(Schema.isMaxLength(localServerLimits.maxEnvironmentValueLength)),
+  ),
+});
+
+export const LocalServerSendCommand = Schema.TaggedStruct("local_server_send", {
+  serverId: LocalServerId,
+  message: LocalServerText,
+});
+
+/** Always answered with `local_server_ended`, unless that was sent already. */
+export const LocalServerStopCommand = Schema.TaggedStruct("local_server_stop", {
+  serverId: LocalServerId,
+});
+
+export type LocalServerCommand =
+  | typeof LocalServerStartCommand.Type
+  | typeof LocalServerSendCommand.Type
+  | typeof LocalServerStopCommand.Type;
+
 export const MainToRunnerMessage = Schema.Union([
   InitializeCommand,
   AckCommand,
@@ -293,6 +331,9 @@ export const MainToRunnerMessage = Schema.Union([
   ConnectionCatalogResponseCommand,
   ConnectionToolResponseCommand,
   ConnectionCatalogChangedCommand,
+  LocalServerStartCommand,
+  LocalServerSendCommand,
+  LocalServerStopCommand,
   ProbeLivenessCommand,
   ProbeCapabilitiesCommand,
   GenerateTitleCommand,
@@ -497,6 +538,40 @@ export const ZekeToolRequestEvent = Schema.TaggedStruct("zeke_tool_request", {
   deadlineAt: StudioNonNegativeInt,
 });
 
+export const LocalServerStartedEvent = Schema.TaggedStruct("local_server_started", {
+  serverId: LocalServerId,
+});
+
+export const LocalServerReceivedEvent = Schema.TaggedStruct("local_server_received", {
+  serverId: LocalServerId,
+  message: LocalServerText,
+});
+
+export const localServerEndReasons = [
+  "stopped",
+  /** The files are not what the person trusted any more, so it was not started. */
+  "changed",
+  "not_started",
+  "exited",
+  /** It wrote too much, or what is no MCP message, or did not read what it was sent. */
+  "misbehaved",
+] as const;
+
+/** The process and all it started in its group are gone, or it never ran. Sent once. */
+export const LocalServerEndedEvent = Schema.TaggedStruct("local_server_ended", {
+  serverId: LocalServerId,
+  reason: Schema.Literals(localServerEndReasons),
+  /** Only of one that never got to work: what it said last, with secrets taken out. */
+  detail: Schema.NullOr(
+    Schema.String.check(Schema.isMaxLength(localServerLimits.maxFailureDetailLength)),
+  ),
+});
+
+export type LocalServerEvent =
+  | typeof LocalServerStartedEvent.Type
+  | typeof LocalServerReceivedEvent.Type
+  | typeof LocalServerEndedEvent.Type;
+
 export const RunnerToMainMessage = Schema.Union([
   HelloEvent,
   ReadyEvent,
@@ -514,6 +589,9 @@ export const RunnerToMainMessage = Schema.Union([
   ConnectionCatalogRequestEvent,
   ConnectionToolRequestEvent,
   ConnectionToolCancelledEvent,
+  LocalServerStartedEvent,
+  LocalServerReceivedEvent,
+  LocalServerEndedEvent,
   RunTerminalEvent,
   LivenessReportEvent,
   CapabilitiesReportEvent,

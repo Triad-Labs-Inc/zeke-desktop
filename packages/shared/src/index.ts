@@ -444,6 +444,15 @@ export {
   HelloEvent,
   InitializeCommand,
   LivenessReportEvent,
+  type LocalServerCommand,
+  LocalServerEndedEvent,
+  localServerEndReasons,
+  type LocalServerEvent,
+  LocalServerReceivedEvent,
+  LocalServerSendCommand,
+  LocalServerStartCommand,
+  LocalServerStartedEvent,
+  LocalServerStopCommand,
   MainToRunnerEnvelope,
   MainToRunnerMessage,
   PlanUpdatedEvent,
@@ -528,6 +537,7 @@ export {
   zekeToolTimeoutMillis,
 } from "./StudioZekeTools.ts";
 export * from "./connectionRules.ts";
+export * from "./localServerRules.ts";
 export * from "./StudioConnections.ts";
 export {
   zekeMessagePageSize,

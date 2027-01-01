@@ -29,6 +29,7 @@ import {
   type ProviderSessionsService,
   type SignInBrowser,
 } from "./HarnessAdapter.ts";
+import { makeLocalServerHost } from "./connections/local/localServerHost.ts";
 import { makeProcessHost, type ProcessHostService } from "./ProcessHost.ts";
 import { readOnlyDenial, readOnlyDocumentTools, readOnlyTarget } from "./readOnlyRun.ts";
 import { makeRunnerOutboundQueue, type RunnerOutboundQueue } from "./runnerQueue.ts";
@@ -849,6 +850,11 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
     },
   });
 
+  const localServers = makeLocalServerHost({
+    processHost,
+    emit: (event) => queue.emit(event),
+  });
+
   const failPendingChildAcks = (reason: string, runId?: string) => {
     for (const [key, pending] of Array.from(pendingChildAcks.entries())) {
       if (runId !== undefined && pending.runId !== runId) {
@@ -944,6 +950,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
   ) => {
     const deadline = Date.now() + Math.max(0, graceMillis);
     shuttingDown = true;
+    localServers.close();
     coalescer.flushAll();
     failPendingChildAcks(reason);
     for (const entry of activeRuns.values()) {
@@ -1084,6 +1091,11 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         for (const listener of activeRuns.get(payload.runId)?.connectionListeners ?? []) {
           listener();
         }
+        return;
+      case "local_server_start":
+      case "local_server_send":
+      case "local_server_stop":
+        localServers.handle(payload);
         return;
       case "ProbeLiveness": {
         const aliveRunIds: Array<string> = [];
