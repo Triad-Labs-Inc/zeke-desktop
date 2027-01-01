@@ -10,7 +10,7 @@ import { Notice } from "../notice.tsx";
 import { Button } from "../ui/button.tsx";
 import { SearchInput } from "../ui/search-input.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs.tsx";
-import { AddLinkedApp } from "./add-linked-app.tsx";
+import { AddApp } from "./add-app.tsx";
 import { AppDetails } from "./app-details.tsx";
 import { ConnectDialog, type ConnectSubject } from "./connect-dialog.tsx";
 import { ConnectedApps } from "./connected-apps.tsx";
@@ -156,15 +156,22 @@ export default function ConnectionsSettings({
 
   if (page?.kind === "add") {
     return (
-      <AddLinkedApp
+      <AddApp
         scope={scope}
         titleId={titleId}
         title={title}
-        onAdded={({ name }) => {
+        onLinked={({ name }) => {
           setNews(`${name} is connected.`);
           showTab("connected");
           setPage(null);
           void reload();
+        }}
+        onTrusted={({ connectionId }) => {
+          // Its page, where the person sees it start and what it offers.
+          void reload().then(() => {
+            showTab("connected");
+            setPage({ kind: "connection", connectionId });
+          });
         }}
         onBack={back}
       />
@@ -248,7 +255,11 @@ export default function ConnectionsSettings({
         </div>
         {isOnline ? null : (
           <RowsCard>
-            <FactRow icon={GlobeIcon} title="You’re offline" detail="Apps can’t be reached." />
+            <FactRow
+              icon={GlobeIcon}
+              title="You’re offline"
+              detail="Apps can’t be reached. Tools on this computer still work."
+            />
           </RowsCard>
         )}
         {overview?.storage === "unreadable" ? (

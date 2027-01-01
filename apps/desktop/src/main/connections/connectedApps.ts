@@ -250,6 +250,8 @@ export const makeConnectedApps = (deps: {
           }
           return response;
         }),
+      /** For a tool on this computer too, whose calls don't go through here. */
+      noteUse,
       /** Another sign-in took the place of `old`: what that one could do or see counts no more. */
       signInChanged: (ref: ConnectionRef, old: ConnectionSecrets | null) =>
         signInIdOf(ref).pipe(

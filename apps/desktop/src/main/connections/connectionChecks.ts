@@ -65,6 +65,7 @@ export interface CalledTool {
 export type CheckedCall =
   | (CalledTool & {
       readonly kind: "cleared";
+      readonly projectId: string | null;
       readonly decision: Exclude<ConnectionCallDecision, { readonly kind: "refuse" }>;
     })
   | {
@@ -295,9 +296,9 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
     );
 
   /** The account's connections that this workspace was given. */
-  const appsOf = ({ accountId, workspaceId }: StudioScope) =>
+  const appsOf = ({ accountId, workspaceId }: StudioScope, projectId: string | null) =>
     directory
-      .list(accountId)
+      .list(accountId, { workspaceId, projectId })
       .pipe(Effect.map((apps) => apps.filter((app) => app.workspaceIds.includes(workspaceId))));
 
   const choicesIn = (scope: StudioScope, chatId: string) =>
@@ -347,7 +348,7 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
       if (!(yield* isLive(caller))) return no(runIsOver);
       const standing = yield* standingOf(caller);
       if (standing === null) return no(runIsOver);
-      const named = namesOf(yield* appsOf(scope)).get(agentToolName);
+      const named = namesOf(yield* appsOf(scope, standing.chat.projectId)).get(agentToolName);
       if (named === undefined) return no(unknownTool);
       const { connection: app, tool } = named;
       const called: CalledTool = { app, tool, provider: standing.provider };
@@ -392,15 +393,34 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
         const decision = decideConnectionCall({ ...facts, toolState });
         return decision.kind === "refuse"
           ? no(refuse("not_allowed", reasonIn(app.name)[decision.reason]), called)
-          : { kind: "cleared", ...called, decision };
+          : { kind: "cleared", ...called, decision, projectId: standing.chat.projectId };
       };
-      return { kind: "known" as const, called, decide };
+      return { kind: "known" as const, called, decide, standing };
     }).pipe(inTime);
 
-  const listTools = (scope: StudioScope, { connectionId }: ConnectedApp, use: ToolListUse) =>
+  const listTools = (
+    caller: CheckedRun,
+    standing: Standing,
+    { connectionId }: ConnectedApp,
+    use: ToolListUse,
+  ) =>
     Effect.tryPromise({
       try: (signal) =>
-        deps.upstream.listTools({ accountId: scope.accountId, connectionId }, signal, use),
+        deps.upstream.listTools(
+          {
+            accountId: caller.scope.accountId,
+            connectionId,
+            from: {
+              workspaceId: caller.scope.workspaceId,
+              projectId: standing.chat.projectId,
+              runId: caller.runId,
+              isReadOnly: standing.isReadOnly,
+              isActive: caller.isActive,
+            },
+          },
+          signal,
+          use,
+        ),
       catch: () => new AppUnreachable(),
     }).pipe(
       Effect.timeoutOrElse({
@@ -418,7 +438,8 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
     Effect.gen(function* () {
       const limits = chat === null ? newThreadLimits : yield* limitsOf(scope, chat);
       const onInThread = yield* makeOnInThread(scope, chat?.chatId ?? null, limits);
-      const apps = yield* Effect.forEach(yield* directory.list(scope.accountId), (app) =>
+      const place = { workspaceId: scope.workspaceId, projectId };
+      const apps = yield* Effect.forEach(yield* directory.list(scope.accountId, place), (app) =>
         isInProject(scope, projectId, app).pipe(
           Effect.map((isUsedInProject): AppInThread => ({
             app,
@@ -488,7 +509,7 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
         const before = known.decide("known");
         if (before.kind === "refused") return before;
         const { app, tool } = known.called;
-        const state = yield* listTools(caller.scope, app, { since }).pipe(
+        const state = yield* listTools(caller, known.standing, app, { since }).pipe(
           Effect.map((offered) => (offered === null ? "old" : (stateNow(offered, tool) ?? "gone"))),
           Effect.orElseSucceed(() => "unreachable" as const),
         );
@@ -498,6 +519,13 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
           const now = yield* checkKnown(caller, agentToolName);
           const after = now.kind === "known" ? now.decide("known") : now;
           if (after.kind === "refused") return after;
+        }
+        if (state === "changed") {
+          // Which version counts here shows only when its project has listed.
+          const now = yield* checkKnown(caller, agentToolName);
+          if (now.kind === "known" && now.called.tool.fingerprint !== tool.fingerprint) {
+            return { kind: "again" as const, called: known.called };
+          }
         }
         if (state === "gone" || state === "unreachable") {
           return {
@@ -521,20 +549,22 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
         const { scope } = caller;
         const standing = (yield* isLive(caller)) ? yield* standingOf(caller) : null;
         if (standing === null || standing.isReadOnly) return { tools: [], notice: null };
-        const apps = yield* inTime(appsOf(scope));
+        const appsNow = inTime(appsOf(scope, standing.chat.projectId));
+        const apps = yield* appsNow;
         const onInThread = yield* inTime(makeOnInThread(scope, caller.chatId, standing));
         const usable = yield* Effect.forEach(
           apps.filter((app) => statusOf(app) === "ready" && onInThread(app).isOn),
           (app) =>
             Effect.gen(function* () {
               if (!(yield* inTime(isInProject(scope, standing.chat.projectId, app)))) return [];
-              const offered = (yield* listTools(scope, app, "show")) ?? [];
+              const offered = (yield* listTools(caller, standing, app, "show")) ?? [];
               return [{ connectionId: app.connectionId, rules: app.rules, offered }];
             }).pipe(Effect.orElseSucceed(() => [])),
           { concurrency: 8 },
         );
         let clashes = 0;
-        const names = namesOf(apps, () => {
+        // Once more: which version of a tool counts here shows only when its project has listed.
+        const names = namesOf(yield* appsNow, () => {
           clashes += 1;
         });
         if (clashes > 0) {

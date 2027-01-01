@@ -1,14 +1,20 @@
-import type { StudioScope } from "@zeke/shared";
+import type { ConnectionStatus, ConnectionToolResponse, StudioScope } from "@zeke/shared";
+import { isConnectionInProject } from "@zeke/shared/connectionRules";
 import { Data, Effect } from "effect";
+import { randomUUID } from "node:crypto";
 import type { ConnectionActivityEnd } from "../../connectionsIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "../studio/store/StudioStore.ts";
 import { scopeKeyOf } from "../studio/studioProjection.ts";
 import type { ConnectedApps } from "./connectedApps.ts";
 import { makeConnectionActivity } from "./connectionActivity.ts";
-import type { ConnectionPorts, UpstreamAnswer } from "./connectionPorts.ts";
+import type {
+  ConnectionPorts,
+  UpstreamAnswer,
+  UpstreamCaller,
+  UpstreamPort,
+} from "./connectionPorts.ts";
 import { signInOf } from "./connectionSignIns.ts";
 import type { Connection, ConnectionStoreService } from "./ConnectionStore.ts";
-import type { RemoteToolCall } from "./remote/remoteCalls.ts";
 
 /**
  * The person's connections as Studio's check of a call needs them (`connectionCalls.ts`), and what
@@ -21,6 +27,36 @@ export class WorkspaceClosed extends Data.TaggedError("WorkspaceClosed") {}
 /** How often an app that stays open for weeks deletes what is older than 30 days. */
 const dropsOldEvery = "1 hour";
 
+/** What an app or a local server answered, as the check of the call goes on with it. */
+export const upstreamAnswerOf = (response: ConnectionToolResponse): UpstreamAnswer => {
+  if (response.ok) {
+    const { content, structuredContent, isError } = response;
+    return {
+      kind: "answered",
+      content,
+      isError,
+      ...(structuredContent === undefined ? {} : { structuredContent }),
+    };
+  }
+  switch (response.error) {
+    case "outcome_unknown":
+      return { kind: "lost" };
+    case "signed_out":
+      return { kind: "not_sent", error: "signed_out" };
+    case "unavailable":
+    case "expired":
+      return { kind: "not_sent", error: "unavailable" };
+    default:
+      // The app turned the call away, or answered a look-up with too much. The words say
+      // which, and that is what an agent has to hear.
+      return {
+        kind: "answered",
+        content: [{ type: "text", text: response.message }],
+        isError: true,
+      };
+  }
+};
+
 type Follower = (change: { readonly accountId: string }) => Effect.Effect<void>;
 
 export type StudioConnectionPorts = Effect.Success<ReturnType<typeof makeStudioConnectionPorts>>;
@@ -28,17 +64,36 @@ export type StudioConnectionPorts = Effect.Success<ReturnType<typeof makeStudioC
 export const makeStudioConnectionPorts = (deps: {
   readonly store: ConnectionStoreService;
   readonly apps: Pick<ConnectedApps, "listTools" | "callTool" | "isTurnedAway" | "statusOf">;
+  /** What runs on this computer, beside the apps on the web. */
+  readonly local: {
+    readonly upstream: UpstreamPort;
+    readonly statusOf: (
+      accountId: string,
+      connection: Connection,
+      place: Pick<UpstreamCaller, "workspaceId" | "projectId"> | undefined,
+    ) => ConnectionStatus;
+    readonly acceptedAt: (
+      connection: Connection,
+      place: Pick<UpstreamCaller, "workspaceId" | "projectId"> | undefined,
+    ) => Connection["acceptedTools"];
+    /** Without waiting for the processes: neither a workspace that closes nor a change may. */
+    readonly endIn: (scope: StudioScope, projectId?: string) => Effect.Effect<void>;
+  };
+  /** A project was archived, which the window did not ask of the connections. */
+  readonly projectsChanged: (scope: StudioScope) => Effect.Effect<void>;
   readonly studio: StudioStoreService;
   /** Whether an unreadable file of the account's was set aside: it may hold connections. */
   readonly hasSetAside: (accountId: string) => Effect.Effect<boolean>;
   readonly activityEnded: (scope: StudioScope, end: ConnectionActivityEnd) => Effect.Effect<void>;
 }) =>
   Effect.gen(function* () {
-    const { store, apps, studio } = deps;
+    const { store, apps, local, studio } = deps;
     const serviceScope = yield* Effect.scope;
     const runPromise = Effect.runPromiseWith(yield* Effect.context());
     const open = new Map<string, StudioScope>();
     const followers: Array<Follower> = [];
+    /** Connections whose projects are saved and they themselves maybe not yet. */
+    const beingMade = new Set<string>();
 
     const inOpen = <A>(
       scope: StudioScope,
@@ -57,7 +112,10 @@ export const makeStudioConnectionPorts = (deps: {
       Effect.gen(function* () {
         if (store.endsWithApp) return;
         // First: a connection made meanwhile is then in the store's list, not taken for a gone one.
-        const known = yield* inOpen(scope, studio.listKnownConnectionIds(scope));
+        // One being made may not be there yet, and without its projects it would be open to all.
+        const known = yield* inOpen(scope, studio.listKnownConnectionIds(scope)).pipe(
+          Effect.map((ids) => ids.filter((id) => !beingMade.has(id))),
+        );
         if (known.length === 0) return;
         const existing = yield* store.list(scope.accountId);
         if (yield* deps.hasSetAside(scope.accountId)) return;
@@ -103,55 +161,35 @@ export const makeStudioConnectionPorts = (deps: {
       Effect.forkIn(serviceScope),
     );
 
-    const send = (call: RemoteToolCall): Effect.Effect<UpstreamAnswer> =>
-      apps.callTool(call).pipe(
-        Effect.map((response): UpstreamAnswer => {
-          if (response.ok) {
-            const { content, structuredContent, isError } = response;
-            return {
-              kind: "answered",
-              content,
-              isError,
-              ...(structuredContent === undefined ? {} : { structuredContent }),
-            };
-          }
-          switch (response.error) {
-            case "outcome_unknown":
-              return { kind: "lost" };
-            case "signed_out":
-              return { kind: "not_sent", error: "signed_out" };
-            case "unavailable":
-            case "expired":
-              return { kind: "not_sent", error: "unavailable" };
-            default:
-              // The app turned the call away, or answered a look-up with too much. The words say
-              // which, and that is what an agent has to hear.
-              return {
-                kind: "answered",
-                content: [{ type: "text", text: response.message }],
-                isError: true,
-              };
-          }
-        }),
-      );
+    const tellAgents = (accountId: string) =>
+      Effect.forEach([...followers], (follower) => follower({ accountId }), { discard: true });
 
     const ports: ConnectionPorts = {
       directory: {
-        list: (accountId) =>
+        list: (accountId, place) =>
           store.list(accountId).pipe(
             Effect.flatMap(
               Effect.forEach((connection) =>
                 signInIdOf(accountId, connection).pipe(
                   Effect.map((signInId) => ({
                     ...connection,
+                    acceptedTools: local.acceptedAt(connection, place),
                     signInId,
-                    seenStatus: apps.statusOf(connection),
+                    seenStatus:
+                      connection.server["_tag"] === "local"
+                        ? local.statusOf(accountId, connection, place)
+                        : apps.statusOf(connection),
                     // One that did not answer last time is asked again: nobody else would find out
-                    // that it is back. One that turned the sign-in away waits for the person.
+                    // that it is back. One that turned the sign-in away waits for the person. A tool
+                    // on this computer is only ever signed in by the values typed for it.
                     status:
-                      signInId === null || apps.isTurnedAway(connection.connectionId, signInId)
-                        ? ("signed_out" as const)
-                        : ("ready" as const),
+                      connection.server["_tag"] === "local"
+                        ? connection.trust === null
+                          ? ("needs_trust" as const)
+                          : ("ready" as const)
+                        : signInId === null || apps.isTurnedAway(connection.connectionId, signInId)
+                          ? ("signed_out" as const)
+                          : ("ready" as const),
                   })),
                 ),
               ),
@@ -175,31 +213,41 @@ export const makeStudioConnectionPorts = (deps: {
           ),
       },
       upstream: {
-        listTools: ({ accountId, connectionId }, signal, use) =>
-          runPromise(apps.listTools({ accountId, connectionId }, use), { signal }),
+        listTools: async (target, signal, use) => {
+          const { accountId, connectionId } = target;
+          const { server } = await runPromise(store.get(accountId, connectionId), { signal });
+          return server["_tag"] === "local"
+            ? local.upstream.listTools(target, signal, use)
+            : runPromise(apps.listTools({ accountId, connectionId }, use), { signal });
+        },
         // The signal goes to the app's client, which knows whether the call had left already.
-        callTool: (
-          { accountId, connectionId, signInId, tool, arguments: args, mayLeave },
-          signal,
-        ) =>
+        callTool: (call, signal) =>
           runPromise(
-            store.get(accountId, connectionId).pipe(
+            store.get(call.accountId, call.connectionId).pipe(
               Effect.matchEffect({
                 onFailure: () =>
                   Effect.succeed<UpstreamAnswer>({ kind: "not_sent", error: "unavailable" }),
-                onSuccess: ({ catalog }) =>
-                  send({
-                    connection: { accountId, connectionId },
-                    signInId,
-                    tool,
-                    group: catalog.find(({ name }) => name === tool)?.group ?? "delete",
-                    arguments: args,
-                    signal,
-                    mayLeave,
-                  }),
+                onSuccess: ({ catalog, server }) =>
+                  server["_tag"] === "local"
+                    ? Effect.promise(() => local.upstream.callTool(call, signal))
+                    : apps
+                        .callTool({
+                          connection: {
+                            accountId: call.accountId,
+                            connectionId: call.connectionId,
+                          },
+                          signInId: call.signInId,
+                          tool: call.tool,
+                          group: catalog.find(({ name }) => name === call.tool)?.group ?? "delete",
+                          arguments: call.arguments,
+                          mayLeave: call.mayLeave,
+                          signal,
+                        })
+                        .pipe(Effect.map(upstreamAnswerOf)),
               }),
             ),
           ),
+        runEnded: (runId) => local.upstream.runEnded?.(runId),
       },
       activity: activity.port,
       workspaces: {
@@ -209,7 +257,23 @@ export const makeStudioConnectionPorts = (deps: {
             // The keychain may take its time, and the workspace need not wait for it.
             return Effect.forkIn(dropGone(scope), serviceScope).pipe(Effect.asVoid);
           }),
-        closing: (scope) => Effect.sync(() => void open.delete(scopeKeyOf(scope))),
+        closing: (scope) =>
+          Effect.sync(() => void open.delete(scopeKeyOf(scope))).pipe(
+            Effect.andThen(local.endIn(scope)),
+          ),
+        projectGone: (scope, projectId) =>
+          // Studio's lock is held here, and the keychain may take its time to answer the rest.
+          local
+            .endIn(scope, projectId)
+            .pipe(
+              Effect.andThen(
+                tellAgents(scope.accountId).pipe(
+                  Effect.andThen(deps.projectsChanged(scope)),
+                  Effect.forkIn(serviceScope, { startImmediately: true }),
+                ),
+              ),
+              Effect.asVoid,
+            ),
       },
     };
 
@@ -218,9 +282,56 @@ export const makeStudioConnectionPorts = (deps: {
       readActivity: activity.readPage,
       clearActivity: activity.clear,
       /** Ends what a change takes away from the agents at work, and has them ask again. */
-      tellAgents: (accountId: string) =>
-        Effect.forEach([...followers], (follower) => follower({ accountId }), { discard: true }),
+      tellAgents,
+      /** Those that are not archived. Fails while the workspace is closed. */
+      openProjects: (scope: StudioScope) =>
+        inOpen(scope, studio.listProjects(scope)).pipe(
+          Effect.map((projects) => projects.map(({ projectId, name }) => ({ projectId, name }))),
+        ),
+      saveProjects: (
+        scope: StudioScope,
+        connectionId: string,
+        projectIds: ReadonlyArray<string> | null,
+      ) => inOpen(scope, studio.setConnectionProjects(scope, connectionId, projectIds)),
       projectsOf: ports.directory.getConnectionProjects,
+      /**
+       * Makes a connection for these projects only, or for all with `null`. They are saved first,
+       * so that whatever goes wrong it is never open to more of them; a crash in between leaves
+       * what `dropGone` drops.
+       */
+      createInProjects: <A, E>(
+        scope: StudioScope,
+        projectIds: ReadonlyArray<string> | null,
+        create: (connectionId: string) => Effect.Effect<A, E>,
+      ): Effect.Effect<A, E | StudioStoreError | WorkspaceClosed> =>
+        Effect.suspend(() => {
+          const connectionId = randomUUID();
+          beingMade.add(connectionId);
+          return inOpen(scope, studio.setConnectionProjects(scope, connectionId, projectIds)).pipe(
+            Effect.andThen(create(connectionId)),
+            Effect.onError(() =>
+              inOpen(scope, studio.setConnectionProjects(scope, connectionId, null)).pipe(
+                Effect.ignore,
+              ),
+            ),
+            Effect.ensuring(Effect.sync(() => void beingMade.delete(connectionId))),
+          );
+        }).pipe(Effect.uninterruptible),
+      /** Whether the workspace is open and uses the connection there. `false` if it can't say. */
+      isUsedIn: (scope: StudioScope, projectId: string | null, connectionId: string) =>
+        // Each by itself: the workspace may close in between, and a read opens its store again.
+        Effect.all([
+          inOpen(scope, studio.getConnectionProjects(scope, connectionId)),
+          projectId === null ? Effect.succeed([]) : inOpen(scope, studio.listProjects(scope)),
+        ]).pipe(
+          Effect.map(
+            ([projectIds, projects]) =>
+              isConnectionInProject(projectIds, projectId) &&
+              // An archived one is not among them.
+              (projectId === null || projects.some((project) => project.projectId === projectId)),
+          ),
+          Effect.orElseSucceed(() => false),
+        ),
       /** A workspace that is closed now drops it when it opens (`dropGone`). */
       removeFromOpen: (accountId: string, connectionId: string) =>
         Effect.suspend(() =>

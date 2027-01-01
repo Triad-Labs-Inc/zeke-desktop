@@ -41,18 +41,49 @@ export const signInWithEnvironment = (
       };
 };
 
+const keptIn = (signIn: ConnectionSecrets | null): Readonly<Record<string, string>> =>
+  signIn === null
+    ? {}
+    : Option.match(decodeKept(Redacted.value(signIn).data), {
+        onNone: () => ({}),
+        onSome: ({ environment }) => environment,
+      });
+
+/** The values kept so far for the variables `server` still names, and over them the new ones. */
+export const mergedEnvironment = (
+  server: LocalConnectionServer,
+  signIn: ConnectionSecrets | null,
+  typed: EnvironmentValues | undefined,
+): EnvironmentValues =>
+  Redacted.make({
+    ...Object.fromEntries(
+      Object.entries(keptIn(signIn)).filter(([name]) => server.environmentNames.includes(name)),
+    ),
+    ...(typed === undefined ? {} : Redacted.value(typed)),
+  });
+
+/** Where a variable's value comes from, for the window, which never gets the value. */
+export type EnvironmentValueSource = "kept" | "found" | "missing";
+
+export const valueSourcesOf = (
+  names: ReadonlyArray<string>,
+  signIn: ConnectionSecrets | null,
+  own: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<{ readonly name: string; readonly source: EnvironmentValueSource }> => {
+  const kept = keptIn(signIn);
+  return names.map((name) => {
+    if (Object.hasOwn(kept, name)) return { name, source: "kept" };
+    const value = Object.hasOwn(own, name) ? own[name] : undefined;
+    return { name, source: value !== undefined && isEnvironmentValue(value) ? "found" : "missing" };
+  });
+};
+
 export const environmentOf = (
   server: LocalConnectionServer,
   signIn: ConnectionSecrets | null,
   own: Readonly<Record<string, string | undefined>>,
 ): { readonly values: EnvironmentValues; readonly missing: ReadonlyArray<string> } => {
-  const kept: Readonly<Record<string, string>> =
-    signIn === null
-      ? {}
-      : Option.match(decodeKept(Redacted.value(signIn).data), {
-          onNone: () => ({}),
-          onSome: ({ environment }) => environment,
-        });
+  const kept = keptIn(signIn);
   const values: Record<string, string> = {};
   const missing: Array<string> = [];
   for (const name of server.environmentNames) {

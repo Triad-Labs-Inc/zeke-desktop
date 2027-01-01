@@ -71,7 +71,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@json-render/**", "zod", "zod/**"],
@@ -100,7 +100,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@json-render/**", "zod", "zod/**"],
@@ -141,7 +141,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@json-render/**", "zod", "zod/**"],
@@ -177,7 +177,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@json-render/**", "zod", "zod/**"],
@@ -218,7 +218,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@ui-sdk/**"],
@@ -255,7 +255,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@ui-sdk/**"],
@@ -288,7 +288,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@ui-sdk/**"],
@@ -321,7 +321,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@json-render/**", "zod", "zod/**"],
@@ -355,7 +355,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@json-render/**", "zod", "zod/**"],
@@ -377,7 +377,7 @@
     },
     {
       // The only place that uses the MCP SDK, behind the `RemoteApps` service.
-      "files": ["apps/desktop/src/main/connections/remote/**"],
+      "files": ["apps/desktop/src/main/connections/remote/mcpSdk.ts"],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -418,7 +418,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@json-render/**", "zod", "zod/**"],
@@ -467,7 +467,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@json-render/**", "zod", "zod/**"],
@@ -506,7 +506,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@json-render/**", "zod", "zod/**"],
@@ -541,7 +541,7 @@
             "patterns": [
               {
                 "group": ["@modelcontextprotocol/**"],
-                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote may import the MCP SDK."
+                "message": "Use the RemoteApps service. Only apps/desktop/src/main/connections/remote/mcpSdk.ts may import the MCP SDK."
               },
               {
                 "group": ["@json-render/**", "zod", "zod/**"],

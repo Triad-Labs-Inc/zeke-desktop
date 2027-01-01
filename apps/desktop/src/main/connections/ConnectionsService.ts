@@ -1,5 +1,5 @@
 import type { ConnectionView } from "@zeke/shared";
-import { Context, Data, Effect, Layer, Stream } from "effect";
+import { Context, Data, Effect, Layer, type Redacted, Stream } from "effect";
 import type { DirectoryApp } from "../../connectionDirectory.ts";
 import type {
   ActivityCursor,
@@ -11,6 +11,13 @@ import type {
   ConnectionsStorage,
   LinkedAppChoice,
 } from "../../connectionsIpc.ts";
+import type {
+  ConnectionProject,
+  LocalServerDetails,
+  LocalServerReviewed,
+  LocalServerToReview,
+  LocalValue,
+} from "../../localServersIpc.ts";
 
 /** The account and workspace main has selected, never what a window named. */
 export interface ConnectionsScope {
@@ -23,7 +30,8 @@ export interface ConnectionsScope {
  * tool is not the one that was on the screen any more.
  */
 export class ConnectionsFailure extends Data.TaggedError("ConnectionsFailure")<{
-  readonly reason: "gone" | "changed" | "unreachable" | "signed_out" | "limit" | "not_saved";
+  readonly reason:
+    "gone" | "changed" | "unreachable" | "signed_out" | "limit" | "not_kept" | "not_saved";
 }> {}
 
 export type ConnectionsEvent = ConnectionsScope &
@@ -38,6 +46,30 @@ export type ConnectionsEvent = ConnectionsScope &
   );
 
 type Doing<Value> = Effect.Effect<Value, ConnectionsFailure>;
+
+/** Tools on this computer. Until the person said yes to a review, nothing of them starts. */
+export interface LocalServerSettings {
+  /** As it is shown, or `null` when the person closed the dialog. */
+  chooseFolder(): Doing<string | null>;
+  findValues(
+    scope: ConnectionsScope,
+    connectionId: string | null,
+    names: ReadonlyArray<string>,
+  ): Doing<ReadonlyArray<LocalValue>>;
+  review(scope: ConnectionsScope, toReview: LocalServerToReview): Doing<LocalServerReviewed>;
+  /** Answers once it is saved; it starts after that. `gone`: nobody has looked at this. */
+  trust(
+    scope: ConnectionsScope,
+    reviewId: string,
+    values: Redacted.Redacted<Readonly<Record<string, string>>>,
+  ): Doing<
+    | { readonly kind: "trusted"; readonly connection: ConnectionView }
+    | { readonly kind: "look_again"; readonly review: LocalServerReviewed }
+  >;
+  read(scope: ConnectionsScope, connectionId: string): Doing<LocalServerDetails>;
+  stopStart(scope: ConnectionsScope, connectionId: string): Doing<void>;
+  showScript(scope: ConnectionsScope, connectionId: string): Doing<void>;
+}
 
 /** What Settings asks of the connections. It never answers with a sign-in. */
 export class ConnectionsService extends Context.Service<
@@ -101,6 +133,18 @@ export class ConnectionsService extends Context.Service<
       before: ActivityCursor | null,
     ): Doing<ConnectionActivityPage>;
     clearActivity(scope: ConnectionsScope, connectionId: string): Doing<void>;
+    /** The open workspace's. */
+    projects(scope: ConnectionsScope): Doing<ReadonlyArray<ConnectionProject>>;
+    /**
+     * Where in the open workspace it is used; `null` is everywhere. For a tool on this computer
+     * it also grants the workspace, once the projects are saved.
+     */
+    setProjects(
+      scope: ConnectionsScope,
+      connectionId: string,
+      projectIds: ReadonlyArray<string> | null,
+    ): Doing<ConnectionView>;
+    readonly local: LocalServerSettings;
     readonly events: Stream.Stream<ConnectionsEvent>;
   }
 >()("@zeke/desktop/ConnectionsService") {
@@ -125,6 +169,17 @@ export class ConnectionsService extends Context.Service<
       disconnect: () => gone,
       readActivity: () => gone,
       clearActivity: () => gone,
+      projects: () => Effect.succeed([]),
+      setProjects: () => gone,
+      local: {
+        chooseFolder: () => gone,
+        findValues: () => gone,
+        review: () => gone,
+        trust: () => gone,
+        read: () => gone,
+        stopStart: () => gone,
+        showScript: () => gone,
+      },
       events: Stream.empty,
     });
   });

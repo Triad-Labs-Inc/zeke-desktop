@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-  describeLocalServer,
   isRefusedEnvironmentName,
   type LocalServerFacts,
   localServerIdentity,
   mayKeepEnvironmentValue,
+  plainName,
   readCommand,
   readLocalServer,
+  shownArguments,
 } from "../src/localServerRules.ts";
 
 const read = (line: string) => {
@@ -327,15 +328,19 @@ describe("what a yes is for", () => {
     packages: [],
   };
 
-  it("is described with nothing hidden", () => {
-    expect(describeLocalServer(facts)).toEqual({
-      commandLine: String.raw`/bin/tool 'a b.js' 'it'\''s' '\u{202e}gnp.exe' --flag`,
-      program: "/bin/tool",
-      folder: "/work",
-      scripts: ["/work/a b.js"],
-      packages: [],
-      environmentNames: ["B", "A"],
-    });
+  it("shows its arguments with nothing hidden", () => {
+    expect(shownArguments(facts.args)).toBe(
+      String.raw`'a b.js' 'it'\''s' '\u{202e}gnp.exe' --flag`,
+    );
+  });
+
+  it.each([
+    [" Design\n\ttokens ", "Design tokens"],
+    ["Tok\u202eens\u200b\u2066", "Tokens"],
+    ["\u200b \u3164", ""],
+    ["Señal 東京 🎨", "Señal 東京 🎨"],
+  ])("has a name on one line, with nothing hidden (case %#)", (given, name) => {
+    expect(plainName(given)).toBe(name);
   });
 
   it("does not depend on the order or number of the names", () => {

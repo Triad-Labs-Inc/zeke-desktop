@@ -95,6 +95,14 @@ export const makeProjectOps = (args: {
              OR worktree_path IS NOT NULL OR worktree_branch IS NOT NULL)
       RETURNING chat_id`,
   );
+  /** A list that loses its last project stays an empty one: used nowhere, not everywhere. */
+  const takeFromConnectionsStmt = db.prepare(
+    `UPDATE connection_projects
+        SET project_ids_json = (SELECT json_group_array(value) FROM json_each(project_ids_json)
+                                 WHERE value != ?1),
+            updated_at = ?2
+      WHERE EXISTS (SELECT 1 FROM json_each(project_ids_json) WHERE value = ?1)`,
+  );
   const retireChatSessionsStmt = db.prepare(
     `UPDATE provider_sessions
         SET status = 'retired', updated_at = ?
@@ -199,6 +207,7 @@ export const makeProjectOps = (args: {
               retireChatSessionsStmt.run(archivedAt, resetRow.chat_id);
             }
           }
+          takeFromConnectionsStmt.run(projectId, archivedAt);
           const row = archiveProjectStmt.get(archivedAt, archivedAt, projectId);
           return decodeProjectRow(dbPath, requireRow(dbPath, row, "missing_project_after_archive"));
         });

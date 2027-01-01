@@ -76,6 +76,8 @@ export interface NewConnection extends Omit<
   SavedConnection,
   "connectionId" | "connectedAt" | "lastUsedAt" | "signInGeneration"
 > {
+  /** Made up before, for one that something was saved about already. */
+  readonly connectionId?: string;
   readonly signIn: ConnectionSecrets | null;
 }
 
@@ -83,6 +85,11 @@ export interface NewConnection extends Omit<
 export type ConnectionChange = Partial<
   Omit<SavedConnection, "connectionId" | "connectedAt" | "signInGeneration">
 >;
+
+/** What a change puts in place of the sign-in; `null` forgets it, and missing leaves it alone. */
+export interface ConnectionChangeWithSignIn extends ConnectionChange {
+  readonly signIn?: ConnectionSecrets | null;
+}
 
 export interface ConnectionSignInState {
   readonly generation: number;
@@ -119,6 +126,18 @@ export interface ConnectionStoreService {
     connectionId: string,
     change: (current: Connection) => ConnectionChange,
   ): Effect.Effect<Connection, ConnectionInvalid | ConnectionNotFound | ConnectionStoreFailed>;
+  /**
+   * `update` with the sign-in in the same write: what a connection runs, the yes to it and the
+   * values it gets go together, or none of them. Nothing is saved when `change` fails.
+   */
+  updateWithSignIn<E>(
+    accountId: string,
+    connectionId: string,
+    change: (
+      current: Connection,
+      signIn: ConnectionSecrets | null,
+    ) => Effect.Effect<ConnectionChangeWithSignIn, E>,
+  ): Effect.Effect<Connection, E | ConnectionInvalid | ConnectionNotFound | ConnectionStoreFailed>;
   /** Answers the sign-in it had, for the app to forget, or `undefined` when it was gone already. */
   remove(
     accountId: string,
@@ -333,6 +352,48 @@ const makeConnectionStore = Effect.gen(function* () {
       }),
     );
 
+  const updateWithSignIn: ConnectionStoreService["updateWithSignIn"] = (
+    accountId,
+    connectionId,
+    change,
+  ) =>
+    modify(accountId, (held) =>
+      Effect.gen(function* () {
+        const before = yield* find(held, connectionId);
+        const { signIn, ...changes } = yield* change(toConnection(before), before.signIn);
+        const isOtherServer =
+          changes.server !== undefined &&
+          canonicalJsonStringify(changes.server) !== canonicalJsonStringify(before.saved.server);
+        const { connectedAt, signInGeneration } = before.saved;
+        const saved = yield* checkedSaved({
+          ...before.saved,
+          ...(isOtherServer ? { trust: null } : {}),
+          ...changes,
+          connectionId,
+          connectedAt,
+          signInGeneration,
+        });
+        if (
+          signIn === undefined &&
+          canonicalJsonStringify(saved) === canonicalJsonStringify(before.saved)
+        ) {
+          return { result: toConnection(before) };
+        }
+        const changed = { saved, signIn: before.signIn };
+        const next =
+          signIn !== undefined
+            ? withSignIn(changed, signIn === null ? null : yield* checkedSignIn(signIn))
+            : isOtherServer
+              ? withSignIn(changed, null)
+              : changed;
+        return {
+          result: toConnection(next),
+          next: replace(held, next),
+          told: [{ kind: "updated", accountId, connectionId }],
+        };
+      }),
+    );
+
   const removeFile = (accountId: string, entry: AccountEntry) =>
     vault.remove(accountId).pipe(
       Effect.map(() => {
@@ -359,7 +420,7 @@ const makeConnectionStore = Effect.gen(function* () {
           }
           const saved = yield* checkedSaved({
             ...connection,
-            connectionId: randomUUID(),
+            connectionId: connection.connectionId ?? randomUUID(),
             connectedAt: new Date(yield* Clock.currentTimeMillis).toISOString(),
             lastUsedAt: null,
             signInGeneration: 0,
@@ -374,34 +435,9 @@ const makeConnectionStore = Effect.gen(function* () {
       ),
 
     update: (accountId, connectionId, change) =>
-      modify(accountId, (held) =>
-        Effect.gen(function* () {
-          const before = yield* find(held, connectionId);
-          const changes = change(toConnection(before));
-          const isOtherServer =
-            changes.server !== undefined &&
-            canonicalJsonStringify(changes.server) !== canonicalJsonStringify(before.saved.server);
-          const { connectedAt, signInGeneration } = before.saved;
-          const saved = yield* checkedSaved({
-            ...before.saved,
-            ...(isOtherServer ? { trust: null } : {}),
-            ...changes,
-            connectionId,
-            connectedAt,
-            signInGeneration,
-          });
-          if (canonicalJsonStringify(saved) === canonicalJsonStringify(before.saved)) {
-            return { result: toConnection(before) };
-          }
-          const changed = { saved, signIn: before.signIn };
-          const next = isOtherServer ? withSignIn(changed, null) : changed;
-          return {
-            result: toConnection(next),
-            next: replace(held, next),
-            told: [{ kind: "updated", accountId, connectionId }],
-          };
-        }),
-      ),
+      updateWithSignIn(accountId, connectionId, (current) => Effect.sync(() => change(current))),
+
+    updateWithSignIn,
 
     remove: (accountId, connectionId) =>
       modify(accountId, (held) => {

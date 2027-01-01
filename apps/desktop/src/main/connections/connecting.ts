@@ -290,7 +290,9 @@ export const makeConnecting = (deps: {
                 name: appName ?? nameOfLink(target.url),
                 host: new URL(target.url).host,
                 accountLabel: null,
-                tools: catalogOf(directory, null, tools).map((tool) => toolViewOf(tool, {})),
+                tools: catalogOf(directory, null, tools).map((tool) =>
+                  toolViewOf(tool, { acceptedTools: {} }),
+                ),
               },
             });
             // Then `addLinkedApp` finds nothing, and says that it took too long.

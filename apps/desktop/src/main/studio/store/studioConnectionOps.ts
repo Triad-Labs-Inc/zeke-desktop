@@ -124,6 +124,9 @@ export const makeConnectionOps = (args: {
     INSERT INTO connection_projects (connection_id, project_ids_json, updated_at) VALUES (?, ?, ?)
     ON CONFLICT (connection_id) DO UPDATE SET
       project_ids_json = excluded.project_ids_json, updated_at = excluded.updated_at`);
+  const openProjectStmt = db.prepare(
+    "SELECT 1 FROM projects WHERE project_id = ? AND archived_at IS NULL",
+  );
   const deleteProjectsStmt = db.prepare("DELETE FROM connection_projects WHERE connection_id = ?");
 
   const listChoicesStmt = db.prepare(
@@ -301,6 +304,7 @@ export const makeConnectionOps = (args: {
               );
         }),
 
+      /** Not for a project that is gone or archived: archiving took it out of every list. */
       setConnectionProjects: (
         connectionId: string,
         projectIds: ReadonlyArray<string> | null,
@@ -311,13 +315,19 @@ export const makeConnectionOps = (args: {
             deleteProjectsStmt.run(connectionId);
             return;
           }
+          // As it is typed: the check below leaves it an array of anything.
+          const wanted = projectIds;
           if (!Array.isArray(projectIds)) invalid("connection", "projectIds");
           for (const id of projectIds) assertNonEmptyId("project", "projectId", id);
-          upsertProjectsStmt.run(
-            connectionId,
-            JSON.stringify(Array.from(new Set(projectIds))),
-            nowIso(),
-          );
+          inStudioTransaction(db, () => {
+            const gone = wanted.find((id) => openProjectStmt.get(id) === undefined);
+            if (gone !== undefined) throw new StudioNotFoundError({ entity: "project", id: gone });
+            upsertProjectsStmt.run(
+              connectionId,
+              JSON.stringify(Array.from(new Set(projectIds))),
+              nowIso(),
+            );
+          });
         }),
 
       /** Only what the person chose in this thread; the rest goes by "On in new threads". */

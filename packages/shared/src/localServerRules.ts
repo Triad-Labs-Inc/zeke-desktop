@@ -575,35 +575,22 @@ export const localServerIdentity = ({
 /** Characters that could make a command look like another one on the screen. */
 const hidden = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0]/gu;
 
-const shown = (text: string): string =>
+/** Text of someone else's, with nothing in it that can't be seen. */
+export const shownText = (text: string): string =>
   text.replace(hidden, (found) => `\\u{${found.codePointAt(0)?.toString(16) ?? ""}}`);
 
+/** A name that someone else gave, or that was pasted, on one line and without any of those. */
+export const plainName = (text: string): string =>
+  text
+    .replace(/[\s\p{Cc}]/gu, " ")
+    .replace(hidden, "")
+    .replace(/ +/gu, " ")
+    .trim();
+
 const shownArgument = (argument: string): string => {
-  const text = shown(argument);
+  const text = shownText(argument);
   return /^[\w@%+=:,./-]+$/u.test(text) ? text : `'${text.replaceAll("'", String.raw`'\''`)}'`;
 };
 
-export interface LocalServerDescription {
-  /** The whole command, to read. Never to run: Zeke starts the program without a shell. */
-  readonly commandLine: string;
-  readonly program: string;
-  readonly folder: string;
-  /** Code on this computer it runs, the program aside. */
-  readonly scripts: ReadonlyArray<string>;
-  /** Packages it downloads and runs. What those need in turn is not pinned by this. */
-  readonly packages: ReadonlyArray<LocalServerPackage>;
-  readonly environmentNames: ReadonlyArray<string>;
-}
-
-/** What the person reads before they say yes. */
-export const describeLocalServer = (facts: LocalServerFacts): LocalServerDescription => {
-  const program = facts.files.find(({ role }) => role === "program")?.path ?? "";
-  return {
-    commandLine: [program, ...facts.args].map(shownArgument).join(" "),
-    program: shown(program),
-    folder: shown(facts.folder),
-    scripts: facts.files.filter(({ role }) => role === "script").map(({ path }) => shown(path)),
-    packages: facts.packages,
-    environmentNames: facts.environmentNames,
-  };
-};
+export const shownArguments = (args: ReadonlyArray<string>): string =>
+  args.map(shownArgument).join(" ");

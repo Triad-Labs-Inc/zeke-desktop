@@ -8,7 +8,9 @@ import { StudioConnections } from "../src/main/connections/connectionPorts.ts";
 import { ConnectionsService } from "../src/main/connections/ConnectionsService.ts";
 import { ConnectionStore } from "../src/main/connections/ConnectionStore.ts";
 import { connectionsLayer } from "../src/main/connections/liveConnections.ts";
+import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
+import { StudioFileShell } from "../src/main/studio/StudioDirectories.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import { startConnectionGateway } from "../src/runner/connections/connectionGateway.ts";
 import type { AdapterConnectionToolsBridge } from "../src/runner/HarnessAdapter.ts";
@@ -219,8 +221,15 @@ describe("an agent with a connected app", () => {
           Effect.promise(() =>
             upstream.callTool(
               {
-                ...scopeA,
+                accountId: scopeA.accountId,
                 connectionId,
+                from: {
+                  workspaceId: scopeA.workspaceId,
+                  projectId: null,
+                  runId: "run",
+                  isReadOnly: false,
+                  isActive: () => true,
+                },
                 signInId: used,
                 tool: "create",
                 arguments: {},
@@ -750,6 +759,13 @@ describe("connections switched off", () => {
           Layer.provide([
             Layer.mock(Accounts, { noServerNotice: "" }),
             Layer.mock(ConnectionStore, { endsWithApp: false }),
+            Layer.mock(RunnerSupervisor, {
+              state: () => assert.fail(),
+              activeRunCount: () => 0,
+              processGroups: () => new Map(),
+              subscribe: () => assert.fail(),
+            }),
+            Layer.mock(StudioFileShell, {}),
             Layer.mock(StudioStore, { scopeDbPath: () => "" }),
             Layer.mock(SystemBrowser, {}),
             Layer.mock(Workspaces, {}),

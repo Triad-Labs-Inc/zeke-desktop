@@ -99,6 +99,42 @@ export function fakeConnectionsApi({ connections = {} }: FakeConnectionsOptions)
       record("clearConnectionActivity", args);
       return (await connections.clearConnectionActivity?.(...args)) ?? off;
     },
+    getConnectionProjects: async (...args) => {
+      record("getConnectionProjects", args);
+      return (await connections.getConnectionProjects?.(...args)) ?? off;
+    },
+    setConnectionProjects: async (...args) => {
+      record("setConnectionProjects", args);
+      return (await connections.setConnectionProjects?.(...args)) ?? off;
+    },
+    chooseLocalFolder: async (...args) => {
+      record("chooseLocalFolder", args);
+      return (await connections.chooseLocalFolder?.(...args)) ?? off;
+    },
+    findLocalValues: async (...args) => {
+      record("findLocalValues", args);
+      return (await connections.findLocalValues?.(...args)) ?? off;
+    },
+    reviewLocalServer: async (...args) => {
+      record("reviewLocalServer", args);
+      return (await connections.reviewLocalServer?.(...args)) ?? off;
+    },
+    trustLocalServer: async (...args) => {
+      record("trustLocalServer", args);
+      return (await connections.trustLocalServer?.(...args)) ?? off;
+    },
+    readLocalServer: async (...args) => {
+      record("readLocalServer", args);
+      return (await connections.readLocalServer?.(...args)) ?? off;
+    },
+    stopLocalServerStart: async (...args) => {
+      record("stopLocalServerStart", args);
+      return (await connections.stopLocalServerStart?.(...args)) ?? off;
+    },
+    showLocalScript: async (...args) => {
+      record("showLocalScript", args);
+      return (await connections.showLocalScript?.(...args)) ?? off;
+    },
     onConnectionsNotice: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);

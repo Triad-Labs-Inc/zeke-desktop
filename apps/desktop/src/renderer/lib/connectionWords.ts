@@ -81,11 +81,18 @@ export const accessLine = (connection: Pick<ConnectionSummary, "appId" | "access
   return `${access.charAt(0).toUpperCase()}${access.slice(1)}`;
 };
 
-/** Where an unlisted app is, who is signed in and what agents may do, under a connection's name. */
+/** Where one is that the directory doesn't list; `null` for a listed app. */
+export const placeOf = ({
+  host,
+  isLocal,
+}: Pick<ConnectionSummary, "host" | "isLocal">): string | null =>
+  isLocal ? "On this computer" : host;
+
+/** Where an unlisted one is, who is signed in and what agents may do, under a connection's name. */
 export const connectionLine = (
-  connection: Pick<ConnectionSummary, "accountLabel" | "appId" | "access" | "host">,
+  connection: Pick<ConnectionSummary, "accountLabel" | "appId" | "access" | "host" | "isLocal">,
 ): string => {
-  const known = [connection.host, connection.accountLabel].filter((words) => words !== null);
+  const known = [placeOf(connection), connection.accountLabel].filter((words) => words !== null);
   return known.length === 0
     ? accessLine(connection)
     : [...known, accessWords(connection)].join(" · ");
@@ -93,15 +100,17 @@ export const connectionLine = (
 
 /** Why a connection waits for the person; `null` while it works. */
 export const needsYouWords = (
-  connection: Pick<ConnectionSummary, "status" | "waitingTools" | "changedTools">,
+  connection: Pick<ConnectionSummary, "status" | "waitingTools" | "changedTools" | "isLocal">,
 ): string | null => {
   switch (connection.status) {
     case "signed_out":
       return "Signed out. Agents can’t use it until you sign in.";
     case "unreachable":
-      return "Didn’t answer. You may need your company network.";
+      return connection.isLocal
+        ? "It didn’t start on this computer. Open it to see why."
+        : "Didn’t answer. You may need your company network.";
     case "needs_trust":
-      return "Its command isn’t trusted on this computer.";
+      return "Its command changed. Agents can’t use it until you check it again.";
     case "ready":
       return connection.waitingTools === 0 ? null : waitingWords(connection);
   }

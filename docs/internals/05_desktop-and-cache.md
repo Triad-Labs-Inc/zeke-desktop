@@ -709,6 +709,22 @@
   not start a package anew. It is the one kind of process the runner keeps that no run or provider
   owns, so whatever takes a connection, its trust or its place away must end it through
   `LocalServers`.
+- **The window only ever shows a local server, and never says what to run**
+  ([localServerSettings.ts](../../apps/desktop/src/main/connections/local/localServerSettings.ts)):
+  main keeps what it reviewed under an id, and a yes names that id. The files are read once more at
+  the yes, so what changed while someone was reading comes back to be looked at again. A value goes
+  to main once, with the yes, and no answer has a field that could bring one back.
+- **In `connection_projects`, no row means every project and an empty list means none.** So a local
+  server's projects are saved before its workspace is granted, or a failure in between would open it
+  to all, and archiving a project takes it out of each list but never deletes a list that is empty
+  then.
+- **The first start of a local server can take longer than an agent waits for its tools.** The start
+  goes on without the one who asked, and the agents are told once the list is there. The tools of
+  that first start count as looked at when the person started it, since they said yes a moment ago
+  and each tool asks; whatever comes later is blocked until they look.
+- **A local server's tool may read differently in each project**, as when its description names the
+  folder. Each version the person looked at counts, in the projects that offer exactly it, while the
+  rule is one for the tool. A remote app has one version, so a changed tool ends the yes to the old.
 - **Isolated IronCalc WASM worker (`studioSheetsEngine.ts`):** Both Studio workbooks and Space
   workbooks evaluate formulas in a stateless worker (`utilityProcess.fork` in Electron,
   `node:worker_threads` in Node) with a 15-second hard timeout that recycles wedged workers, a

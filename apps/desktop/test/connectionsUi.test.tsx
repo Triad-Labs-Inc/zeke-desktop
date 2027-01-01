@@ -1397,6 +1397,21 @@ describe("One connection", () => {
     expect(chosenIn("Delete")).toBe("Ask");
   });
 
+  it("keeps the projects open until they are saved, and says when they are not", async () => {
+    const save = Promise.withResolvers<ConnectionsAnswer<ConnectionEncoded>>();
+    const { user } = await openLinear({
+      ...mainWith([fakeConnection()]).answers,
+      getConnectionProjects: () => answered([{ projectId: "checkout", name: "Checkout" }]),
+      setConnectionProjects: () => save.promise,
+    });
+    await user.click(screen.getByRole("button", { name: "Change projects" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await user.keyboard("{Escape}");
+    await act(async () => save.resolve(notSaved));
+    expect(within(dialog).getByRole("alert").textContent).toBe(notSaved.message);
+  });
+
   it("holds the workspaces until they are saved, and says when they are not", async () => {
     const { user, save, dialog, button } = await saveWorkspaces();
     await user.click(button);

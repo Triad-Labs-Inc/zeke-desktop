@@ -271,6 +271,8 @@ import { boardPreviewPageName } from "../studioBoardPreviewPage.ts";
 import { makeElectronSheetsWorkerFactory } from "./studio/electronRunner.ts";
 import { Studio } from "./studio/Studio.ts";
 import { makeStudioIpcHandlers, type StudioIpcHandlers } from "./studio/studioIpcHandlers.ts";
+import { electronStudioFileShell } from "./studio/electronStudioFileShell.ts";
+import { RunnerSupervisor } from "./studio/RunnerSupervisor.ts";
 import { StudioStore } from "./studio/store/StudioStore.ts";
 import { StudioPublish } from "./studio/studioPublish.ts";
 import {
@@ -583,7 +585,12 @@ const servicesLayer = (
     remote: { version: app.getVersion(), clientMetadataUrl: null },
     folder: connectionsFolder,
   }).pipe(
-    Layer.provide([Layer.succeed(StudioStore, studioBootstrap.store), electronSystemBrowser]),
+    Layer.provide([
+      Layer.succeed(StudioStore, studioBootstrap.store),
+      Layer.succeed(RunnerSupervisor, studioBootstrap.supervisor),
+      electronStudioFileShell,
+      electronSystemBrowser,
+    ]),
   );
   const connectionsCalls = ConnectionsCalls.layer.pipe(
     Layer.provide([connectedApps, electronConnectionsListener(appPageUrl())]),

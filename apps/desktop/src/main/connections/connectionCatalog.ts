@@ -51,26 +51,37 @@ export const acceptedByDirectory = (
   );
 };
 
+type Accepted = Pick<Connection, "acceptedTools"> & {
+  readonly otherAccepted?: Connection["otherAccepted"] | undefined;
+};
+
+/** Every version of a tool that the person has seen, the newest first. */
+export const acceptedVersions = (
+  { acceptedTools, otherAccepted = {} }: Accepted,
+  name: string,
+): ReadonlyArray<string> =>
+  [acceptedTools, otherAccepted].flatMap((of) => (Object.hasOwn(of, name) ? (of[name] ?? []) : []));
+
 export const stateOf = (
   { name, fingerprint }: SeenTool,
-  acceptedTools: Readonly<Record<string, string>>,
+  { acceptedTools, otherAccepted }: Accepted,
 ): ConnectionToolState =>
   !Object.hasOwn(acceptedTools, name)
     ? "new"
-    : acceptedTools[name] === fingerprint
+    : acceptedVersions({ acceptedTools, otherAccepted }, name).includes(fingerprint)
       ? "known"
       : "changed";
 
 export const toolViewOf = (
   { name, title, description, inputSchema, group, fingerprint }: ConnectionCatalogTool,
-  acceptedTools: Readonly<Record<string, string>>,
+  accepted: Accepted,
 ): ConnectionView["tools"][number] => ({
   name,
   title,
   description,
   group,
   fingerprint,
-  state: stateOf({ name, fingerprint }, acceptedTools),
+  state: stateOf({ name, fingerprint }, accepted),
   ...(canAgentsTake({ name, description, inputSchema }) ? {} : { isUnusable: true as const }),
 });
 
@@ -93,6 +104,6 @@ export const viewOf = (
   isOnInNewThreads: connection.isOnInNewThreads,
   stillAsksInFullAccess: connection.stillAsksInFullAccess,
   rules: connection.rules,
-  tools: connection.catalog.map((tool) => toolViewOf(tool, connection.acceptedTools)),
+  tools: connection.catalog.map((tool) => toolViewOf(tool, connection)),
   ...now,
 });

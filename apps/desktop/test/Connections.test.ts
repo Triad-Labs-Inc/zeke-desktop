@@ -4,6 +4,7 @@ import { Deferred, Effect, Fiber, Layer, Queue, Schema, Stream } from "effect";
 import type { ConnectionEncoded, ConnectionsAnswer } from "../src/connectionsIpc.ts";
 import { summaryOf } from "../src/connectionSummary.ts";
 import { IpcChannel } from "../src/ipc.ts";
+import type { LocalServerDetails, LocalServerReviewed } from "../src/localServersIpc.ts";
 import { Accounts } from "../src/main/accounts/Accounts.ts";
 import { Workspaces } from "../src/main/workspaces/Workspaces.ts";
 import {
@@ -25,6 +26,20 @@ import { makeWorkspacesWorld, waitForWorkspaces, workspacesLayer } from "./works
 
 const attemptId = "33333333-3333-4333-8333-333333333333";
 const decodeView = Schema.decodeSync(ConnectionView);
+
+const refusedReview: LocalServerReviewed = {
+  kind: "refused",
+  refusal: { reason: "shell", program: "bash" },
+};
+const localDetails: LocalServerDetails = {
+  draft: { name: "Tokens", commandLine: "node t.mjs", folder: "~/tools", environmentNames: [] },
+  values: [],
+  isStarting: false,
+  hasListed: true,
+  trouble: null,
+  untrusted: null,
+  hasScript: true,
+};
 
 interface Answers {
   readonly connection?: ConnectionEncoded;
@@ -90,6 +105,17 @@ const setUp = ({
             storage: () => Effect.succeed("kept"),
             readActivity: doing("readActivity", { entries: [], next: null }),
             clearActivity: doing("clearActivity", undefined),
+            projects: doing("projects", [{ projectId: "project", name: "Checkout" }]),
+            setProjects: doing("setProjects", view),
+            local: {
+              chooseFolder: doing("chooseFolder", "~/projects"),
+              findValues: doing("findValues", []),
+              review: doing("review", refusedReview),
+              trust: doing("trust", { kind: "trusted" as const, connection: view }),
+              read: doing("readLocal", localDetails),
+              stopStart: doing("stopStart", undefined),
+              showScript: doing("showScript", undefined),
+            },
             events,
           }),
         ),
@@ -117,6 +143,14 @@ const run = <A, E>(
   }).pipe(Effect.provide(layer(events)));
 
 const seen = { name: "list_issues", fingerprint: fingerprintOf(1) };
+
+const tokens = {
+  name: "Tokens",
+  commandLine: "node tokens.mjs",
+  folder: "~/tools",
+  environmentNames: ["API_KEY"],
+  projectIds: ["project"],
+};
 
 /** Every call, as the window makes it. */
 const everyCall = (named: { accountId: string; workspaceId: string }) => {
@@ -148,6 +182,14 @@ const everyCall = (named: { accountId: string; workspaceId: string }) => {
     [IpcChannel.disconnectConnection, { ...named, connectionId }],
     [IpcChannel.readConnectionActivity, { ...named, connectionId, before: null }],
     [IpcChannel.clearConnectionActivity, { ...named, connectionId }],
+    [IpcChannel.getConnectionProjects, named],
+    [IpcChannel.setConnectionProjects, { ...named, connectionId, projectIds: ["project"] }],
+    [IpcChannel.findLocalValues, { ...named, connectionId: null, names: ["API_KEY"] }],
+    [IpcChannel.reviewLocalServer, { ...named, toReview: { ...tokens, kind: "new" } }],
+    [IpcChannel.trustLocalServer, { ...named, reviewId: attemptId, values: { API_KEY: "x" } }],
+    [IpcChannel.readLocalServer, { ...named, connectionId }],
+    [IpcChannel.stopLocalServerStart, { ...named, connectionId }],
+    [IpcChannel.showLocalScript, { ...named, connectionId }],
   ] as const;
 };
 

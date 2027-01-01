@@ -8,10 +8,12 @@ import {
   RemoteConnectionServer,
   StudioIsoTimestamp,
   StudioNonEmptyId,
+  EnvironmentName,
   WorkspaceId,
 } from "@zeke/shared";
 import { connectionLimits } from "@zeke/shared/connectionRules";
-import { Context, Effect, Layer, Option, Schema, Stream } from "effect";
+import { localServerLimits } from "@zeke/shared/localServerRules";
+import { Context, Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
 import type {
   ConnectionActivityPage,
   ConnectionEncoded,
@@ -20,6 +22,13 @@ import type {
 } from "../../connectionsIpc.ts";
 import { summaryOf } from "../../connectionSummary.ts";
 import { IpcChannel } from "../../ipc.ts";
+import type {
+  ConnectionProject,
+  LocalServerDetails,
+  LocalServerReviewed,
+  LocalServerTrusted,
+  LocalValue,
+} from "../../localServersIpc.ts";
 import { Accounts } from "../accounts/Accounts.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import {
@@ -52,6 +61,11 @@ export const connectionsNotices = {
   notYourWorkspace: "You are not in all of these workspaces any more. Choose again.",
   attemptOver: "That took too long, so nothing was saved. Try again.",
   changed: "The app changed this tool meanwhile, so nothing was saved. Here is how it is now.",
+  notChosen: "Zeke could not open that. Try again in a moment.",
+  notReviewed: "Zeke could not check that command. Try again in a moment.",
+  notKept: "Zeke can’t keep one of these values. Take it out, and set it before you open Zeke.",
+  reviewOver: "Zeke does not have this command in mind any more. Check it once more.",
+  projectGone: "One of these projects is gone. Choose again.",
   foundChanged: "The app changed its tools meanwhile. Check the link again.",
 } as const;
 
@@ -125,6 +139,48 @@ const decodeActivity = Schema.decodeUnknownOption(
     ),
   }),
 );
+const ProjectIds = Schema.NullOr(
+  Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(1_000),
+  ),
+);
+const EnvironmentNames = Schema.Array(EnvironmentName).check(Schema.isMaxLength(50));
+const Draft = {
+  name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  commandLine: Schema.String.check(Schema.isMaxLength(32_768)),
+  folder: Schema.String.check(Schema.isMaxLength(4_096)),
+  environmentNames: EnvironmentNames,
+};
+const decodeProjects = Schema.decodeUnknownOption(
+  Schema.Struct({ ...One, projectIds: ProjectIds }),
+);
+const decodeNames = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Named,
+    connectionId: Schema.NullOr(ConnectionId),
+    names: EnvironmentNames,
+  }),
+);
+const decodeReview = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Named,
+    toReview: Schema.Union([
+      Schema.Struct({ ...Draft, kind: Schema.Literal("new"), projectIds: ProjectIds }),
+      Schema.Struct({ ...Draft, kind: Schema.Literal("change"), connectionId: ConnectionId }),
+    ]),
+  }),
+);
+const decodeTrust = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Named,
+    reviewId: AttemptId,
+    values: Schema.Record(
+      EnvironmentName,
+      Schema.String.check(Schema.isMaxLength(localServerLimits.maxEnvironmentValueLength)),
+    ),
+  }),
+);
 
 const encodeView = Schema.encodeSync(ConnectionView);
 
@@ -145,6 +201,15 @@ export interface ConnectionsIpcHandlers {
   readonly [IpcChannel.disconnectConnection]: Answers<null>;
   readonly [IpcChannel.readConnectionActivity]: Answers<ConnectionActivityPage>;
   readonly [IpcChannel.clearConnectionActivity]: Answers<null>;
+  readonly [IpcChannel.getConnectionProjects]: Answers<ReadonlyArray<ConnectionProject>>;
+  readonly [IpcChannel.setConnectionProjects]: Answers<ConnectionEncoded>;
+  readonly [IpcChannel.chooseLocalFolder]: Answers<string | null>;
+  readonly [IpcChannel.findLocalValues]: Answers<ReadonlyArray<LocalValue>>;
+  readonly [IpcChannel.reviewLocalServer]: Answers<LocalServerReviewed>;
+  readonly [IpcChannel.trustLocalServer]: Answers<LocalServerTrusted>;
+  readonly [IpcChannel.readLocalServer]: Answers<LocalServerDetails>;
+  readonly [IpcChannel.stopLocalServerStart]: Answers<null>;
+  readonly [IpcChannel.showLocalScript]: Answers<null>;
 }
 
 const problem = (message: string) => ({ status: "error", message }) as const;
@@ -207,6 +272,8 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
         return problem(connectionsNotices.signedOut);
       case "limit":
         return problem(connectionsNotices.limit);
+      case "not_kept":
+        return problem(connectionsNotices.notKept);
       case "changed":
       case "not_saved":
         return problem(otherwise);
@@ -258,6 +325,14 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
       Effect.catchIf(isGone, () => Effect.succeed(problem(connectionsNotices.attemptOver))),
     );
 
+  /** It was archived since the window listed it. */
+  const projectGone = <Value>(
+    acting: Effect.Effect<ConnectionsAnswer<Value>, ConnectionsFailure>,
+  ): Effect.Effect<ConnectionsAnswer<Value>, ConnectionsFailure> =>
+    acting.pipe(
+      Effect.catchIf(isChanged, () => Effect.succeed(problem(connectionsNotices.projectGone))),
+    );
+
   /** Whether main itself lists all of `workspaceIds` for the account. */
   const areTheirs = (accountId: string, workspaceIds: ReadonlyArray<string>) =>
     Effect.map(workspaces.view, (view) => {
@@ -265,7 +340,8 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
       return workspaceIds.every((id) => listed.some((workspace) => workspace.id === id));
     });
 
-  const { notLoaded, notCleared, notSaved, notStarted, foundChanged } = connectionsNotices;
+  const { notLoaded, notCleared, notSaved, notStarted, notChosen, notReviewed, foundChanged } =
+    connectionsNotices;
   const handlers: ConnectionsIpcHandlers = {
     [IpcChannel.getConnections]: answer(decodeNamed, notLoaded, (scope) =>
       Effect.map(
@@ -375,6 +451,46 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
     ),
     [IpcChannel.clearConnectionActivity]: answer(decodeOne, notCleared, (scope, { connectionId }) =>
       connections.clearActivity(scope, connectionId).pipe(nothing),
+    ),
+    [IpcChannel.getConnectionProjects]: answer(decodeNamed, notLoaded, (scope) =>
+      connections.projects(scope).pipe(Effect.map(done)),
+    ),
+    [IpcChannel.setConnectionProjects]: answer(
+      decodeProjects,
+      notSaved,
+      (scope, { connectionId, projectIds }) =>
+        connections.setProjects(scope, connectionId, projectIds).pipe(asView, projectGone),
+    ),
+    [IpcChannel.chooseLocalFolder]: answer(decodeNamed, notChosen, () =>
+      connections.local.chooseFolder().pipe(Effect.map(done)),
+    ),
+    [IpcChannel.findLocalValues]: answer(decodeNames, notLoaded, (scope, { connectionId, names }) =>
+      connections.local.findValues(scope, connectionId, names).pipe(Effect.map(done)),
+    ),
+    [IpcChannel.reviewLocalServer]: answer(decodeReview, notReviewed, (scope, { toReview }) =>
+      connections.local.review(scope, toReview).pipe(Effect.map(done), projectGone),
+    ),
+    [IpcChannel.trustLocalServer]: answer(decodeTrust, notSaved, (scope, { reviewId, values }) =>
+      connections.local.trust(scope, reviewId, Redacted.make(values)).pipe(
+        Effect.map((trusted): ConnectionsAnswer<LocalServerTrusted> =>
+          done(
+            trusted.kind === "trusted"
+              ? { kind: "trusted", connection: encodeView(trusted.connection) }
+              : trusted,
+          ),
+        ),
+        projectGone,
+        Effect.catchIf(isGone, () => Effect.succeed(problem(connectionsNotices.reviewOver))),
+      ),
+    ),
+    [IpcChannel.readLocalServer]: answer(decodeOne, notLoaded, (scope, { connectionId }) =>
+      connections.local.read(scope, connectionId).pipe(Effect.map(done)),
+    ),
+    [IpcChannel.stopLocalServerStart]: answer(decodeOne, notSaved, (scope, { connectionId }) =>
+      connections.local.stopStart(scope, connectionId).pipe(nothing),
+    ),
+    [IpcChannel.showLocalScript]: answer(decodeOne, notChosen, (scope, { connectionId }) =>
+      connections.local.showScript(scope, connectionId).pipe(nothing),
     ),
   };
   return handlers;

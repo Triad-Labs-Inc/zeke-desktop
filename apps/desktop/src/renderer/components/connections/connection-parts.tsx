@@ -6,15 +6,31 @@ import { SettingsCard } from "../settings-rows.tsx";
 /** The pieces every page of Settings › Connections is made of. */
 
 export function BackToConnections({ onBack }: { onBack: () => void }) {
+  return <BackButton label="Back to Connections" text="Connections" onBack={onBack} />;
+}
+
+export function BackButton({
+  label,
+  text,
+  disabled = false,
+  onBack,
+}: {
+  /** Its name, where the text alone doesn't say that it goes back. */
+  label?: string;
+  text: string;
+  disabled?: boolean;
+  onBack: () => void;
+}) {
   return (
     <button
       type="button"
-      aria-label="Back to Connections"
+      aria-label={label}
+      disabled={disabled}
       onClick={onBack}
-      className="flex h-5 max-w-full items-center gap-1 self-start rounded-sm text-detail text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      className="flex h-5 max-w-full items-center gap-1 self-start rounded-sm text-detail text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50"
     >
       <ChevronLeftIcon aria-hidden="true" className="size-4 shrink-0" />
-      Connections
+      <span className="truncate">{text}</span>
     </button>
   );
 }
@@ -77,6 +93,7 @@ export function RowWords({
   detail,
   detailId,
   wraps = false,
+  wrapsTitle = false,
 }: {
   title: ReactNode;
   titleId?: string;
@@ -84,10 +101,17 @@ export function RowWords({
   detailId?: string;
   /** For a line that has to be read whole. */
   wraps?: boolean;
+  wrapsTitle?: boolean;
 }) {
   return (
     <span className="flex min-w-0 flex-1 flex-col">
-      <span id={titleId} className="truncate text-sm font-medium text-foreground">
+      <span
+        id={titleId}
+        className={cn(
+          "text-sm font-medium text-foreground",
+          wrapsTitle ? "wrap-anywhere" : "truncate",
+        )}
+      >
         {title}
       </span>
       {detail === undefined ? null : (
@@ -111,18 +135,21 @@ export function FactRow({
   iconClass,
   title,
   detail,
+  wrapsTitle = false,
   children,
 }: {
   icon: LucideIcon;
   iconClass?: string;
   title: ReactNode;
   detail: ReactNode;
+  /** For a title that names something of the person's, such as a path. */
+  wrapsTitle?: boolean;
   children?: ReactNode;
 }) {
   return (
     <div className="flex items-center gap-3 py-3.5">
       <Icon aria-hidden="true" className={cn("size-4 shrink-0 text-muted-foreground", iconClass)} />
-      <RowWords title={title} detail={detail} wraps />
+      <RowWords title={title} detail={detail} wraps wrapsTitle={wrapsTitle} />
       {children}
     </div>
   );

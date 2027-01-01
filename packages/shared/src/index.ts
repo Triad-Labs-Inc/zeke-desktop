@@ -537,6 +537,7 @@ export {
   zekeToolTimeoutMillis,
 } from "./StudioZekeTools.ts";
 export * from "./connectionRules.ts";
+export * from "./localServerCommandLine.ts";
 export * from "./localServerRules.ts";
 export * from "./StudioConnections.ts";
 export {

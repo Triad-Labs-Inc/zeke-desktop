@@ -8,15 +8,21 @@ import {
 } from "@zeke/shared";
 import { Deferred, Effect, Exit, Fiber, Layer, Redacted, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
+import type { ToolListUse } from "../src/main/connections/connectionPorts.ts";
 import {
   ConnectionStore,
   type ConnectionStoreChange,
 } from "../src/main/connections/ConnectionStore.ts";
 import { ConnectionFiles, ConnectionStoreFailed } from "../src/main/connections/connectionVault.ts";
-import { environmentOf } from "../src/main/connections/local/localServerEnvironment.ts";
+import { nextMoment } from "../src/main/connections/keptTools.ts";
+import {
+  type EnvironmentValues,
+  environmentOf,
+} from "../src/main/connections/local/localServerEnvironment.ts";
 import {
   LocalServerAccess,
   type LocalServerCaller,
@@ -24,6 +30,7 @@ import {
   LocalServerRunner,
   localServerRunnerOf,
   LocalServers,
+  seenOf,
 } from "../src/main/connections/local/LocalServers.ts";
 import { makeLocalServerWire } from "../src/main/connections/local/localServerTransport.ts";
 import { makeTestCipher } from "./accountsFakes.ts";
@@ -135,8 +142,19 @@ const makeFakeRunner = () => {
     stops: boolean;
     beforeLooking: () => void;
     mayRun: boolean;
+    tellsOfChanges: boolean;
+    /** How often it was asked for its tools. */
+    lists: number;
+    /** What its tool says it does, one for each time it is asked. */
+    descriptions: Array<string>;
+    /** Set, the next list waits here to be let go. */
+    held: Array<() => void> | undefined;
   } = {
     mayRun: true,
+    tellsOfChanges: false,
+    lists: 0,
+    descriptions: [],
+    held: undefined,
     behavior: "answers",
     stops: true,
     beforeLooking: ignore,
@@ -146,14 +164,26 @@ const makeFakeRunner = () => {
   const answer = (serverId: string, text: string) => {
     const message = decodeAsked(text);
     if (message.id === undefined || message.params?.name === "wait") return;
-    const tools = [{ name: "echo", description: "", inputSchema: { type: "object" } }];
+    const isList = message.method === "tools/list";
+    const description = (isList ? state.descriptions.shift() : undefined) ?? "";
+    const tools = [{ name: "echo", description, inputSchema: { type: "object" } }];
+    if (isList) state.lists += 1;
     const result =
-      message.method === "tools/list" ? { tools } : { content: [{ type: "text", text: serverId }] };
-    tell({
-      _tag: "local_server_received",
-      serverId,
-      message: JSON.stringify({ jsonrpc: "2.0", id: message.id, result }),
-    });
+      message.method === "tools/list"
+        ? { tools }
+        : message.method === "initialize"
+          ? { capabilities: { tools: { listChanged: state.tellsOfChanges } } }
+          : { content: [{ type: "text", text: serverId }] };
+    const go = () =>
+      tell({
+        _tag: "local_server_received",
+        serverId,
+        message: JSON.stringify({ jsonrpc: "2.0", id: message.id, result }),
+      });
+    const { held } = state;
+    if (!isList || held === undefined) return go();
+    state.held = undefined;
+    held.push(go);
   };
   const access = Layer.succeed(
     LocalServerAccess,
@@ -212,6 +242,10 @@ const decodeMainEnvelope = Schema.decodeUnknownSync(MainToRunnerEnvelope);
 
 const { signal } = new AbortController();
 
+/** Makes one whose projects could be saved. */
+const inProjects = <A, E>(_: unknown, create: (connectionId: string) => Effect.Effect<A, E>) =>
+  Effect.suspend(() => create(randomUUID()));
+
 /** Adds a server the way Settings will, and answers its id. */
 const add = (folder: string, more: Parameters<typeof localServer>[1] = {}) =>
   Effect.gen(function* () {
@@ -219,26 +253,45 @@ const add = (folder: string, more: Parameters<typeof localServer>[1] = {}) =>
     const server = localServer(folder, { command: "./tool", args: [], ...more });
     const { fingerprint } = yield* servers.review(server);
     const connection = yield* servers.add(
-      { ...scope, projectId: "project", name: "Tool", server, fingerprint },
-      () => Effect.void,
+      { ...scope, projectIds: ["project"], name: "Tool", server, fingerprint },
+      inProjects,
     );
     return connection.connectionId;
   });
 
 /** The person's yes to the command it has, as Settings gives it. */
-const trustAgain = (connectionId: string) =>
+const trustAgain = (
+  connectionId: string,
+  more: { readonly fingerprint?: string; readonly environment?: EnvironmentValues } = {},
+) =>
   Effect.gen(function* () {
     const servers = yield* LocalServers;
-    const { server } = yield* (yield* ConnectionStore).get(accountId, connectionId);
+    const connection = yield* (yield* ConnectionStore).get(accountId, connectionId);
+    const { name, server } = connection;
     if (server["_tag"] !== "local") return yield* Effect.die(new Error("not a local one"));
     const { fingerprint } = yield* servers.review(server);
-    return yield* servers.trust(accountId, connectionId, fingerprint);
+    const seen = seenOf(connection);
+    const entry = { accountId, connectionId, name, server, seen, fingerprint, ...more };
+    return yield* servers.replace(entry);
   });
 
-const callEcho = (from: LocalServerCaller, connectionId: string) =>
-  Effect.flatMap(LocalServers, (servers) =>
-    Effect.promise(() => servers.portFor(from, connectionId).callTool("echo", {}, signal)),
+const signInIdOf = (connectionId: string) =>
+  Effect.flatMap(ConnectionStore, (connections) => connections.get(accountId, connectionId)).pipe(
+    Effect.map(({ signInGeneration }) => String(signInGeneration)),
+    Effect.orElseSucceed(() => "gone"),
   );
+const callOf = (tool: string, signInId: string) => ({
+  tool,
+  arguments: {},
+  signInId,
+  mayLeave: () => true,
+});
+const callEcho = (from: LocalServerCaller, connectionId: string, more = {}) =>
+  Effect.gen(function* () {
+    const servers = yield* LocalServers;
+    const call = { ...callOf("echo", yield* signInIdOf(connectionId)), ...more };
+    return yield* Effect.promise(() => servers.portFor(from, connectionId).callTool(call, signal));
+  });
 const errorOf = (response: ConnectionToolResponse) => (response.ok ? null : response.error);
 const textOf = (response: ConnectionToolResponse): string => {
   const text = response.ok ? response.content[0]?.text : undefined;
@@ -271,17 +324,17 @@ describe("adding one", () => {
         const connections = yield* ConnectionStore;
         const server = localServer(makeFolder(), { command: "./tool", args: [] });
         const { fingerprint } = yield* servers.review(server);
-        const saved: Array<unknown> = [];
+        const before: Array<unknown> = [];
         const added = yield* servers.add(
-          { ...scope, projectId: "project", name: "Tool", server, fingerprint },
-          (connectionId, projectIds) =>
+          { ...scope, projectIds: ["project"], name: "Tool", server, fingerprint },
+          (projectIds, create) =>
             Effect.gen(function* () {
-              const [now] = yield* connections.list(accountId);
-              saved.push(connectionId, projectIds, now?.workspaceIds);
+              before.push(projectIds, yield* connections.list(accountId));
+              return yield* create("made up before");
             }),
         );
-        // No workspace had it before its projects were saved.
-        assert.deepStrictEqual(saved, [added.connectionId, ["project"], []]);
+        assert.deepStrictEqual(before, [["project"], []]);
+        assert.strictEqual(added.connectionId, "made up before");
         assert.deepStrictEqual(added.workspaceIds, [workspaceId]);
         assert.deepStrictEqual(added.rules.groups, { read: "ask", write: "ask", delete: "ask" });
         assert.deepStrictEqual(yield* servers.status(accountId, added.connectionId), {
@@ -301,37 +354,21 @@ describe("adding one", () => {
         const folder = makeFolder();
         const server = localServer(folder, { command: "./tool", args: [] });
         const { fingerprint } = yield* servers.review(server);
-        const entry = { ...scope, projectId: "project", name: "Tool", server, fingerprint };
+        const entry = { ...scope, projectIds: ["project"], name: "Tool", server, fingerprint };
         const failed = yield* Effect.exit(servers.add(entry, () => Effect.fail("disk")));
         assert.isTrue(Exit.isFailure(failed));
         writeProgram(path.join(folder, "tool"), "swapped");
-        const swapped = yield* Effect.flip(servers.add(entry, () => Effect.void));
+        const swapped = yield* Effect.flip(servers.add(entry, inProjects));
         assert.propertyVal(swapped, "reason", "needs_trust");
         assert.deepStrictEqual(yield* (yield* ConnectionStore).list(accountId), []);
       }),
     ),
   );
-
-  it.effect("leaves none behind when the window goes in the middle of it", () =>
-    withFake(() =>
-      Effect.gen(function* () {
-        const servers = yield* LocalServers;
-        const server = localServer(makeFolder(), { command: "./tool", args: [] });
-        const { fingerprint } = yield* servers.review(server);
-        const entry = { ...scope, projectId: "project", name: "Tool", server, fingerprint };
-        const saving = yield* Deferred.make<void>();
-        const adding = yield* Effect.forkChild(
-          servers.add(entry, () =>
-            Deferred.succeed(saving, undefined).pipe(Effect.andThen(Effect.never)),
-          ),
-        );
-        yield* Deferred.await(saving);
-        yield* Fiber.interrupt(adding);
-        assert.deepStrictEqual(yield* (yield* ConnectionStore).list(accountId), []);
-      }),
-    ),
-  );
 });
+
+/** Each call of it is one of its own. */
+const useOf = (use: "show" | "call"): ToolListUse =>
+  use === "show" ? use : { since: nextMoment() };
 
 describe("a process", () => {
   it.effect("is shared by the runs of a project and never by two projects", () =>
@@ -347,6 +384,106 @@ describe("a process", () => {
         assert.strictEqual(textOf(first), textOf(second));
         assert.strictEqual(new Set([first, other, none].map(textOf)).size, 3);
         assert.lengthOf(runner.starts(), 3);
+      }),
+    ),
+  );
+
+  it.effect(
+    "is asked again for what it offers when a call goes by it and it tells of nothing",
+    () =>
+      withFake((runner) =>
+        Effect.gen(function* () {
+          const servers = yield* LocalServers;
+          const id = yield* add(makeFolder());
+          const list = (use: "show" | "call") =>
+            Effect.promise(() =>
+              servers.portFor(caller("run-1"), id).listTools(signal, useOf(use)),
+            );
+          const shown = yield* list("show");
+          assert.strictEqual(yield* list("show"), shown);
+          assert.strictEqual(runner.state.lists, 1);
+          yield* list("call");
+          yield* list("call");
+          assert.strictEqual(runner.state.lists, 3);
+          const [first, second] = yield* Effect.all([list("call"), list("call")], {
+            concurrency: "unbounded",
+          });
+          assert.strictEqual(first, second);
+          assert.strictEqual(runner.state.lists, 4);
+          assert.strictEqual(yield* list("show"), first);
+          yield* TestClock.adjust("5 minutes");
+          yield* list("show");
+          assert.strictEqual(runner.state.lists, 5);
+        }),
+      ),
+  );
+
+  it.effect("is asked once for all calls until it says that its tools changed", () =>
+    withFake((runner) =>
+      Effect.gen(function* () {
+        const servers = yield* LocalServers;
+        runner.state.tellsOfChanges = true;
+        const id = yield* add(makeFolder());
+        const list = (use: "show" | "call") =>
+          Effect.promise(() => servers.portFor(caller("run-1"), id).listTools(signal, useOf(use)));
+        const saysChanged = Effect.sync(() =>
+          runner.tell({
+            _tag: "local_server_received",
+            serverId: runner.starts()[0]?.serverId ?? "",
+            message: '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}',
+          }),
+        );
+        yield* list("show");
+        yield* list("call");
+        assert.strictEqual(runner.state.lists, 1);
+        for (const use of ["call", "show"] as const) {
+          const { lists } = runner.state;
+          yield* saysChanged;
+          yield* list(use);
+          yield* list("call");
+          assert.strictEqual(runner.state.lists, lists + 1);
+        }
+        // Said while it was being listed: that list may be from before.
+        const { lists } = runner.state;
+        yield* saysChanged;
+        const listing = yield* Effect.forkChild(list("call"));
+        yield* Effect.promise(() => waitFor(() => runner.state.lists === lists + 1));
+        yield* saysChanged;
+        yield* Fiber.join(listing);
+        yield* list("show");
+        assert.strictEqual(runner.state.lists, lists + 2);
+      }),
+    ),
+  );
+
+  it.effect("goes by its newest list, also when an older one takes longer", () =>
+    withFake((runner) =>
+      Effect.gen(function* () {
+        const servers = yield* LocalServers;
+        runner.state.tellsOfChanges = true;
+        runner.state.descriptions = ["before", "after"];
+        const held: Array<() => void> = [];
+        runner.state.held = held;
+        const id = yield* add(makeFolder());
+        const list = Effect.promise(() =>
+          servers.portFor(caller("run-1"), id).listTools(signal, useOf("call")),
+        );
+        const older = yield* Effect.forkChild(list);
+        yield* Effect.promise(() => waitFor(() => held.length === 1));
+        runner.tell({
+          _tag: "local_server_received",
+          serverId: runner.starts()[0]?.serverId ?? "",
+          message: '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}',
+        });
+        yield* list;
+        for (const go of held) go();
+        yield* Fiber.join(older);
+        const told: Array<string | undefined> = [];
+        yield* callEcho(caller("run-1"), id, {
+          mayLeave: (offered?: ReadonlyArray<{ readonly description: string }> | null) =>
+            told.push(offered?.[0]?.description) > 0,
+        });
+        assert.deepStrictEqual(told, ["after"]);
       }),
     ),
   );
@@ -400,9 +537,10 @@ describe("a process", () => {
         let isActive = true;
         const ended = servers.portFor(caller("run-1", { isActive: () => isActive }), id);
         const stopped = servers.portFor(caller("run-2"), id);
-        const call = ended.callTool("echo", {}, signal);
-        const list = ended.listTools(signal).catch((error: unknown) => error);
-        const left = stopped.callTool("echo", {}, stop.signal).catch((error: unknown) => error);
+        const echo = callOf("echo", yield* signInIdOf(id));
+        const call = ended.callTool(echo, signal);
+        const list = ended.listTools(signal, "show").catch((error: unknown) => error);
+        const left = stopped.callTool(echo, stop.signal).catch((error: unknown) => error);
         yield* Effect.promise(() => waitFor(() => runner.starts().length > 0));
         const [started] = runner.starts();
         assert.isDefined(started);
@@ -456,10 +594,11 @@ describe("a process", () => {
         (runner) =>
           Effect.gen(function* () {
             const servers = yield* LocalServers;
+            const connections = yield* ConnectionStore;
             const context = yield* Effect.context<LocalServers | ConnectionStore>();
             const ways: ReadonlyArray<
               (id: string) => Effect.Effect<unknown, unknown, LocalServers | ConnectionStore>
-            > = [trustAgain];
+            > = [trustAgain, (id) => connections.clearSignIn(accountId, id, 0)];
             for (const way of ways) {
               const id = yield* add(makeFolder());
               reads.meanwhile = way(id).pipe(
@@ -467,7 +606,9 @@ describe("a process", () => {
                 Effect.provide(context),
               );
               const late = yield* Effect.exit(
-                Effect.tryPromise(() => servers.portFor(caller("late"), id).listTools(signal)),
+                Effect.tryPromise(() =>
+                  servers.portFor(caller("late"), id).listTools(signal, useOf("call")),
+                ),
               );
               assert.isTrue(Exit.isFailure(late));
               assert.isTrue((yield* callEcho(caller("newer"), id)).ok);
@@ -561,6 +702,23 @@ describe("a process", () => {
     ),
   );
 
+  it.effect("may start again in every project once the person checks it in one", () =>
+    withFake((runner) =>
+      Effect.gen(function* () {
+        const servers = yield* LocalServers;
+        const id = yield* add(makeFolder());
+        const elsewhere = () => callEcho(caller("run-2", { projectId: "other" }), id);
+        runner.state.behavior = "fails";
+        for (let turn = 0; turn < 4; turn += 1) yield* elsewhere();
+        assert.lengthOf(runner.starts(), 3);
+        runner.state.behavior = "answers";
+        assert.strictEqual(errorOf(yield* elsewhere()), "unavailable");
+        yield* servers.check({ ...scope, projectId: "project" }, id);
+        assert.isTrue((yield* elsewhere()).ok);
+      }),
+    ),
+  );
+
   it.effect("has no failures left once its connection or account is gone", () => {
     const followers: Array<(change: ConnectionStoreChange) => Effect.Effect<void>> = [];
     const tell = (change: ConnectionStoreChange) =>
@@ -620,15 +778,16 @@ describe("a process", () => {
         const servers = yield* LocalServers;
         const id = yield* add(makeFolder());
         const port = servers.portFor(caller("run-1"), id);
+        const wait = callOf("wait", yield* signInIdOf(id));
         const leaving = new AbortController();
-        const left = port.callTool("wait", {}, leaving.signal).then(
+        const left = port.callTool(wait, leaving.signal).then(
           () => "answered",
           (error: unknown) => error,
         );
         yield* callEcho(caller("run-1"), id);
         leaving.abort("left");
         assert.strictEqual(yield* Effect.promise(() => left), "left");
-        const lost = port.callTool("wait", {}, signal);
+        const lost = port.callTool(wait, signal);
         yield* callEcho(caller("run-1"), id);
         const serverId = runner.starts()[0]?.serverId ?? "";
         // A damaged line: nothing after it can be trusted.
@@ -728,16 +887,99 @@ describe("trust", () => {
         assert.strictEqual(errorOf(yield* callEcho(caller("run-1"), id)), "not_allowed");
         assert.lengthOf(runner.starts(), 1);
 
-        const stale = yield* Effect.flip(servers.trust(accountId, id, "0".repeat(64)));
+        const stale = yield* Effect.flip(trustAgain(id, { fingerprint: "0".repeat(64) }));
         assert.propertyVal(stale, "reason", "needs_trust");
-        const connection = yield* (yield* ConnectionStore).get(accountId, id);
-        if (connection.server["_tag"] !== "local") return;
-        const { fingerprint } = yield* servers.review(connection.server);
-        yield* servers.trust(accountId, id, fingerprint);
+        yield* trustAgain(id);
         assert.isTrue((yield* callEcho(caller("run-1"), id)).ok);
       }),
     ),
   );
+
+  it.effect("goes by what it replaces, also when another yes already put the same command", () =>
+    withFake((runner) =>
+      Effect.gen(function* () {
+        const servers = yield* LocalServers;
+        const folder = makeFolder();
+        const connectionId = yield* add(folder);
+        const more = { environmentNames: ["FERNHILL_KEY"] };
+        const server = localServer(folder, { command: "./tool", args: [], ...more });
+        const seen = seenOf(yield* (yield* ConnectionStore).get(accountId, connectionId));
+        const { fingerprint } = yield* servers.review(server);
+        const yes = (name: string) =>
+          servers.replace({
+            accountId,
+            connectionId,
+            name,
+            server,
+            seen,
+            fingerprint,
+            environment: Redacted.make({ FERNHILL_KEY: name }),
+          });
+        yield* yes("first");
+        assert.propertyVal(yield* Effect.flip(yes("second")), "reason", "needs_trust");
+        const { name } = yield* (yield* ConnectionStore).get(accountId, connectionId);
+        assert.strictEqual(name, "first");
+        yield* callEcho(caller("run-1"), connectionId);
+        assert.deepStrictEqual(runner.starts()[0]?.environment, { FERNHILL_KEY: "first" });
+      }),
+    ),
+  );
+
+  it.effect("comes with the command and the values in one write, or not at all", () => {
+    const disk = { writesLeft: Number.POSITIVE_INFINITY };
+    const write = Effect.suspend(() => {
+      disk.writesLeft -= 1;
+      return disk.writesLeft < 0
+        ? Effect.fail(new ConnectionStoreFailed({ operation: "write" }))
+        : Effect.void;
+    });
+    return withFake(
+      (runner) =>
+        Effect.gen(function* () {
+          const servers = yield* LocalServers;
+          const connections = yield* ConnectionStore;
+          const folder = makeFolder();
+          const more = { environmentNames: ["FERNHILL_KEY"] };
+          const id = yield* add(folder, more);
+          yield* trustAgain(id, { environment: Redacted.make({ FERNHILL_KEY: "typed" }) });
+          yield* callEcho(caller("run-1"), id);
+          const server = localServer(folder, { command: "./tool", args: ["--other"], ...more });
+          const seen = seenOf(yield* connections.get(accountId, id));
+          const { fingerprint } = yield* servers.review(server);
+          const yes = { accountId, connectionId: id, name: "Other", server, seen, fingerprint };
+          const now = Effect.all([
+            connections.get(accountId, id),
+            connections
+              .readSignIn(accountId, id)
+              .pipe(Effect.map(({ signIn }) => signIn && Redacted.value(signIn))),
+          ]);
+          const told: Array<string> = [];
+          yield* connections.changes(({ kind }) => Effect.sync(() => void told.push(kind)));
+          const before = yield* now;
+
+          disk.writesLeft = 0;
+          yield* Effect.flip(servers.replace(yes));
+          assert.deepStrictEqual(yield* now, before);
+          assert.deepStrictEqual(told, []);
+          assert.deepStrictEqual(runner.stops(), []);
+
+          // A second write would fail.
+          disk.writesLeft = 1;
+          const saved = yield* servers.replace(yes);
+          const [connection, signIn] = yield* now;
+          assert.deepStrictEqual(connection, saved);
+          assert.deepStrictEqual(connection.server, server);
+          assert.strictEqual(connection.trust?.fingerprint, fingerprint);
+          assert.deepStrictEqual(signIn, before[1]);
+          assert.deepStrictEqual(told, ["updated"]);
+          assert.lengthOf(runner.stops(), 1);
+          disk.writesLeft = Number.POSITIVE_INFINITY;
+          yield* callEcho(caller("run-1"), id);
+          assert.deepStrictEqual(runner.starts().at(-1)?.environment, { FERNHILL_KEY: "typed" });
+        }),
+      storeWith(write),
+    );
+  });
 
   it.effect("ends too when the runner finds another file than main did", () =>
     withFake((runner) =>
@@ -828,8 +1070,7 @@ describe("trust", () => {
           assert.strictEqual((yield* servers.status(accountId, id)).status, "needs_trust");
           assert.lengthOf(runner.starts(), 1);
           disk.write = Effect.void;
-          const { trust } = yield* (yield* ConnectionStore).get(accountId, id);
-          yield* servers.trust(accountId, id, trust?.fingerprint ?? "");
+          yield* trustAgain(id);
           assert.isTrue((yield* callEcho(caller("run-1"), id)).ok);
         }),
       storeWith(Effect.suspend(() => disk.write)),
@@ -876,7 +1117,8 @@ describe("trust", () => {
           // All in one millisecond, and a real one.
           yield* TestClock.setTime(Date.UTC(2027, 0, 1));
           const servers = yield* LocalServers;
-          const context = yield* Effect.context<LocalServers>();
+          const connections = yield* ConnectionStore;
+          const context = yield* Effect.context<LocalServers | ConnectionStore>();
           const ready = (id: string) =>
             Effect.map(servers.status(accountId, id), ({ status }) => status === "ready");
           const looks: ReadonlyArray<typeof ready> = [
@@ -885,6 +1127,11 @@ describe("trust", () => {
               callEcho(caller("run-1"), id).pipe(
                 Effect.map(({ ok }) => ok),
                 Effect.provide(context),
+              ),
+            (id) =>
+              connections.get(accountId, id).pipe(
+                Effect.map((connection) => servers.isTrusted(accountId, connection)),
+                Effect.orDie,
               ),
           ];
           for (const isGood of looks) {
@@ -1031,15 +1278,15 @@ describe("the values of variables", () => {
         const missing = yield* Effect.flip(servers.check(place, id));
         assert.deepInclude(missing, { reason: "missing_environment", names });
         assert.deepStrictEqual(runner.starts(), []);
-        yield* servers.saveEnvironment(accountId, id, Redacted.make({ FERNHILL_KEY: "secret" }));
+        yield* trustAgain(id, { environment: Redacted.make({ FERNHILL_KEY: "secret" }) });
         yield* callEcho(caller("run-1"), id);
         assert.deepStrictEqual(runner.starts()[0]?.environment, { FERNHILL_KEY: "secret" });
         const shown = yield* (yield* ConnectionStore).get(accountId, id);
         assert.notInclude(JSON.stringify(shown), "secret");
-        yield* servers.saveEnvironment(accountId, id, Redacted.make({ FERNHILL_KEY: "newer" }));
+        yield* trustAgain(id, { environment: Redacted.make({ FERNHILL_KEY: "newer" }) });
         assert.lengthOf(runner.stops(), 1);
         const other = Redacted.make({ FERNHILL_KEY: "secret", OTHER: "secret" });
-        const refused = yield* Effect.flip(servers.saveEnvironment(accountId, id, other));
+        const refused = yield* Effect.flip(trustAgain(id, { environment: other }));
         assert.deepInclude(refused, { reason: "environment_not_kept", names: ["OTHER"] });
         assert.notInclude(JSON.stringify(refused), "secret");
       }),
@@ -1092,6 +1339,100 @@ describe("the values of variables", () => {
       storeFollowedBy(() => follower),
     );
   });
+
+  it.live("take a call only to a process that has the ones it was checked for", () => {
+    let told = Deferred.makeUnsafe<void>();
+    let reading: Effect.Effect<void> = Effect.void;
+    /** Tells of new values only once `told` is there, as when it is busy. */
+    const slowToTell = Layer.effect(
+      ConnectionStore,
+      Effect.map(ConnectionStore, (real) =>
+        ConnectionStore.of({
+          ...real,
+          changes: (follower) =>
+            real.changes((change) =>
+              change.kind === "updated" && isSlow
+                ? Effect.andThen(Deferred.await(told), follower(change))
+                : follower(change),
+            ),
+          readSignIn: (...of) =>
+            Effect.suspend(() => reading).pipe(Effect.andThen(real.readSignIn(...of))),
+        }),
+      ),
+    ).pipe(Layer.provide(store));
+    let isSlow = false;
+    return withFake(
+      (runner) =>
+        Effect.gen(function* () {
+          const context = yield* Effect.context<LocalServers | ConnectionStore>();
+          const id = yield* add(makeFolder(), { environmentNames: names });
+          const use = (value: string) =>
+            trustAgain(id, { environment: Redacted.make({ FERNHILL_KEY: value }) });
+          yield* use("first");
+          isSlow = true;
+          let save: Fiber.Fiber<unknown, unknown> | undefined;
+          const saveUnheard = (value: string) =>
+            Effect.gen(function* () {
+              const before = yield* signInIdOf(id);
+              save = yield* Effect.forkDetach(use(value));
+              while ((yield* signInIdOf(id)) === before) yield* Effect.sleep(1);
+            }).pipe(Effect.provideContext(context));
+          const saved = Effect.suspend(() => {
+            Deferred.doneUnsafe(told, Effect.void);
+            return save === undefined ? Effect.void : Effect.asVoid(Fiber.join(save));
+          });
+          const valueOfLast = () => runner.starts().at(-1)?.environment;
+          const mine = caller("run-1");
+
+          const first = yield* signInIdOf(id);
+          yield* callEcho(mine, id);
+          yield* saveUnheard("second");
+          const old = yield* callEcho(mine, id, { signInId: first });
+          assert.strictEqual(errorOf(old), "unavailable");
+          const late = yield* callEcho(caller("run-3", { projectId: "third" }), id, {
+            signInId: first,
+          });
+          assert.strictEqual(errorOf(late), "unavailable");
+          const answer = yield* callEcho(mine, id);
+          assert.strictEqual(textOf(answer), runner.starts().at(-1)?.serverId);
+          assert.deepStrictEqual(valueOfLast(), { FERNHILL_KEY: "second" });
+          // Those two started none.
+          yield* Effect.sleep(50);
+          assert.lengthOf(runner.starts(), 2);
+
+          yield* saved;
+
+          // And when they come while a process is about to start.
+          told = Deferred.makeUnsafe();
+          const starts = runner.starts().length;
+          const other = caller("run-2", { projectId: "other" });
+          reading = Effect.suspend(() => {
+            reading = Effect.void;
+            return saveUnheard("third");
+          });
+          assert.strictEqual(errorOf(yield* callEcho(other, id)), "unavailable");
+          assert.lengthOf(runner.starts(), starts);
+          yield* saved;
+        }),
+      slowToTell,
+    );
+  });
+
+  it.live("keep a call back that may not leave any more once the process is there", () =>
+    withFake((runner) =>
+      Effect.gen(function* () {
+        const id = yield* add(makeFolder());
+        let wasThere = false;
+        const mayLeave = () => {
+          wasThere = runner.starts().length === 1;
+          return false;
+        };
+        const answer = yield* callEcho(caller("run-1"), id, { mayLeave });
+        assert.strictEqual(errorOf(answer), "unavailable");
+        assert.isTrue(wasThere);
+      }),
+    ),
+  );
 });
 
 const withReal = <A, E>(
@@ -1147,7 +1488,7 @@ describe("with a real runner and real processes", () => {
       Effect.gen(function* () {
         const servers = yield* LocalServers;
         const id = yield* addReal();
-        const tools = yield* servers.check({ ...scope, projectId: "project" }, id);
+        const { tools } = yield* servers.check({ ...scope, projectId: "project" }, id);
         assert.deepStrictEqual(
           tools.map(({ name }) => name),
           ["echo"],
@@ -1175,7 +1516,8 @@ describe("with a real runner and real processes", () => {
         const servers = yield* LocalServers;
         const id = yield* addReal("stubborn");
         yield* callEcho(caller("run-1"), id);
-        const lost = servers.portFor(caller("run-1"), id).callTool("wait", {}, signal);
+        const wait = callOf("wait", yield* signInIdOf(id));
+        const lost = servers.portFor(caller("run-1"), id).callTool(wait, signal);
         yield* callEcho(caller("run-1"), id);
         crash();
         assert.strictEqual(errorOf(yield* Effect.promise(() => lost)), "outcome_unknown");
