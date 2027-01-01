@@ -13,6 +13,7 @@ import {
   FileTextIcon,
   MessageSquareIcon,
   PaletteIcon,
+  PlugIcon,
   SettingsIcon,
   SmileIcon,
   UsersIcon,
@@ -74,6 +75,14 @@ const settingsSections = {
     label: "Accounts",
     icon: UsersIcon,
     description: "The Google accounts signed in to Zeke on this computer.",
+  },
+  // Listed only while main says there are any to have (`useConnections`).
+  connections: {
+    label: "Connections",
+    icon: PlugIcon,
+    description: "Apps your Studio agents can use, signed in as you.",
+    width: "wide",
+    searchWords: "apps tools integrations MCP Paper",
   },
   // Listed only while the server has them (`useConnectedAgents`).
   "connected-agents": {
@@ -162,11 +171,13 @@ export const isWorkspaceSectionListed = (id: SettingsSection, role: WorkspaceRol
 export const listedSettingsSections = (
   role: WorkspaceRole | undefined,
   hasConnectedAgents: boolean,
+  hasConnections: boolean,
 ): ReadonlyArray<SettingsSection> =>
   settingsSectionIds.filter((id) =>
     settingsSectionOf(id).group === "workspace"
       ? role !== undefined && isWorkspaceSectionListed(id, role)
-      : id !== "connected-agents" || hasConnectedAgents,
+      : (id !== "connected-agents" || hasConnectedAgents) &&
+        (id !== "connections" || hasConnections),
   );
 
 /**

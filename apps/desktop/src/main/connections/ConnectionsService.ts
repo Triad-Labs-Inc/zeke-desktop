@@ -1,0 +1,119 @@
+import type { ConnectionView } from "@zeke/shared";
+import { Context, Data, Effect, Layer, Stream } from "effect";
+import type { DirectoryApp } from "../../connectionDirectory.ts";
+import type {
+  ConnectingTarget,
+  ConnectingUpdate,
+  ConnectionRuleChange,
+  LinkedAppChoice,
+} from "../../connectionsIpc.ts";
+
+/** The account and workspace main has selected, never what a window named. */
+export interface ConnectionsScope {
+  readonly accountId: string;
+  readonly workspaceId: string;
+}
+
+/**
+ * Why nothing was done. `gone`: no such connection, or attempt. `changed`: a
+ * tool is not the one that was on the screen any more.
+ */
+export class ConnectionsFailure extends Data.TaggedError("ConnectionsFailure")<{
+  readonly reason: "gone" | "changed" | "unreachable" | "signed_out" | "limit" | "not_saved";
+}> {}
+
+export type ConnectionsEvent = ConnectionsScope &
+  (
+    | {
+        readonly kind: "connecting";
+        readonly attemptId: string;
+        readonly update: ConnectingUpdate;
+      }
+    | { readonly kind: "changed" }
+  );
+
+type Doing<Value> = Effect.Effect<Value, ConnectionsFailure>;
+
+/** What Settings asks of the connections. It never answers with a sign-in. */
+export class ConnectionsService extends Context.Service<
+  ConnectionsService,
+  {
+    readonly isEnabled: Effect.Effect<boolean>;
+    list(scope: ConnectionsScope): Doing<ReadonlyArray<ConnectionView>>;
+    read(scope: ConnectionsScope, connectionId: string): Doing<ConnectionView>;
+    /** The listed apps the person may connect. */
+    readonly directory: Effect.Effect<ReadonlyArray<DirectoryApp>>;
+    /** Returns once the attempt has begun; `events` says how it goes. */
+    startConnecting(
+      scope: ConnectionsScope,
+      attemptId: string,
+      target: ConnectingTarget,
+    ): Doing<void>;
+    openConnectingPage(scope: ConnectionsScope, attemptId: string): Doing<void>;
+    /** Ends the attempt and forgets all it got; nothing happens when it is over. */
+    cancelConnecting(scope: ConnectionsScope, attemptId: string): Effect.Effect<void>;
+    /** Saves the app an attempt found. Fails with `changed` if a tool is another one by now. */
+    addLinkedApp(
+      scope: ConnectionsScope,
+      attemptId: string,
+      choice: LinkedAppChoice,
+    ): Doing<ConnectionView>;
+    /**
+     * A rule for one tool, which also counts as having looked at it, or for a
+     * group, which ends the one-by-one rules in it. New and changed tools stay
+     * blocked by a group's rule.
+     */
+    setRule(
+      scope: ConnectionsScope,
+      connectionId: string,
+      change: ConnectionRuleChange,
+    ): Doing<ConnectionView>;
+    setWorkspaces(
+      scope: ConnectionsScope,
+      connectionId: string,
+      workspaceIds: ReadonlyArray<string>,
+    ): Doing<ConnectionView>;
+    setOnInNewThreads(
+      scope: ConnectionsScope,
+      connectionId: string,
+      isOn: boolean,
+    ): Doing<ConnectionView>;
+    setStillAsksInFullAccess(
+      scope: ConnectionsScope,
+      connectionId: string,
+      isOn: boolean,
+    ): Doing<ConnectionView>;
+    /** Tries to reach the app again, and answers how it is now. */
+    tryAgain(scope: ConnectionsScope, connectionId: string): Doing<ConnectionView>;
+    disconnect(scope: ConnectionsScope, connectionId: string): Doing<void>;
+    readonly events: Stream.Stream<ConnectionsEvent>;
+  }
+>()("@zeke/desktop/ConnectionsService") {
+  /** Connections switched off: Settings shows nothing of them, and nothing else is asked. */
+  static readonly off = Layer.sync(ConnectionsService, () => {
+    const gone = Effect.fail(new ConnectionsFailure({ reason: "gone" }));
+    return ConnectionsService.of({
+      isEnabled: Effect.succeed(false),
+      list: () => Effect.succeed([]),
+      read: () => gone,
+      directory: Effect.succeed([]),
+      startConnecting: () => gone,
+      openConnectingPage: () => gone,
+      cancelConnecting: () => Effect.void,
+      addLinkedApp: () => gone,
+      setRule: () => gone,
+      setWorkspaces: () => gone,
+      setOnInNewThreads: () => gone,
+      setStillAsksInFullAccess: () => gone,
+      tryAgain: () => gone,
+      disconnect: () => gone,
+      events: Stream.empty,
+    });
+  });
+}
+
+/** Tells the window. */
+export class ConnectionsListener extends Context.Service<
+  ConnectionsListener,
+  { notify(event: ConnectionsEvent): Effect.Effect<void> }
+>()("@zeke/desktop/ConnectionsListener") {}

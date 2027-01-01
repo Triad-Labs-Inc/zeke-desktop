@@ -111,6 +111,7 @@ export function TitleBar({
   closeSettings,
   onOpenSettings,
   hasConnectedAgents,
+  hasConnections,
   onSearchWorkspace,
   sidebarShown,
   onToggleSidebar,
@@ -127,6 +128,8 @@ export function TitleBar({
   onOpenSettings: (section: SettingsSection, returnTo: HTMLElement | null) => void;
   /** Whether the server has connected agents: without them ⌘K does not list their page. */
   hasConnectedAgents: boolean;
+  /** The same for connections, by what main says. */
+  hasConnections: boolean;
   onSearchWorkspace: (query: string) => void;
   sidebarShown: boolean;
   /** `null` while the sidebar has to stay (Settings). */
@@ -157,6 +160,7 @@ export function TitleBar({
           closeSettings={closeSettings}
           onOpenSettings={onOpenSettings}
           hasConnectedAgents={hasConnectedAgents}
+          hasConnections={hasConnections}
           onSearchWorkspace={onSearchWorkspace}
           sidebarToggle={sidebarToggle}
         />
@@ -200,6 +204,7 @@ function WorkspaceTitleBar({
   closeSettings,
   onOpenSettings,
   hasConnectedAgents,
+  hasConnections,
   onSearchWorkspace,
   sidebarToggle,
 }: {
@@ -213,6 +218,8 @@ function WorkspaceTitleBar({
   onOpenSettings: (section: SettingsSection, returnTo: HTMLElement | null) => void;
   /** Whether the server has connected agents: without them ⌘K does not list their page. */
   hasConnectedAgents: boolean;
+  /** The same for connections, by what main says. */
+  hasConnections: boolean;
   onSearchWorkspace: (query: string) => void;
   sidebarToggle: ReactNode;
 }) {
@@ -357,7 +364,11 @@ function WorkspaceTitleBar({
         badgeOf={(channel) => badgeCountOf(channel, rowUnread(channel.id))}
         docs={switcherDocs}
         currentDocId={openDocId}
-        settingsSections={listedSettingsSections(selected.workspace.role, hasConnectedAgents)}
+        settingsSections={listedSettingsSections(
+          selected.workspace.role,
+          hasConnectedAgents,
+          hasConnections,
+        )}
         onOpenSettings={(section) => {
           dismissSearch();
           wentToSettings.current = true;

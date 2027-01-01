@@ -15,6 +15,7 @@ import {
 } from "../lib/useNotificationSettings.ts";
 import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { ConnectedAgentsController } from "../lib/useConnectedAgents.ts";
+import type { ConnectionsController } from "../lib/useConnections.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
 import type { ChannelsController } from "../lib/useChannels.ts";
 import type { MembersPageController } from "../lib/useMembers.ts";
@@ -26,6 +27,7 @@ import type { UpdatesController } from "../lib/useUpdates.ts";
 import { AccountsSettings } from "./accounts-settings.tsx";
 import { AppearanceSettings } from "./appearance-settings.tsx";
 import { ConnectedAgentsHeading } from "./connected-agents/connected-agents-heading.tsx";
+import { ConnectionsHeading } from "./connections/connections-heading.tsx";
 import { MembersDirectory, MembersHeading } from "./members.tsx";
 import { GeneralSettings } from "./general-settings.tsx";
 import { NotificationSettingsSection } from "./notification-settings.tsx";
@@ -39,13 +41,15 @@ import type { DocsController } from "../lib/useDocs.ts";
 import { EmojiSettings } from "./emoji-settings.tsx";
 import type { CustomEmojiController } from "../lib/useCustomEmoji.ts";
 import { cn } from "../lib/utils.ts";
-import { entryKey, findSelectedEntry } from "../lib/workspaces.ts";
+import { entryKey, findSelectedEntry, workspaceKey } from "../lib/workspaces.ts";
 import { UpdatesSettings } from "./updates-settings.tsx";
 import { WorkspaceSettings } from "./workspace-settings.tsx";
 
 const ConnectedAgentsSettings = lazy(
   () => import("./connected-agents/connected-agents-settings.tsx"),
 );
+
+const ConnectionsSettings = lazy(() => import("./connections/connections-settings.tsx"));
 
 /** The column of a section, by its entry's `width`. */
 const columnClass = {
@@ -83,6 +87,7 @@ export function SettingsPage({
   customEmoji,
   docs,
   connectedAgents,
+  connections,
   pages,
   live,
   notices,
@@ -106,6 +111,8 @@ export function SettingsPage({
   docs: DocsController;
   /** The agents of the account on screen, and whether the server has them at all. */
   connectedAgents: ConnectedAgentsController;
+  /** The outside apps of the account and workspace on screen, if this copy of Zeke has any. */
+  connections: ConnectionsController;
   /** Where Members' Message and Invite people go, which closes Settings. */
   pages: WorkspacePageController;
   /** Who is online, for Members. */
@@ -159,7 +166,7 @@ export function SettingsPage({
     >
       <div className="min-h-0 flex-1 overflow-y-auto px-16 pt-10 pb-16 max-[760px]:px-6">
         <div className={cn("flex w-full flex-col", columnClass[width ?? "reading"])}>
-          {section === "connected-agents" ? null : (
+          {section === "connected-agents" || section === "connections" ? null : (
             <div className="flex flex-col gap-1">
               {subpage === undefined ? null : (
                 <button
@@ -212,6 +219,17 @@ export function SettingsPage({
                 key={connectedAgents.accountId}
                 controller={connectedAgents}
                 {...agentsHeading}
+              />
+            </Suspense>
+          ) : null}
+          {section === "connections" && connections.scope !== null ? (
+            <Suspense fallback={<ConnectionsHeading titleId={titleId} title={title} />}>
+              <ConnectionsSettings
+                key={workspaceKey(connections.scope.accountId, connections.scope.workspaceId)}
+                controller={connections}
+                scope={connections.scope}
+                titleId={titleId}
+                title={title}
               />
             </Suspense>
           ) : null}

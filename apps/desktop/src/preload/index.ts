@@ -36,6 +36,7 @@ import type {
 import type { EditCommand } from "../editMenuIpc.ts";
 import { fontFromArguments } from "../fontChoice.ts";
 import { handedFilesMaxCount, IpcChannel, type ZekeApi } from "../ipc.ts";
+import { connectionsNoticeChannel, type ConnectionsNotice } from "../connectionsIpc.ts";
 import type { PinsChange } from "../pinsIpc.ts";
 import { sidebarWidthFromArguments } from "../sidebarWidth.ts";
 import { titleBarFromArguments } from "../titleBar.ts";
@@ -644,6 +645,30 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.readWorkspaceConnectedAgents, { accountId, workspaceId }),
   setWorkspaceConnectedAgents: (accountId, workspaceId, change) =>
     ipcRenderer.invoke(IpcChannel.setWorkspaceConnectedAgents, { accountId, workspaceId, change }),
+  getConnections: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.getConnections, { accountId, workspaceId }),
+  startConnecting: (accountId, workspaceId, attemptId, target) =>
+    ipcRenderer.invoke(IpcChannel.startConnecting, { accountId, workspaceId, attemptId, target }),
+  openConnectingPage: (accountId, workspaceId, attemptId) =>
+    ipcRenderer.invoke(IpcChannel.openConnectingPage, { accountId, workspaceId, attemptId }),
+  cancelConnecting: (accountId, workspaceId, attemptId) =>
+    ipcRenderer.invoke(IpcChannel.cancelConnecting, { accountId, workspaceId, attemptId }),
+  addLinkedApp: (accountId, workspaceId, attemptId, choice) =>
+    ipcRenderer.invoke(IpcChannel.addLinkedApp, { accountId, workspaceId, attemptId, choice }),
+  setConnectionRule: (accountId, workspaceId, connectionId, change) =>
+    ipcRenderer.invoke(IpcChannel.setConnectionRule, {
+      accountId,
+      workspaceId,
+      connectionId,
+      change,
+    }),
+  onConnectionsNotice: (listener) => {
+    const handler = (_event: IpcRendererEvent, notice: ConnectionsNotice) => listener(notice);
+    ipcRenderer.on(connectionsNoticeChannel, handler);
+    return () => {
+      ipcRenderer.off(connectionsNoticeChannel, handler);
+    };
+  },
   onPinsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, change: PinsChange) => listener(change);
     ipcRenderer.on(IpcChannel.pinsChanged, handler);

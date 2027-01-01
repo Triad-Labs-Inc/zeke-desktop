@@ -53,6 +53,7 @@ import { DocsIpcChannel, type DocsZekeApi } from "./docsIpc.ts";
 import { InboxIpcChannel, type InboxZekeApi } from "./inboxIpc.ts";
 import { SearchIpcChannel, type SearchZekeApi } from "./searchIpc.ts";
 import { ConnectedAgentsIpcChannel, type ConnectedAgentsZekeApi } from "./connectedAgentsIpc.ts";
+import { ConnectionsIpcChannel, type ConnectionsZekeApi } from "./connectionsIpc.ts";
 import { PinsIpcChannel, type PinsZekeApi } from "./pinsIpc.ts";
 import { DraftsIpcChannel, type DraftsZekeApi } from "./draftsIpc.ts";
 import { SavedItemsIpcChannel, type SavedItemsZekeApi } from "./savedItemsIpc.ts";
@@ -84,6 +85,7 @@ export {
 export { inboxChannels, type InboxChannel } from "./inboxIpc.ts";
 export { searchChannels, type SearchChannel } from "./searchIpc.ts";
 export { connectedAgentsChannels, type ConnectedAgentsChannel } from "./connectedAgentsIpc.ts";
+export { connectionsChannels, type ConnectionsChannel } from "./connectionsIpc.ts";
 export { pinsChannels, type PinsChannel } from "./pinsIpc.ts";
 export { draftsChannels, type DraftsChannel } from "./draftsIpc.ts";
 export { savedItemsChannels, type SavedItemsChannel } from "./savedItemsIpc.ts";
@@ -352,6 +354,7 @@ export const IpcChannel = {
   ...SearchIpcChannel,
   ...PinsIpcChannel,
   ...ConnectedAgentsIpcChannel,
+  ...ConnectionsIpcChannel,
   ...SavedItemsIpcChannel,
   ...DraftsIpcChannel,
   ...DocsIpcChannel,
@@ -769,6 +772,7 @@ export interface ZekeApi
     SearchZekeApi,
     PinsZekeApi,
     ConnectedAgentsZekeApi,
+    ConnectionsZekeApi,
     SavedItemsZekeApi,
     DraftsZekeApi,
     DocsZekeApi,

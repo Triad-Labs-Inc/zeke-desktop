@@ -1,0 +1,279 @@
+import { GlobeIcon } from "lucide-react";
+import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import type { DirectoryApp } from "../../../connectionDirectory.ts";
+import type { ConnectionsController, ConnectionsScope } from "../../lib/useConnections.ts";
+import { useOnline } from "../../lib/useOnline.ts";
+import { Notice } from "../notice.tsx";
+import { Button } from "../ui/button.tsx";
+import { SearchInput } from "../ui/search-input.tsx";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs.tsx";
+import { AddLinkedApp } from "./add-linked-app.tsx";
+import { AppDetails } from "./app-details.tsx";
+import { ConnectDialog, type ConnectSubject } from "./connect-dialog.tsx";
+import { ConnectedApps } from "./connected-apps.tsx";
+import { FactRow, RowsCard } from "./connection-parts.tsx";
+import { ConnectionsHeading } from "./connections-heading.tsx";
+import { DiscoverApps } from "./discover-apps.tsx";
+
+type Tab = "discover" | "connected";
+
+/** What takes the place of the tabs. */
+type Page = { readonly kind: "app"; readonly appId: string } | { readonly kind: "add" };
+
+/**
+ * Settings' Connections (boards 1, 3 to 6 and 21): the apps to find and the
+ * ones connected, with one app's page or "Add an app" in their place. Loaded
+ * with the section, and keyed by the account and workspace.
+ */
+export default function ConnectionsSettings({
+  controller,
+  scope,
+  titleId,
+  title,
+}: {
+  controller: ConnectionsController;
+  scope: ConnectionsScope;
+  titleId: string;
+  title: RefObject<HTMLHeadingElement | null>;
+}) {
+  const { overview, readAt, error, reload } = controller;
+  const [tab, setTab] = useState<Tab>("discover");
+  const [query, setQuery] = useState("");
+  // What was searched for on one tab can hide what the other is opened for.
+  const showTab = (next: Tab) => {
+    setTab(next);
+    setQuery("");
+  };
+  const [page, setPage] = useState<Page | null>(null);
+  const [subject, setSubject] = useState<ConnectSubject | null>(null);
+  const [news, setNews] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const isOnline = useOnline();
+
+  // A page and the tabs each take the other's place, and the focus with it.
+  const shownPage = page === null ? null : page.kind === "app" ? page.appId : page.kind;
+  const previousPage = useRef(shownPage);
+  useEffect(() => {
+    const previous = previousPage.current;
+    previousPage.current = shownPage;
+    if (shownPage !== null) {
+      title.current?.focus();
+    } else if (previous !== null) {
+      const row =
+        previous === "add"
+          ? addButton.current
+          : root.current?.querySelector<HTMLElement>(
+              `[data-connections-row="${CSS.escape(previous)}"]`,
+            );
+      (row ?? title.current)?.focus();
+    }
+  }, [shownPage, title]);
+  // Settings opened straight at this section: its title was not here yet to take the focus.
+  useEffect(() => {
+    if (document.activeElement === document.body) {
+      title.current?.focus();
+    }
+  }, [title]);
+
+  const open = (next: Page) => {
+    setNews(null);
+    setPage(next);
+  };
+  const addLink = () => open({ kind: "add" });
+  const back = () => setPage(null);
+  const connect = (app: DirectoryApp, opener: HTMLElement) => {
+    setNews(null);
+    setSubject({
+      name: app.name,
+      appId: app.appId,
+      canLimitToReading: app.canLimitToReading,
+      connectionId: null,
+      opener,
+    });
+  };
+  const onConnected = useCallback(() => void reload(), [reload]);
+  const dialog = (
+    <ConnectDialog
+      subject={subject}
+      scope={scope}
+      fallbackFocus={title}
+      onConnected={onConnected}
+      onClose={() => setSubject(null)}
+    />
+  );
+
+  const app =
+    page?.kind === "app" ? overview?.apps.find((one) => one.appId === page.appId) : undefined;
+  if (page?.kind === "add") {
+    return (
+      <AddLinkedApp
+        scope={scope}
+        titleId={titleId}
+        title={title}
+        onAdded={(connection) => {
+          setNews(`${connection.name} is connected.`);
+          showTab("connected");
+          setPage(null);
+          void reload();
+        }}
+        onBack={back}
+      />
+    );
+  }
+  if (app !== undefined) {
+    return (
+      <>
+        <AppDetails
+          app={app}
+          connection={overview?.connections.find((one) => one.appId === app.appId)}
+          titleId={titleId}
+          title={title}
+          onConnect={(opener) => connect(app, opener)}
+          onBack={back}
+        />
+        {dialog}
+      </>
+    );
+  }
+
+  const connected = overview?.connections.length ?? 0;
+  return (
+    <div ref={root} className="flex flex-col gap-7">
+      <ConnectionsHeading titleId={titleId} title={title}>
+        <Button ref={addButton} variant="outline" onClick={addLink}>
+          Add unlisted app
+        </Button>
+      </ConnectionsHeading>
+      <News text={news} />
+      <Tabs<Tab>
+        value={tab}
+        onValueChange={(next) => {
+          showTab(next ?? "discover");
+        }}
+        className="gap-7"
+      >
+        <div className="flex flex-col gap-4">
+          <SearchInput
+            label={tab === "discover" ? "Search apps" : "Search your apps"}
+            value={query}
+            onValueChange={setQuery}
+            onClear={() => setQuery("")}
+            className="[&_input]:h-10 [&_input]:rounded-md [&_input]:text-sm"
+          />
+          <TabsList aria-label="Apps" className="border-b">
+            <TabsTrigger value="discover" className="-mb-px">
+              Discover
+            </TabsTrigger>
+            <TabsTrigger value="connected" className="-mb-px">
+              Connected
+              {connected === 0 ? null : (
+                <span className="font-normal text-muted-foreground tabular-nums">
+                  {` ${connected}`}
+                </span>
+              )}
+            </TabsTrigger>
+          </TabsList>
+        </div>
+        {isOnline ? null : (
+          <RowsCard>
+            <FactRow icon={GlobeIcon} title="You’re offline" detail="Apps can’t be reached." />
+          </RowsCard>
+        )}
+        {error === null ? null : (
+          <div className="flex flex-col items-start gap-3">
+            <Notice text={error} />
+            <Button variant="outline" onClick={reload}>
+              Try again
+            </Button>
+          </div>
+        )}
+        <TabsContent value="discover">
+          {overview === undefined ? (
+            <Loading isGoing={error === null} />
+          ) : (
+            <DiscoverApps
+              overview={overview}
+              query={query}
+              onOpen={(appId) => open({ kind: "app", appId })}
+              onConnect={connect}
+              onAddLink={addLink}
+            />
+          )}
+        </TabsContent>
+        <TabsContent value="connected">
+          {overview === undefined ? (
+            <Loading isGoing={error === null} />
+          ) : (
+            <ConnectedApps
+              connections={overview.connections}
+              now={readAt}
+              query={query}
+              onDiscover={() => showTab("discover")}
+              onAddLink={addLink}
+            />
+          )}
+        </TabsContent>
+      </Tabs>
+      {dialog}
+    </div>
+  );
+}
+
+/** What just happened. It comes with the page, so its words follow: a region that starts filled is not read out. */
+function News({ text }: { text: string | null }) {
+  const [canSay, setCanSay] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setCanSay(true), 100);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const said = canSay ? text : null;
+  return (
+    <span
+      role="status"
+      className={said === null ? "sr-only" : "wrap-anywhere text-muted-foreground"}
+    >
+      {said}
+    </span>
+  );
+}
+
+const momentMs = 300;
+
+/** The shape of two rows, and only once reading takes longer than a moment. */
+function Loading({ isGoing }: { isGoing: boolean }) {
+  const [isLate, setLate] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setLate(true), momentMs);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!isGoing) {
+    return null;
+  }
+  const status = (
+    <span role="status" className="sr-only">
+      {isLate ? "Loading…" : ""}
+    </span>
+  );
+  return !isLate ? (
+    status
+  ) : (
+    <>
+      {status}
+      <RowsCard>
+        {["w-24 w-65", "w-18 w-52"].map((widths) => {
+          const [title, detail] = widths.split(" ");
+          return (
+            <div key={widths} aria-hidden="true" className="flex h-17 items-center gap-3">
+              <span className="size-9 rounded-md bg-inset" />
+              <span className="flex flex-col gap-2">
+                <span className={`h-3 rounded-sm bg-inset ${title ?? ""}`} />
+                <span className={`h-2.5 max-w-full rounded-sm bg-inset ${detail ?? ""}`} />
+              </span>
+            </div>
+          );
+        })}
+      </RowsCard>
+    </>
+  );
+}

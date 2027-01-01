@@ -131,6 +131,9 @@ const cutOff = (chatId: string, prompt: string) =>
       target: makeBaseTarget(),
     });
     yield* store.finishRun(scopeA, { runId: run.runId, status: "interrupted" });
+    // An answer only counts when it is later, and a test can give one within the same millisecond.
+    const end = Date.now();
+    yield* waitForEffect(() => Effect.sync(() => Date.now() > end));
     return run.runId;
   });
 const recover = (chatId: string, runId: string, mode: "retry" | "continue") =>

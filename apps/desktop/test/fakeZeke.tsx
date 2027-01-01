@@ -55,6 +55,7 @@ import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
 import { type FakeSearchOptions, fakeSearchApi } from "./fakeSearch.ts";
 import { type FakeDraftsOptions, fakeDraftsApi } from "./fakeDrafts.ts";
 import { type FakeConnectedAgentsOptions, fakeConnectedAgentsApi } from "./fakeConnectedAgents.ts";
+import { type FakeConnectionsOptions, fakeConnectionsApi } from "./fakeConnections.ts";
 import { type FakePinsAndSavedOptions, fakePinsAndSavedApi } from "./fakePinsAndSaved.ts";
 import { fakePresenterApi } from "./fakeSlidesOutput.ts";
 import { type FakeStudioOptions, fakeStudioApi } from "./fakeStudio.ts";
@@ -556,6 +557,7 @@ export function stubZeke(
     FakeSearchOptions &
     FakePinsAndSavedOptions &
     FakeConnectedAgentsOptions &
+    FakeConnectionsOptions &
     FakeDraftsOptions &
     FakeDocsOptions &
     FakeBoardCardsOptions &
@@ -812,6 +814,7 @@ export function stubZeke(
   const search = fakeSearchApi(options);
   const pinsAndSaved = fakePinsAndSavedApi(options);
   const connectedAgents = fakeConnectedAgentsApi(options);
+  const connections = fakeConnectionsApi(options);
   const drafts = fakeDraftsApi(options);
   /** The draft each send named. */
   const sentDraftIds: Array<string | null> = [];
@@ -947,6 +950,7 @@ export function stubZeke(
     ...search.api,
     ...pinsAndSaved.api,
     ...connectedAgents.api,
+    ...connections.api,
     ...drafts.api,
     ...docs.api,
     ...boardCards.api,
@@ -1802,6 +1806,8 @@ export function stubZeke(
     sentDraftIds,
     pinCalls: pinsAndSaved.pinCalls,
     connectedAgentCalls: connectedAgents.connectedAgentCalls,
+    connectionCalls: connections.connectionCalls,
+    pushConnectionsNotice: connections.pushConnectionsNotice,
     savedCalls: pinsAndSaved.savedCalls,
     pushSavedItems: pinsAndSaved.pushSavedItems,
     pushPinsChanged: pinsAndSaved.pushPinsChanged,
