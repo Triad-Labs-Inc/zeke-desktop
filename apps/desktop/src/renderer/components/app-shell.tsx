@@ -6,6 +6,7 @@ import {
   useAccounts,
 } from "../lib/useAccounts.ts";
 import { useConnectedAgents } from "../lib/useConnectedAgents.ts";
+import { useConnections } from "../lib/useConnections.ts";
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
 import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
@@ -140,15 +141,6 @@ export function AppShell() {
     shownAccountOf(accounts.view, workspaces.view),
     settings.section !== undefined,
   );
-  // Narrowed through `settingsOpen` below, so the open section has its type.
-  // Without the feature on the server its section does not exist.
-  const settingsSection =
-    settings.section === "connected-agents" && connectedAgents.status === "off"
-      ? "general"
-      : settings.section;
-  const settingsOpen = settingsSection !== undefined;
-  const hasConnectedAgents =
-    connectedAgents.status === "on" || settingsSection === "connected-agents";
   const studioScope = useMemo(
     () =>
       selectedEntry !== undefined
@@ -156,6 +148,18 @@ export function AppShell() {
         : null,
     [selectedEntry],
   );
+  const connections = useConnections(studioScope, settings.section !== undefined);
+  const hasConnections = connections.status === "on" && studioScope !== null;
+  // Narrowed through `settingsOpen` below, so the open section has its type.
+  // Without the feature its section does not exist.
+  const settingsSection =
+    (settings.section === "connected-agents" && connectedAgents.status === "off") ||
+    (settings.section === "connections" && !hasConnections)
+      ? "general"
+      : settings.section;
+  const settingsOpen = settingsSection !== undefined;
+  const hasConnectedAgents =
+    connectedAgents.status === "on" || settingsSection === "connected-agents";
   useStudioSync(studioScope, pages.page === "studio" && !settingsOpen);
   // After the sync above, which empties Studio for another workspace.
   useOpenedPlace(selectedEntry, (place) => {
@@ -320,6 +324,7 @@ export function AppShell() {
               closeSettings={settingsOpen ? settings.close : null}
               onOpenSettings={(section, returnTo) => settings.open(section, undefined, returnTo)}
               hasConnectedAgents={hasConnectedAgents}
+              hasConnections={hasConnections}
               onSearchWorkspace={pages.openSearch}
               sidebarShown={!sidebarHidden}
               onToggleSidebar={toggleSidebar}
@@ -395,6 +400,7 @@ export function AppShell() {
                       workspaces={workspaces}
                       updates={updates}
                       hasConnectedAgents={hasConnectedAgents}
+                      hasConnections={hasConnections}
                     />
                   ) : null}
                   <SidebarFoot
@@ -472,6 +478,7 @@ export function AppShell() {
                     customEmoji={customEmoji}
                     docs={docs}
                     connectedAgents={connectedAgents}
+                    connections={connections}
                     pages={pages}
                     live={live}
                     notices={outlivedNotices}
