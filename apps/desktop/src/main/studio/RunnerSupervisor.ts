@@ -298,6 +298,9 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       ((provider: StudioProvider) => ProviderSessionBindingPolicy) | undefined;
     let zekeToolHandler: ZekeToolCallHandler | undefined;
     let connectionHandler: ConnectionCallHandler | undefined;
+    let localServerHandler: Parameters<
+      NonNullable<RunnerSupervisorService["setLocalServerHandler"]>
+    >[0];
     let documentOpHandler:
       | ((args: {
           readonly scope: StudioScope;
@@ -746,6 +749,14 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           }
           return;
         }
+        case "local_server_started":
+        case "local_server_received":
+        case "local_server_ended":
+          ackControl();
+          if (messageEpoch === epoch) {
+            localServerHandler?.(payload);
+          }
+          return;
         case "RunnerError": {
           const candidate = payload.runId !== null ? activeRuns.get(payload.runId) : undefined;
           const track =
@@ -957,6 +968,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         setupProbes.drain(setupInterrupted);
         signInCodeProbes.drain(signInCodeUnanswered);
         resolveAllForgetStopWaiters();
+        localServerHandler?.({ _tag: "runner_gone" });
         shutdownResolver?.();
         shutdownResolver = undefined;
 
@@ -1057,6 +1069,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         setupProbes.drain(setupInterrupted);
         signInCodeProbes.drain(signInCodeUnanswered);
         resolveAllForgetStopWaiters();
+        localServerHandler?.({ _tag: "runner_gone" });
         proc?.kill();
 
         await recoveryInFlight;
@@ -1385,6 +1398,12 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             postToRunner({ _tag: "connection_catalog_changed", runId: track.runId }, epoch);
           }
         }
+      },
+
+      sendToLocalServers: (command) => phase === "ready" && postToRunner(command),
+
+      setLocalServerHandler: (handler) => {
+        localServerHandler = handler;
       },
 
       onSuspend: Effect.promise(() => powerLifecycle.onSuspend()),

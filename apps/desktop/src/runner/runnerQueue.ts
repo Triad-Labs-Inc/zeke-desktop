@@ -1,6 +1,7 @@
 import {
   connectionLimits,
   defaultRunnerLimits,
+  localServerLimits,
   type RunnerLimits,
   type RunnerToMainEnvelope,
   type RunnerToMainMessage,
@@ -23,6 +24,9 @@ import {
  *   bypass per-run queues using `controlReserveBytes` headroom.
  * - A single oversized frame is allowed through when `unackedGlobalBytes === 0`
  *   and `unackedRunBytes === 0` so head-of-line deadlock is impossible.
+ * - What local servers say (`local_server_received`) has budgets of its own, for each
+ *   server and for all. Past one `emit` answers `false` and the server is ended, and
+ *   `local_server_ended` still goes out.
  * - Queued memory is strictly bounded (`maxQueuedBytesPerRun` /
  *   `maxQueuedBytesGlobal`): under sustained Main stall, `PlanUpdated` frames
  *   coalesce in place (latest snapshot wins), sheddable streaming frames
@@ -37,6 +41,12 @@ const minDefaultQueuedBytesGlobal = 16 * 1024 * 1024;
 const maxDocumentOpControlFrameBytes = studioMaxDocumentBytes + 128 * 1024;
 const maxZekeToolControlFrameBytes = zekeMaxToolArgumentsBytes + 16 * 1024;
 const maxConnectionToolControlFrameBytes = connectionLimits.maxArgumentsBytes + 16 * 1024;
+/** JSON inside a JSON string: each quote and backslash in it takes one byte more. */
+const maxLocalServerFrameBytes = localServerLimits.maxMessageBytes * 2 + 16 * 1024;
+/** Of one local server, while Main takes nothing. Never less than one whole message. */
+export const maxUnackedBytesPerLocalServer = maxLocalServerFrameBytes * 2;
+/** Of all together. More than one's own, so that one alone can't have the others ended. */
+export const maxUnackedLocalServerBytes = maxLocalServerFrameBytes * 4;
 
 /** The most bytes a tool call to Main may take, or `undefined` for any other frame. */
 const toolCallFrameLimit = (payload: RunnerToMainMessage): number | undefined => {
@@ -47,6 +57,8 @@ const toolCallFrameLimit = (payload: RunnerToMainMessage): number | undefined =>
       return maxZekeToolControlFrameBytes;
     case "connection_tool_request":
       return maxConnectionToolControlFrameBytes;
+    case "local_server_received":
+      return maxLocalServerFrameBytes;
     default:
       return undefined;
   }
@@ -71,6 +83,9 @@ export const isControlBypassPayload = (payload: RunnerToMainMessage): boolean =>
     case "connection_catalog_request":
     case "connection_tool_request":
     case "connection_tool_cancelled":
+    case "local_server_started":
+    case "local_server_received":
+    case "local_server_ended":
       return true;
     case "RunStarted":
     case "TextDelta":
@@ -106,6 +121,8 @@ interface PendingOutbound {
 
 interface UnackedOutbound {
   readonly bytes: number;
+  /** The local server that said it, and how much. */
+  readonly localServer: { readonly serverId: string; readonly bytes: number } | undefined;
   readonly runId: string | undefined;
   readonly isTerminal: boolean;
 }
@@ -163,6 +180,7 @@ export const makeRunnerOutboundQueue = (
   const unackedFrames = new Map<number, UnackedOutbound>();
   const unackedRunBytes = new Map<string, number>();
   let unackedGlobalBytes = 0;
+  const unackedLocalServerBytes = new Map<string, number>();
 
   const overflowReportedRuns = new Set<string>();
   const drainWaiters = new Set<() => void>();
@@ -195,6 +213,19 @@ export const makeRunnerOutboundQueue = (
       bytes: estimatePayloadBytes(overflowPayload),
       runId,
     });
+  };
+
+  const mayLocalServerSay = (serverId: string, bytes: number): boolean => {
+    let all = bytes;
+    for (const unacked of unackedLocalServerBytes.values()) all += unacked;
+    const own = (unackedLocalServerBytes.get(serverId) ?? 0) + bytes;
+    return own <= maxUnackedBytesPerLocalServer && all <= maxUnackedLocalServerBytes;
+  };
+
+  const countLocalServer = (serverId: string, bytes: number) => {
+    const own = (unackedLocalServerBytes.get(serverId) ?? 0) + bytes;
+    if (own === 0) unackedLocalServerBytes.delete(serverId);
+    else unackedLocalServerBytes.set(serverId, own);
   };
 
   const hasPendingRunTraffic = (): boolean => {
@@ -230,8 +261,14 @@ export const makeRunnerOutboundQueue = (
     // Tool calls bypass streaming backpressure and are bounded independently so
     // a large document payload never starves sibling runs' streaming headroom.
     const accountedBytes = toolCallFrameLimit(frame.payload) === undefined ? frame.bytes : 0;
+    const localServer =
+      frame.payload["_tag"] === "local_server_received"
+        ? { serverId: frame.payload.serverId, bytes: frame.bytes }
+        : undefined;
+    if (localServer !== undefined) countLocalServer(localServer.serverId, localServer.bytes);
     unackedFrames.set(nextSeq, {
       bytes: accountedBytes,
+      localServer,
       runId: frame.runId,
       isTerminal: frame.payload["_tag"] === "RunTerminal",
     });
@@ -372,6 +409,12 @@ export const makeRunnerOutboundQueue = (
         bytes,
         runId,
       };
+      if (
+        payload["_tag"] === "local_server_received" &&
+        !mayLocalServerSay(payload.serverId, bytes)
+      ) {
+        return false;
+      }
 
       if (isControlBypassPayload(payload) || runId === undefined) {
         sendNow(frame);
@@ -398,6 +441,9 @@ export const makeRunnerOutboundQueue = (
         }
         unackedFrames.delete(seq);
         unackedGlobalBytes = Math.max(0, unackedGlobalBytes - frame.bytes);
+        if (frame.localServer !== undefined) {
+          countLocalServer(frame.localServer.serverId, -frame.localServer.bytes);
+        }
         if (frame.runId !== undefined) {
           const nextRunBytes = Math.max(0, (unackedRunBytes.get(frame.runId) ?? 0) - frame.bytes);
           if (nextRunBytes === 0) {

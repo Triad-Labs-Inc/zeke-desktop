@@ -3,6 +3,8 @@ import {
   type ConnectionCatalog,
   type ConnectionToolResponse,
   defaultRunnerLimits,
+  type LocalServerCommand,
+  type LocalServerEvent,
   type MainToRunnerMessage,
   type ProviderSetupResult,
   type ProviderSetupStep,
@@ -258,6 +260,15 @@ export interface RunnerSupervisorService {
   readonly setConnectionHandler?: (handler: ConnectionCallHandler | undefined) => void;
   /** Has every agent at work for this account ask for its apps' tools again. */
   readonly tellConnectionCatalogChanged?: (accountId: string) => void;
+  /** Tells the runner's local MCP servers something: `false` when no runner is there to hear it. */
+  readonly sendToLocalServers?: (command: LocalServerCommand) => boolean;
+  /**
+   * Hears what local MCP servers do, and `runner_gone` when the runner ended and all of them with
+   * it. Only `main/connections/local` uses this.
+   */
+  readonly setLocalServerHandler?: (
+    handler: ((event: LocalServerEvent | { readonly _tag: "runner_gone" }) => void) | undefined,
+  ) => void;
   readonly onSuspend: Effect.Effect<void>;
   readonly onResume: Effect.Effect<void>;
   readonly resetCircuitBreaker: Effect.Effect<void>;

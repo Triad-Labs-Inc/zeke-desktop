@@ -697,6 +697,18 @@
   asking the Studio store about a closed one opens its database. A closed workspace drops what
   belongs to connections that are gone when it opens, but only if the account's file could really be
   read: an unreadable one looks empty, and would take every project and choice along.
+- **A local MCP server starts only as exactly what the person said yes to**
+  ([LocalServers.ts](../../apps/desktop/src/main/connections/local/LocalServers.ts)): a repository or
+  an agent can change a script on this computer, so main and then the runner, right before the spawn,
+  read the files again. A yes is worth something only for a command that can be read, so the rules
+  ([localServerRules.ts](../../packages/shared/src/localServerRules.ts)) refuse any option they don't
+  know: add one only when it can't load other code. What the yes can't cover is what the named files
+  load in turn: modules, a package's own dependencies, a config file in the folder.
+- **One process of a local server serves one connection in one project,** and never another project,
+  since a server may keep what it saw. It outlives a run by some minutes, so that each message does
+  not start a package anew. It is the one kind of process the runner keeps that no run or provider
+  owns, so whatever takes a connection, its trust or its place away must end it through
+  `LocalServers`.
 - **Isolated IronCalc WASM worker (`studioSheetsEngine.ts`):** Both Studio workbooks and Space
   workbooks evaluate formulas in a stateless worker (`utilityProcess.fork` in Electron,
   `node:worker_threads` in Node) with a 15-second hard timeout that recycles wedged workers, a

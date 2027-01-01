@@ -34,7 +34,7 @@ const allowedLoginShells: ReadonlySet<string> = new Set([
   "/usr/local/bin/bash",
 ]);
 
-const allowlistedEnvKeys = [
+export const allowlistedEnvKeys = [
   "HOME",
   "USER",
   "LOGNAME",
