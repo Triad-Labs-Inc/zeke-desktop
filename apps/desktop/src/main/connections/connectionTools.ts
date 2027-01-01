@@ -85,21 +85,30 @@ const agentNameOf = (connection: NamedConnection, tool: ReviewedTool): string =>
   return `${plain.slice(0, maxAgentToolNameLength - markLength - 1)}_${mark}`;
 };
 
-/** Names every tool, by the name agents call it by. */
+/**
+ * Names every tool, by the name agents call it by. Marks are short, so two tools can come to the
+ * same name: then neither has one, as a call could reach the other. `onClash` hears of each such name.
+ */
 export const nameConnectionTools = <Connection extends NamedConnection>(
   connections: ReadonlyArray<Connection>,
-): ReadonlyMap<string, NamedTool<Connection>> =>
-  new Map(
+  onClash?: (agentName: string) => void,
+): ReadonlyMap<string, NamedTool<Connection>> => {
+  const named = Map.groupBy(
     connections.flatMap((connection) =>
       connection.tools
         // A rule for a tool of that name can't be saved, so its Block would be lost.
         .filter(({ name }) => name !== "__proto__")
-        .map((tool) => {
-          const agentName = agentNameOf(connection, tool);
-          return [agentName, { agentName, connection, tool }] as const;
-        }),
+        .map((tool) => ({ agentName: agentNameOf(connection, tool), connection, tool })),
     ),
+    ({ agentName }) => agentName,
   );
+  const names = new Map<string, NamedTool<Connection>>();
+  for (const [agentName, [tool, other]] of named) {
+    if (tool !== undefined && other === undefined) names.set(agentName, tool);
+    else onClash?.(agentName);
+  }
+  return names;
+};
 
 /** Whether a tool the app offers now is one that was looked at, just as it is. */
 export const toolStateOf = (

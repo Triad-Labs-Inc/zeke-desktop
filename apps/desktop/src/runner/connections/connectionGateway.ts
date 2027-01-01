@@ -221,10 +221,13 @@ export const startConnectionGateway = async (
       isAccepted && !gone.signal.aborted && stream.notify(listChanged);
     // MCP wants no answer to a call that was cancelled, and whoever waits for one goes at once.
     const cancel = () => {
+      // Whoever cancelled may use the ID again at once.
+      if (openCalls.get(callKey) === open) openCalls.delete(callKey);
       gone.abort();
       stream.end();
     };
-    openCalls.set(callKey, { cancel, tellListChanged: tellCallerListChanged });
+    const open = { cancel, tellListChanged: tellCallerListChanged };
+    openCalls.set(callKey, open);
 
     const respond = async (): Promise<unknown> => {
       const refusal = (await caller?.refusalFor?.(meta)) ?? null;
@@ -257,7 +260,7 @@ export const startConnectionGateway = async (
       );
     } finally {
       res.off("close", onClose);
-      openCalls.delete(callKey);
+      if (openCalls.get(callKey) === open) openCalls.delete(callKey);
     }
   };
 

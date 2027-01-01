@@ -335,6 +335,29 @@ describe("an agent that stops waiting", () => {
     },
   );
 
+  it("takes another call by the ID of one it cancelled, and can cancel that one too", async () => {
+    const { bridge, calls } = makeBridge();
+    const checks: Array<(refusal: string | null) => void> = [];
+    const gateway = await start(bridge, {
+      refusalFor: () => new Promise((resolve) => checks.push(resolve)),
+    });
+    const cancel = () =>
+      post(gateway, { method: "notifications/cancelled", params: { requestId: 1 } });
+    const first = post(gateway, callOf(1));
+    await waitFor(() => checks.length === 1);
+    await cancel();
+    await (await first).text();
+    const second = post(gateway, callOf(1));
+    await waitFor(() => checks.length === 2);
+    // The first one's end must not take the ID from the second.
+    checks[0]?.(null);
+    checks[1]?.(null);
+    await waitFor(() => calls.length === 1);
+    await cancel();
+    expect(eventsOf(await (await second).text())).toEqual([]);
+    expect(calls[0]?.signal.aborted).toBe(true);
+  });
+
   it("ends no call when it doesn't say which", async () => {
     const { bridge, calls } = makeBridge();
     const gateway = await start(bridge);

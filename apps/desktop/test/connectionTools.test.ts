@@ -98,6 +98,17 @@ describe("the names agents call tools by", () => {
     expect(new Set(names.map(({ agentName }) => agentName.toLowerCase())).size).toBe(3);
   });
 
+  it("gives a name that two tools come to, to neither", () => {
+    // The marks of these two are the same: 71c11410.
+    const same = [30_413, 43_915].map((count) => offer(`${"x".repeat(40)}_${count}`));
+    const clashes: Array<string> = [];
+    const names = nameConnectionTools([connect("linear-1", [...same, offer("find")])], (name) =>
+      clashes.push(name),
+    );
+    expect(Array.from(names.values(), ({ tool }) => tool.name)).toEqual(["find"]);
+    expect(clashes).toEqual([expect.stringMatching(/^linear_x+_71c11410$/)]);
+  });
+
   it("lets no app take another's name by copying its suffix", () => {
     const [mine] = namesOf([connect("c1", [offer("send")]), connect("c2", [offer("send")])]);
     const copied = mine?.agentName.slice("linear_".length) ?? "";
