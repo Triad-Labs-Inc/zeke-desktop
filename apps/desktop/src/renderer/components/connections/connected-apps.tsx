@@ -2,8 +2,9 @@ import { ChevronRightIcon, ShieldIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { ConnectionSummary } from "../../../connectionsIpc.ts";
 import { lastUsedWords } from "../../lib/connectedAgentWords.ts";
-import { connectionLine, needsYouWords } from "../../lib/connectionWords.ts";
+import { connectionLine, needsYouWords, placeOf } from "../../lib/connectionWords.ts";
 import type { ConnectionsScope } from "../../lib/useConnections.ts";
+import { useLocalServerDetails } from "../../lib/useLocalServerDetails.ts";
 import { useTryAgain } from "../../lib/useTryAgain.ts";
 import { Notice } from "../notice.tsx";
 import { SettingsCard } from "../settings-rows.tsx";
@@ -83,6 +84,7 @@ export function ConnectedApps({
                 <WaitingRow
                   key={connection.connectionId}
                   connection={connection}
+                  now={now}
                   scope={scope}
                   onOpen={onOpen}
                   onSignIn={onSignIn}
@@ -97,20 +99,23 @@ export function ConnectedApps({
         <ConnectionGroup title="Working" {...(isCompact ? { aside: "Last used first" } : {})}>
           {isCompact ? (
             <ul className={appsGridClass}>
-              {working.map((connection) => (
-                <li key={connection.connectionId} className="flex min-w-0 py-2">
-                  <OpenButton connection={connection} onOpen={onOpen}>
-                    <RowWords
-                      title={connection.name}
-                      {...(connection.host === null ? {} : { detail: connection.host })}
-                    />
-                    <span className="shrink-0 text-detail text-muted-foreground">
-                      {wordsOfUse(connection, now)}
-                    </span>
-                    <Chevron />
-                  </OpenButton>
-                </li>
-              ))}
+              {working.map((connection) => {
+                const place = placeOf(connection);
+                return (
+                  <li key={connection.connectionId} className="flex min-w-0 py-2">
+                    <OpenButton connection={connection} onOpen={onOpen}>
+                      <RowWords
+                        title={connection.name}
+                        {...(place === null ? {} : { detail: place })}
+                      />
+                      <span className="shrink-0 text-detail text-muted-foreground">
+                        {wordsOfUse(connection, now)}
+                      </span>
+                      <Chevron />
+                    </OpenButton>
+                  </li>
+                );
+              })}
             </ul>
           ) : (
             <RowsCard>
@@ -169,26 +174,51 @@ function OpenButton({
 
 function WaitingRow({
   connection,
+  now,
   scope,
   onOpen,
   onSignIn,
   onTried,
 }: {
   connection: ConnectionSummary;
+  /** When main last said how the connections are. */
+  now: number;
   scope: ConnectionsScope;
   onOpen: (connectionId: string) => void;
   onSignIn: (connection: ConnectionSummary, opener: HTMLElement) => void;
   onTried: () => Promise<void>;
 }) {
-  const { connectionId, name, host, status } = connection;
-  const { isTrying, notice, tryAgain } = useTryAgain({ scope, connection, onTried });
+  const { connectionId, name, status, isLocal } = connection;
+  // A tool on this computer goes on starting after main has answered, and until that is over its
+  // status is the old one. Main says when it is, and then this is read again.
+  const { details, reload } = useLocalServerDetails(
+    scope,
+    isLocal && status === "unreachable" ? connectionId : null,
+    now,
+  );
+  const isStarting = details?.isStarting === true;
+  const { isTrying, notice, tryAgain } = useTryAgain({
+    scope,
+    connection,
+    onTried: async () => {
+      await onTried();
+      await reload();
+    },
+  });
   return (
     <li className="flex flex-col gap-2 py-3.5">
       <div className="flex items-center gap-3">
         <OpenButton connection={connection} onOpen={onOpen}>
           <RowWords
             title={name}
-            detail={[host, needsYouWords(connection)].filter((words) => words !== null).join(" · ")}
+            detail={[
+              placeOf(connection),
+              isStarting
+                ? "Starting. The first start can take a minute."
+                : needsYouWords(connection),
+            ]
+              .filter((words) => words !== null)
+              .join(" · ")}
             wraps
           />
         </OpenButton>
@@ -203,12 +233,12 @@ function WaitingRow({
           <Button
             variant="outline"
             aria-label={`Try ${name} again`}
-            disabled={isTrying}
+            disabled={isTrying || isStarting}
             onClick={() => void tryAgain()}
           >
             Try again
           </Button>
-        ) : status === "ready" ? (
+        ) : status === "ready" || status === "needs_trust" ? (
           <Button
             variant="outline"
             aria-label={`Review ${name}`}
@@ -218,7 +248,10 @@ function WaitingRow({
           </Button>
         ) : null}
       </div>
-      <Notice text={notice} />
+      <span role="status" className="sr-only">
+        {isStarting ? `Starting ${name}` : ""}
+      </span>
+      <Notice text={status === "unreachable" && !isStarting ? notice : null} />
     </li>
   );
 }

@@ -7,10 +7,27 @@ import type {
 } from "../src/main/connections/local/localServerTransport.ts";
 import type { LocalServerClient } from "../src/main/connections/local/LocalServers.ts";
 
-/** A small MCP server. `echo` answers with its text, its process, and all it was given. */
+/**
+ * A small MCP server. `echo` answers with its text, its process, and all it was given. It writes
+ * each start and each call into `log`, and lists what is in `tools.json`, if there is one. Each
+ * list asked for adds a letter to `lists`. With a file `quiet` it doesn't say that it tells of
+ * changes, with `restless` no two lists are the same, and with `eager` it tells of a change before
+ * each list.
+ */
 const serverSource = `
 import { spawn } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+const listed = () => {
+  appendFileSync("lists", "l");
+  const tools = existsSync("tools.json")
+    ? JSON.parse(readFileSync("tools.json", "utf8"))
+    : [{ name: "echo", description: "Echoes", inputSchema: { type: "object" } }];
+  if (!existsSync("restless")) return tools;
+  const description = String(process.hrtime.bigint());
+  return [...tools, { name: "clock", description, inputSchema: { type: "object" } }];
+};
+appendFileSync("log", "start\\n");
 const mode = process.argv[2] ?? "";
 const say = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
 if (mode === "stubborn") process.on("SIGTERM", () => {});
@@ -27,13 +44,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
   if (method === "initialize") {
     process.stdout.write("starting up\\n" + JSON.stringify({ level: "info" }) + "\\n");
-    say({ id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fixture", version: "1" } } });
+    say({ id, result: { protocolVersion: "2025-06-18", capabilities: { tools: existsSync("quiet") ? {} : { listChanged: true } }, serverInfo: { name: "fixture", version: "1" } } });
   }
   if (method === "tools/list") {
-    say({ id, result: { tools: [{ name: "echo", description: "Echoes", inputSchema: { type: "object" } }] } });
+    if (existsSync("eager")) say({ method: "notifications/tools/list_changed" });
+    say({ id, result: { tools: listed() } });
   }
   if (method === "tools/call") {
     const { name, arguments: given } = params;
+    appendFileSync("log", name + "\\n");
+    if (name === "swap") {
+      say({ id, result: { content: [] } });
+      say({ method: "notifications/tools/list_changed" });
+    }
     if (name === "echo") {
       const text = JSON.stringify({ given, pid: process.pid, child: child?.pid ?? null, cwd: process.cwd(), env: process.env });
       say({ id, result: { content: [{ type: "text", text }] } });
@@ -102,7 +125,9 @@ export const connectSmallClient = async (
     { resolve: (result: Record<string, unknown>) => void; reject: (error: Error) => void }
   >();
   let lastId = 0;
+  let changes = 0;
   const onmessage = (message: JsonRpcMessage) => {
+    if (message.method === "notifications/tools/list_changed") changes += 1;
     if (typeof message.id !== "number") return;
     const { result } = message;
     waiting.get(message.id)?.resolve(typeof result === "object" ? { ...result } : {});
@@ -132,9 +157,11 @@ export const connectSmallClient = async (
     await transport.send({ jsonrpc: "2.0", id, method, params });
     return answer;
   };
-  await ask("initialize", { protocolVersion: "2025-06-18", capabilities: {} });
+  const hello = await ask("initialize", { protocolVersion: "2025-06-18", capabilities: {} });
+  const tellsOfChanges = JSON.stringify(hello).includes('"listChanged":true');
   await transport.send({ jsonrpc: "2.0", method: "notifications/initialized" });
   return {
+    toolsMark: () => (tellsOfChanges ? changes : undefined),
     listTools: async (signal) => {
       const { tools } = await ask("tools/list", {}, signal);
       return Array.isArray(tools)

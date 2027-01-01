@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { ConnectionActivityEntry } from "@zeke/shared";
-import { Effect, Layer } from "effect";
+import { Deferred, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -29,6 +29,24 @@ import {
 
 /** For a test that reaches no app. */
 const unused = () => Effect.die(new Error("No app is asked"));
+const noApps = {
+  apps: {
+    listTools: unused,
+    callTool: unused,
+    isTurnedAway: () => false,
+    statusOf: () => "ready" as const,
+  },
+  local: {
+    upstream: {
+      listTools: () => Promise.reject(new Error("unused")),
+      callTool: () => Promise.reject(new Error("unused")),
+    },
+    statusOf: () => "ready" as const,
+    acceptedAt: () => ({}),
+    endIn: unused,
+  },
+  projectsChanged: unused,
+};
 const makeTempRoot = createTempRootTracker();
 const fingerprint = "b".repeat(64);
 const dayMillis = 24 * 60 * 60 * 1000;
@@ -158,11 +176,36 @@ describe("StudioStore connections", () => {
     }),
   );
 
+  it.effect("uses a connection in no project that is gone or archived", () =>
+    withStudioStore(makeTempRoot(), (studio) =>
+      Effect.gen(function* () {
+        const [here, away] = [
+          yield* studio.createProject(scopeA, { name: "Here" }),
+          yield* studio.createProject(scopeA, { name: "Away" }),
+        ];
+        yield* studio.setConnectionProjects(scopeA, "conn-1", [here.projectId]);
+        yield* studio.archiveProject(scopeA, away.projectId);
+        for (const id of [away.projectId, "never-made"]) {
+          const refused = yield* studio
+            .setConnectionProjects(scopeA, "conn-1", [here.projectId, id])
+            .pipe(Effect.flip);
+          assert.instanceOf(refused, StudioNotFoundError);
+        }
+        assert.deepStrictEqual(yield* studio.getConnectionProjects(scopeA, "conn-1"), [
+          here.projectId,
+        ]);
+      }),
+    ),
+  );
+
   it.effect("keeps a connection's projects, choices and allowances to their own workspace", () =>
     withStudioStore(makeTempRoot(), (studio) =>
       Effect.gen(function* () {
         const chat = yield* studio.createChat(scopeA, { title: "Here" });
         const { chatId } = chat;
+        for (const projectId of ["p-1", "p-2"]) {
+          yield* studio.createProject(scopeA, { projectId, name: projectId });
+        }
         yield* studio.setConnectionProjects(scopeA, "conn-1", ["p-1", "p-1", "p-2"]);
         yield* studio.setConnectionProjects(scopeA, "conn-2", []);
         yield* studio.setConnectionChoice(scopeA, chatId, "conn-1", true);
@@ -351,12 +394,7 @@ describe("StudioStore connections", () => {
           const { ports } = yield* makeStudioConnectionPorts({
             store: yield* ConnectionStore,
             studio,
-            apps: {
-              listTools: unused,
-              callTool: unused,
-              isTurnedAway: () => false,
-              statusOf: () => "ready" as const,
-            },
+            ...noApps,
             hasSetAside: () => Effect.succeed(false),
             activityEnded: () => Effect.void,
           });
@@ -370,6 +408,63 @@ describe("StudioStore connections", () => {
           assert.deepStrictEqual(yield* left, ["new"]);
         }).pipe(Effect.provide(Layer.mock(ConnectionStore, { endsWithApp: true })), Effect.scoped),
       ),
+    ),
+  );
+
+  it.effect("lets Studio go on when a project is archived, whatever the agents' side takes", () =>
+    withStudioStore(makeTempRoot(), (studio) =>
+      Effect.gen(function* () {
+        const seen: Array<string> = [];
+        const keychain = yield* Deferred.make<void>();
+        const { ports } = yield* makeStudioConnectionPorts({
+          store: yield* ConnectionStore,
+          studio,
+          ...noApps,
+          local: { ...noApps.local, endIn: () => Effect.sync(() => void seen.push("ended")) },
+          projectsChanged: () => Effect.sync(() => void seen.push("told")),
+          hasSetAside: () => Effect.succeed(false),
+          activityEnded: () => Effect.void,
+        });
+        yield* ports.directory.changes(() => Deferred.await(keychain));
+        yield* ports.workspaces.projectGone?.(scopeA, "project") ?? Effect.void;
+        assert.deepStrictEqual(seen, ["ended"]);
+        yield* Deferred.succeed(keychain, undefined);
+        yield* Effect.yieldNow;
+        assert.deepStrictEqual(seen, ["ended", "told"]);
+      }).pipe(Effect.provide(Layer.mock(ConnectionStore, { endsWithApp: true })), Effect.scoped),
+    ),
+  );
+
+  it.effect("reads no more of a workspace that closes while it is asked", () =>
+    withStudioStore(makeTempRoot(), (studio) =>
+      Effect.gen(function* () {
+        let close: Effect.Effect<void> = Effect.void;
+        let listed = 0;
+        const { projectId } = yield* studio.createProject(scopeA, { name: "Checkout" });
+        const { ports, isUsedIn } = yield* makeStudioConnectionPorts({
+          store: yield* ConnectionStore,
+          studio: {
+            ...studio,
+            getConnectionProjects: (...of) =>
+              studio.getConnectionProjects(...of).pipe(Effect.tap(() => close)),
+            listProjects: (...of) =>
+              Effect.suspend(() => {
+                listed += 1;
+                return studio.listProjects(...of);
+              }),
+          },
+          ...noApps,
+          local: { ...noApps.local, endIn: () => Effect.void },
+          hasSetAside: () => Effect.succeed(false),
+          activityEnded: () => Effect.void,
+        });
+        yield* ports.workspaces.opened(scopeA);
+        assert.isTrue(yield* isUsedIn(scopeA, projectId, "conn-1"));
+        assert.strictEqual(listed, 1);
+        close = ports.workspaces.closing(scopeA);
+        assert.isFalse(yield* isUsedIn(scopeA, projectId, "conn-1"));
+        assert.strictEqual(listed, 1);
+      }).pipe(Effect.provide(Layer.mock(ConnectionStore, { endsWithApp: true })), Effect.scoped),
     ),
   );
 
@@ -439,12 +534,7 @@ describe("StudioStore connections", () => {
         const { ports } = yield* makeStudioConnectionPorts({
           store: yield* ConnectionStore,
           studio,
-          apps: {
-            listTools: unused,
-            callTool: unused,
-            isTurnedAway: () => false,
-            statusOf: () => "ready" as const,
-          },
+          ...noApps,
           hasSetAside: () => Effect.succeed(false),
           activityEnded: () => Effect.void,
         });
@@ -677,6 +767,7 @@ describe("StudioStore connections", () => {
     withStudioStore(makeTempRoot(), (studio) =>
       Effect.gen(function* () {
         const { chatId } = yield* studio.createChat(scopeA, { title: "Thread" });
+        yield* studio.createProject(scopeA, { projectId: "p-1", name: "Checkout" });
         for (const connectionId of ["conn-1", "conn-2"]) {
           yield* studio.setConnectionProjects(scopeA, connectionId, ["p-1"]);
           yield* studio.setConnectionChoice(scopeA, chatId, connectionId, true);

@@ -7,6 +7,7 @@ import type {
 import type { StudioProvider } from "@zeke/shared/studioState";
 import type { ConnectionFailure } from "./connectionActivity.ts";
 import type { DirectoryApp } from "./connectionDirectory.ts";
+import { LocalServersIpcChannel, type LocalServersZekeApi } from "./localServersIpc.ts";
 
 /**
  * The IPC of Settings › Connections, apart from `ipc.ts` (which spreads these
@@ -31,6 +32,7 @@ export const ConnectionsIpcChannel = {
   disconnectConnection: "connections:disconnect",
   readConnectionActivity: "connections:read-activity",
   clearConnectionActivity: "connections:clear-activity",
+  ...LocalServersIpcChannel,
 } as const;
 
 /** The channels the window invokes for connections. */
@@ -51,8 +53,10 @@ export interface ConnectionSummary {
   readonly connectionId: string;
   readonly appId: string | null;
   readonly name: string;
-  /** Where an unlisted app is: any app can claim any name. `null` for a listed one. */
+  /** Where an unlisted app is: any app can claim any name. `null` for a listed or a local one. */
   readonly host: string | null;
+  /** A tool that runs on this computer, rather than an app on the web. */
+  readonly isLocal: boolean;
   readonly status: ConnectionStatus;
   readonly accountLabel: string | null;
   readonly lastUsedAt: string | null;
@@ -211,7 +215,7 @@ export type ConnectionsAnswer<Value> =
   | { readonly status: "error"; readonly message: string };
 
 /** What `window.zeke` offers for connections. */
-export interface ConnectionsZekeApi {
+export interface ConnectionsZekeApi extends LocalServersZekeApi {
   /** The person's connections and the apps they can add. */
   getConnections(
     accountId: string,

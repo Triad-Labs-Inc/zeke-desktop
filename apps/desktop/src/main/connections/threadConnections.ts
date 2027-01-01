@@ -141,6 +141,12 @@ export const makeThreadConnections = (deps: {
           yield* deps.changed(scope.accountId);
         }
         return { ok: true as const, data: { added: true as const } };
-      }).pipe(Effect.orElseSucceed(() => cantSave)),
+      }).pipe(
+        // Archived since it was read above.
+        Effect.catchTag("StudioNotFoundError", () =>
+          Effect.succeed(no("not_found", "This project is gone.")),
+        ),
+        Effect.orElseSucceed(() => cantSave),
+      ),
   };
 };

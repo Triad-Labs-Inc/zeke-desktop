@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { differencesOf, sheetOf } from "../src/main/connections/local/localServerSheet.ts";
 import { inspectLocalServer } from "../src/runner/connections/local/localServerInspection.ts";
 import { redactStartFailure } from "../src/runner/connections/local/localServerLines.ts";
 import { localServer, writeFixtureServer, writeProgram } from "./localServerTestHelpers.ts";
@@ -31,8 +32,8 @@ const makeWorld = () => {
   writeFixtureServer(folder);
   const inspect = async (server: LocalConnectionServer, searchPath = bin) =>
     inspectLocalServer(server, searchPath);
-  const trust = async (server: LocalConnectionServer) => {
-    const result = await inspect(server);
+  const trust = async (server: LocalConnectionServer, searchPath = bin) => {
+    const result = await inspect(server, searchPath);
     if (!result.ok) throw new Error(result.refusal.reason);
     return result.inspection;
   };
@@ -146,6 +147,55 @@ describe("what a yes is for", () => {
     const after = await inspect(server, `${early}:${bin}`);
     expect(before.ok && after.ok).toBe(true);
     expect(JSON.stringify(after)).not.toBe(JSON.stringify(before));
+  });
+});
+
+describe("what the person reads", () => {
+  it("has each interpreter, also the one behind env, and says which is another", async () => {
+    const { folder, bin, trust } = makeWorld();
+    const start = (interpreter: string) => {
+      writeProgram(path.join(bin, "start"), `#!/usr/bin/env ${interpreter}\n1`);
+      return trust(localServer(folder, { command: "start", args: [] }));
+    };
+    const { facts: before } = await start("node");
+    const node = path.join(bin, "node");
+    const shown = sheetOf(before).interpreters;
+    expect(shown).toHaveLength(2);
+    expect(shown[0]).toMatch(/^\/usr\/bin\/env/u);
+    expect(shown[1]).toBe(node);
+
+    writeProgram(node, "another node");
+    const { facts: edited } = await start("node");
+    const [other, ...rest] = await differencesOf(before, edited);
+    expect(rest).toEqual([]);
+    expect(other).toMatchObject({ what: "interpreter", before: node, now: node });
+    expect(other?.editedAt).not.toBeNull();
+
+    // The same program text, and another file behind the name.
+    const early = path.join(folder, "early");
+    mkdirSync(early);
+    writeProgram(path.join(early, "node"), "another node");
+    const server = localServer(folder, { command: "start", args: [] });
+    const { facts: moved } = await trust(server, `${early}:${bin}`);
+    expect(await differencesOf(edited, moved)).toEqual([
+      {
+        what: "interpreter",
+        before: shown.join("\n"),
+        now: [shown[0], path.join(early, "node")].join("\n"),
+        editedAt: null,
+      },
+    ]);
+  });
+
+  it.each([
+    [["link.mjs", "--read-only"], "--read-only"],
+    [["--no-warnings", "./link.mjs"], "--no-warnings ./link.mjs"],
+  ])("has where a linked script leads, also behind a flag (case %#)", async (args, options) => {
+    const { folder, trust } = makeWorld();
+    const [link, real] = [path.join(folder, "link.mjs"), path.join(folder, "server.mjs")];
+    symlinkSync("server.mjs", link);
+    const { facts } = await trust(localServer(folder, { command: "node", args }));
+    expect(sheetOf(facts)).toMatchObject({ scripts: [`${link} → ${real}`], options });
   });
 });
 

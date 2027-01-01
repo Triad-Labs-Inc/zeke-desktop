@@ -50,12 +50,16 @@ const dayYearFormat = new Intl.DateTimeFormat("en-GB", {
   year: "numeric",
 });
 
-/** "Connected on 30 December", with the year once it is another one. */
-export const connectedOnWords = (connectedAt: string, now: number): string => {
-  const connected = new Date(connectedAt);
-  const sameYear = connected.getFullYear() === new Date(now).getFullYear();
-  return `Connected on ${(sameYear ? dayFormat : dayYearFormat).format(connected)}`;
+/** "30 December", with the year once it is another one. */
+export const dayWords = (at: string, now: number): string => {
+  const then = new Date(at);
+  const sameYear = then.getFullYear() === new Date(now).getFullYear();
+  return (sameYear ? dayFormat : dayYearFormat).format(then);
 };
+
+/** "Connected on 30 December". */
+export const connectedOnWords = (connectedAt: string, now: number): string =>
+  `Connected on ${dayWords(connectedAt, now)}`;
 
 /** "used 4 min ago", for the middle of a line. */
 export const usedWords = (lastUsedAt: string | null, now: number): string => {

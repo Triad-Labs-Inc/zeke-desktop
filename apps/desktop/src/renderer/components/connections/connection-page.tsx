@@ -21,15 +21,20 @@ import type {
   ConnectionToolEncoded,
 } from "../../../connectionsIpc.ts";
 import { groupAccessOf, isWaitingTool } from "../../../connectionSummary.ts";
+import type { LocalServerDetails } from "../../../localServersIpc.ts";
 import { connectedOnWords, usedWords } from "../../lib/connectedAgentWords.ts";
 import { answerOf, noAnswer } from "../../lib/connectionAnswers.ts";
-import { groupTitles, toolCountWords } from "../../lib/connectionWords.ts";
+import { groupTitles, placeOf, toolCountWords } from "../../lib/connectionWords.ts";
+import { withHiddenShown } from "../../lib/shownText.ts";
 import {
   type ConnectionChanges,
   useConnectionChanges,
   useLeaveOnceSaved,
 } from "../../lib/useConnectionChanges.ts";
+import { projectsWords } from "../../lib/localServerWords.ts";
+import { useConnectionProjects } from "../../lib/useConnectionProjects.ts";
 import type { ConnectionsScope } from "../../lib/useConnections.ts";
+import { useLocalServerDetails } from "../../lib/useLocalServerDetails.ts";
 import { useMounted } from "../../lib/useMounted.ts";
 import { useTryAgain } from "../../lib/useTryAgain.ts";
 import { ConfirmDialog, type Confirmation } from "../confirm-dialog.tsx";
@@ -48,10 +53,13 @@ import {
   RowWords,
   UnfoldingWords,
 } from "./connection-parts.tsx";
+import { ConnectionProjectsDialog } from "./connection-projects-dialog.tsx";
 import {
   ConnectionWorkspacesDialog,
   type WorkspaceChoice,
 } from "./connection-workspaces-dialog.tsx";
+import { LocalNeeds } from "./local-connection.tsx";
+import { ChangeLocalServer } from "./local-server-form.tsx";
 import { NewTools } from "./new-tools.tsx";
 import { SavingStatus } from "./saving-status.tsx";
 import { ToolList } from "./tool-list.tsx";
@@ -81,7 +89,7 @@ interface PageProps {
 
 /**
  * One connected app (boards 7 and 8): what agents may do there, where it works and its account,
- * and what agents did.
+ * and what agents did. A tool on this computer (board b10M) has its command instead of an account.
  */
 export function ConnectionPage(props: PageProps) {
   const { summary, scope, readAt, titleId, title, onBack, onOpenThread, onEnded } = props;
@@ -91,6 +99,8 @@ export function ConnectionPage(props: PageProps) {
   const [tab, setTab] = useState<"access" | "activity">("access");
   const [readError, setReadError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [isEditing, setEditing] = useState(false);
+  const local = useLocalServerDetails(scope, summary.isLocal ? connectionId : null, readAt);
   const mounted = useMounted();
 
   const ended = useCallback(() => onEnded(`${name} is not connected any more.`), [name, onEnded]);
@@ -153,6 +163,8 @@ export function ConnectionPage(props: PageProps) {
     );
   }, []);
   const { waiting, leave } = useLeaveOnceSaved(allSaved, onBack);
+  const startEditing = useCallback(() => setEditing(true), []);
+  const { waiting: waitingToEdit, leave: edit } = useLeaveOnceSaved(allSaved, startEditing);
 
   const disconnect = async (): Promise<string | null> => {
     const answer = await answerOf(
@@ -167,7 +179,7 @@ export function ConnectionPage(props: PageProps) {
     }
     // By now this may be the page of another one, which is not to be closed.
     if (mounted.current) {
-      onEnded(`${name} is disconnected.`);
+      onEnded(summary.isLocal ? `${name} is removed.` : `${name} is disconnected.`);
     }
     return null;
   };
@@ -178,12 +190,47 @@ export function ConnectionPage(props: PageProps) {
     setReadError(null);
   }, []);
 
+  // The page is another one then, and the focus with it.
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    if (wasEditing.current && !isEditing) {
+      title.current?.focus();
+    }
+    wasEditing.current = isEditing;
+  }, [isEditing, title]);
+  const reloadLocal = local.reload;
+  const readAll = useCallback(async () => {
+    await Promise.all([load(), reloadLocal()]);
+  }, [load, reloadLocal]);
+  if (isEditing && local.details !== undefined) {
+    return (
+      <ChangeLocalServer
+        scope={scope}
+        connectionId={connectionId}
+        draft={local.details.draft}
+        titleId={titleId}
+        title={title}
+        onTrusted={(changed) => {
+          onSaved(changed);
+          setEditing(false);
+          void reloadLocal();
+        }}
+        onBack={() => {
+          setEditing(false);
+          // Nothing here heard of what changed meanwhile.
+          void load();
+        }}
+      />
+    );
+  }
+  const error = readError ?? local.error;
+
   return (
     <Tabs value={tab} onValueChange={(next) => setTab(next ?? "access")} className="gap-7">
       <div className="flex flex-col gap-4">
         <div className="flex items-center gap-3">
           <BackToConnections onBack={() => void leave()} />
-          <SavingStatus waiting={waiting} />
+          <SavingStatus waiting={waiting ?? waitingToEdit} />
         </div>
         <div className="flex items-center gap-3.5">
           <ConnectionMark appId={summary.appId} size="page" />
@@ -197,7 +244,13 @@ export function ConnectionPage(props: PageProps) {
               {name}
             </h1>
             <p className="truncate text-detail leading-5 text-muted-foreground">
-              {[summary.host, summary.accountLabel, usedWords(summary.lastUsedAt, readAt)]
+              {[
+                placeOf(summary),
+                summary.accountLabel,
+                summary.isLocal
+                  ? localStateWords(summary, local.details, readAt)
+                  : usedWords(summary.lastUsedAt, readAt),
+              ]
                 .filter((words) => words !== null)
                 .join(" · ")}
             </p>
@@ -205,20 +258,30 @@ export function ConnectionPage(props: PageProps) {
           <Button
             variant="outline"
             onClick={() =>
-              setConfirmation({
-                title: `Disconnect ${name}?`,
-                description: `Zeke removes your sign-in from this computer, and Studio agents lose access now. What they already made stays in ${name}.`,
-                body: (
-                  <p className="text-detail text-muted-foreground">
-                    If you added {name} to Claude Code yourself, that stays connected.
-                  </p>
-                ),
-                confirmLabel: "Disconnect",
-                onConfirm: disconnect,
-              })
+              setConfirmation(
+                summary.isLocal
+                  ? {
+                      title: `Remove ${name}?`,
+                      description:
+                        "Zeke stops it, and forgets its command and the values you typed. Studio agents lose it now. The program itself stays on this computer.",
+                      confirmLabel: "Remove",
+                      onConfirm: disconnect,
+                    }
+                  : {
+                      title: `Disconnect ${name}?`,
+                      description: `Zeke removes your sign-in from this computer, and Studio agents lose access now. What they already made stays in ${name}.`,
+                      body: (
+                        <p className="text-detail text-muted-foreground">
+                          If you added {name} to Claude Code yourself, that stays connected.
+                        </p>
+                      ),
+                      confirmLabel: "Disconnect",
+                      onConfirm: disconnect,
+                    },
+              )
             }
           >
-            Disconnect
+            {summary.isLocal ? "Remove" : "Disconnect"}
           </Button>
         </div>
         <TabsList aria-label={name} className="border-b">
@@ -234,15 +297,19 @@ export function ConnectionPage(props: PageProps) {
       {/* Kept, or what is still being saved there would have nobody to answer to. */}
       <TabsContent value="access" keepMounted className="flex flex-col gap-7 data-hidden:hidden">
         {connection === undefined ? (
-          <NotRead error={readError} onTryAgain={load} />
+          <NotRead error={error} onTryAgain={readAll} />
         ) : (
           <Choices
             {...props}
             connection={connection}
             savedRef={choices}
             onNotice={setRefusal}
-            readError={readError}
+            local={local.details}
+            readError={error}
             read={read}
+            reloadLocal={reloadLocal}
+            onEdit={() => void edit()}
+            onBack={() => void leave()}
             onSaved={onSaved}
             onRead={onRead}
             onGone={ended}
@@ -290,12 +357,16 @@ function Choices({
   readAt,
   title,
   onSignIn,
+  onBack,
   connection,
   savedRef,
   onNotice,
   onRefusedLate,
   readError,
+  local,
   read,
+  reloadLocal,
+  onEdit,
   onSaved,
   onRead,
   onGone,
@@ -306,6 +377,10 @@ function Choices({
   /** Told what its notice says. */
   onNotice: (notice: string | null) => void;
   readError: string | null;
+  /** Of a tool on this computer, once read. */
+  local: LocalServerDetails | undefined;
+  reloadLocal: () => Promise<void>;
+  onEdit: () => void;
   read: () => Promise<ConnectionsAnswer<ConnectionEncoded>>;
   onSaved: (connection: ConnectionEncoded) => void;
   onRead: (answer: ConnectionsAnswer<ConnectionEncoded>) => void;
@@ -317,7 +392,7 @@ function Choices({
     (message: string) => onRefusedLate(name, message),
     [onRefusedLate, name],
   );
-  const { shown, notice, change, setGroup, setTool, saved, save, say, inTurn } =
+  const { shown, notice, change, setGroup, setTool, saved, save, act, say, inTurn } =
     useConnectionChanges({
       scope,
       connection,
@@ -329,9 +404,19 @@ function Choices({
   useEffect(() => onNotice(notice), [notice, onNotice]);
   const baseId = useId();
   const [choosesWorkspaces, setChoosesWorkspaces] = useState(false);
+  const [choosesProjects, setChoosesProjects] = useState(false);
+  const isLocal = shown.server["_tag"] === "local";
+  const {
+    projects,
+    error: projectsError,
+    reload: reloadProjects,
+  } = useConnectionProjects(scope, readAt);
 
   // In turn with the changes, so what is read is never older than one of them.
   const reread = useCallback(() => inTurn(read).then(onRead), [inTurn, read, onRead]);
+  const rereadAll = async () => {
+    await Promise.all([reread(), reloadLocal()]);
+  };
   const shownAt = useRef(readAt);
   useEffect(() => {
     if (shownAt.current !== readAt) {
@@ -363,12 +448,37 @@ function Choices({
     save(() =>
       window.zeke.setConnectionWorkspaces(accountId, workspaceId, connectionId, workspaceIds),
     );
+  const saveProjects = (projectIds: ReadonlyArray<string> | null) =>
+    save(() => window.zeke.setConnectionProjects(accountId, workspaceId, connectionId, projectIds));
+  const worksHere = shown.workspaceIds.includes(workspaceId);
+  const projectNames =
+    shown.projectIds === null
+      ? null
+      : (projects ?? []).flatMap(({ projectId, name: project }) =>
+          shown.projectIds?.includes(projectId) === true ? [project] : [],
+        );
   const worksIn = workspaces.filter((one) => shown.workspaceIds.includes(one.id));
   return (
     <>
-      <NotRead error={readError} onTryAgain={reread} />
+      <NotRead error={readError} onTryAgain={rereadAll} />
       <Notice text={notice} />
-      {shown.status === "signed_out" || shown.status === "unreachable" ? (
+      {isLocal ? (
+        local === undefined ? null : (
+          <LocalNeeds
+            scope={scope}
+            connection={shown}
+            details={local}
+            now={readAt}
+            onEdit={onEdit}
+            onLeave={onBack}
+            onActed={rereadAll}
+            projects={projects}
+            act={act}
+            say={say}
+            title={title}
+          />
+        )
+      ) : shown.status === "signed_out" || shown.status === "unreachable" ? (
         <Trouble connection={shown} onSignIn={onSignIn} onTried={reread} scope={scope} />
       ) : null}
       {newTools.length === 0 ? null : (
@@ -377,7 +487,16 @@ function Choices({
 
       <ConnectionGroup title="What agents may do">
         {shown.tools.length === 0 ? (
-          <p className="text-muted-foreground">This app has nothing for agents to use.</p>
+          <p className="text-muted-foreground">
+            {!isLocal
+              ? "This app has nothing for agents to use."
+              : local?.hasListed === true &&
+                  !local.isStarting &&
+                  local.trouble === null &&
+                  local.untrusted === null
+                ? "This tool has nothing for agents to use."
+                : "Its tools show here once it has started."}
+          </p>
         ) : shown.appId === null ? (
           <>
             {tools.length === 0 ? null : (
@@ -391,7 +510,11 @@ function Choices({
               </RowsCard>
             )}
             <p className="text-detail leading-5 text-muted-foreground">
-              This list comes from the app itself, and Zeke hasn’t checked it.
+              {local?.untrusted
+                ? "These choices stay. Tools that are new or changed start blocked."
+                : isLocal
+                  ? "This list comes from the tool itself, and Zeke hasn’t checked it."
+                  : "This list comes from the app itself, and Zeke hasn’t checked it."}
             </p>
           </>
         ) : (
@@ -420,28 +543,77 @@ function Choices({
 
       <ConnectionGroup title="Where it works">
         <RowsCard>
-          <div className="flex items-center gap-3 py-3.5">
-            <RowWords
-              title="Workspaces"
-              detail={
-                worksIn.length === 0
-                  ? "None"
-                  : worksIn.map((workspace) => workspace.name).join(", ")
-              }
-              wraps
-            />
-            <Button
-              variant="outline"
-              aria-label="Change workspaces"
-              onClick={() => setChoosesWorkspaces(true)}
-            >
-              Change
-            </Button>
-          </div>
+          {isLocal ? null : (
+            <div className="flex items-center gap-3 py-3.5">
+              <RowWords
+                title="Workspaces"
+                detail={
+                  worksIn.length === 0
+                    ? "None"
+                    : worksIn.map((workspace) => workspace.name).join(", ")
+                }
+                wraps
+              />
+              <Button
+                variant="outline"
+                aria-label="Change workspaces"
+                onClick={() => setChoosesWorkspaces(true)}
+              >
+                Change
+              </Button>
+            </div>
+          )}
+          {isLocal || worksHere ? (
+            <div className="flex items-center gap-3 py-3.5">
+              <RowWords
+                title="Projects"
+                detail={
+                  projectsError ??
+                  (!worksHere
+                    ? "Not used in this workspace"
+                    : projects === undefined && shown.projectIds !== null
+                      ? "…"
+                      : projectsWords(projectNames))
+                }
+                wraps
+              />
+              <Button
+                variant="outline"
+                aria-label={
+                  projectsError === null ? "Change projects" : "Try again to load projects"
+                }
+                disabled={projects === undefined && projectsError === null}
+                onClick={projectsError === null ? () => setChoosesProjects(true) : reloadProjects}
+              >
+                {projectsError === null ? "Change" : "Try again"}
+              </Button>
+            </div>
+          ) : null}
+          {isLocal ? (
+            <div className="flex items-center gap-3 py-3.5">
+              <RowWords
+                title="Command"
+                detail={local === undefined ? "…" : withHiddenShown(local.draft.commandLine)}
+                wraps
+              />
+              <Button
+                variant="outline"
+                aria-label="Edit the command"
+                disabled={local === undefined}
+                onClick={onEdit}
+              >
+                Edit
+              </Button>
+            </div>
+          ) : null}
           <SwitchRow
             id={`${baseId}-new`}
             title="On in new threads"
-            detail="You can still turn it off in any one thread"
+            detail={
+              projectNames === null
+                ? "You can still turn it off in any one thread"
+                : "In the projects above. You can still turn it off in any one thread."
+            }
             isOn={shown.isOnInNewThreads}
             onChange={(isOn) =>
               void change(
@@ -472,19 +644,21 @@ function Choices({
         </RowsCard>
       </ConnectionGroup>
 
-      <ConnectionGroup title="Account">
-        <RowsCard>
-          <div className="flex items-center gap-3 py-3.5">
-            <RowWords
-              title={shown.accountLabel ?? "Signed in"}
-              detail={`${connectedOnWords(shown.connectedAt, readAt)}, from this computer`}
-            />
-            <Button variant="outline" onClick={(event) => onSignIn(event.currentTarget)}>
-              Switch account
-            </Button>
-          </div>
-        </RowsCard>
-      </ConnectionGroup>
+      {isLocal ? null : (
+        <ConnectionGroup title="Account">
+          <RowsCard>
+            <div className="flex items-center gap-3 py-3.5">
+              <RowWords
+                title={shown.accountLabel ?? "Signed in"}
+                detail={`${connectedOnWords(shown.connectedAt, readAt)}, from this computer`}
+              />
+              <Button variant="outline" onClick={(event) => onSignIn(event.currentTarget)}>
+                Switch account
+              </Button>
+            </div>
+          </RowsCard>
+        </ConnectionGroup>
+      )}
 
       <ConnectionWorkspacesDialog
         open={choosesWorkspaces}
@@ -495,9 +669,30 @@ function Choices({
         onSave={saveWorkspaces}
         onRefusedUnseen={say}
       />
+      <ConnectionProjectsDialog
+        open={choosesProjects}
+        name={name}
+        projects={projects ?? []}
+        chosen={worksHere ? shown.projectIds : []}
+        onOpenChange={setChoosesProjects}
+        onSave={saveProjects}
+        onRefusedUnseen={say}
+      />
     </>
   );
 }
+
+/** What a tool on this computer does now, in a word or two. */
+const localStateWords = (
+  { status, lastUsedAt }: ConnectionSummary,
+  details: LocalServerDetails | undefined,
+  now: number,
+): string =>
+  details?.isStarting === true
+    ? "starting"
+    : status === "ready" && details?.hasListed !== false
+      ? usedWords(lastUsedAt, now)
+      : "stopped";
 
 /** Why agents can't use it now, and what helps. */
 function Trouble({

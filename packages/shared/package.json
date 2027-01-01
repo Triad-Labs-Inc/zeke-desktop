@@ -49,6 +49,7 @@
     "./linkPreviewAddresses": "./src/linkPreviewAddresses.ts",
     "./linkPreviewPictures": "./src/linkPreviewPictures.ts",
     "./linkPreviewRules": "./src/linkPreviewRules.ts",
+    "./localServerCommandLine": "./src/localServerCommandLine.ts",
     "./localServerRules": "./src/localServerRules.ts",
     "./mentionClaims": "./src/mentionClaims.ts",
     "./mentionTokens": "./src/mentionTokens.ts",

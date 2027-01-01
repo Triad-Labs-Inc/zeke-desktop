@@ -6,9 +6,9 @@ import {
   type LocalServerEvent,
   unlistedAppRules,
 } from "@zeke/shared";
-import { describeLocalServer, type LocalServerDescription } from "@zeke/shared/localServerRules";
+import { type LocalServerFacts } from "@zeke/shared/localServerRules";
 import { canonicalJsonStringify } from "@zeke/shared/studioState";
-import { Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Redacted, Result } from "effect";
+import { Clock, Context, Deferred, Effect, Fiber, Layer, Redacted, Result } from "effect";
 import { randomUUID } from "node:crypto";
 import {
   inspectLocalServer,
@@ -21,11 +21,17 @@ import {
   ConnectionStore,
   type ConnectionStoreChange,
 } from "../ConnectionStore.ts";
+import type { ToolListUse, UpstreamPort } from "../connectionPorts.ts";
 import type { OfferedTool } from "../connectionTools.ts";
+import { isGoodFor, type KeptTools, nextMoment } from "../keptTools.ts";
+import { makeSharedWork } from "../remote/sharedWork.ts";
+import type { ConnectionRef } from "../remote/SignInKeeper.ts";
 import {
   environmentOf,
   type EnvironmentValues,
+  mergedEnvironment,
   signInWithEnvironment,
+  valueSourcesOf,
 } from "./localServerEnvironment.ts";
 import { LocalServerFailed, localServerFailed, refusedCall } from "./localServerFailure.ts";
 import {
@@ -64,17 +70,32 @@ export interface LocalServerCaller extends LocalServerPlace {
 /** What the gateway's calls go to, for a local server as for a remote app. */
 export interface LocalServerPort {
   /** Rejects with `LocalServerFailed`, or with the signal's reason. */
+  listTools(signal: AbortSignal, use: ToolListUse): Promise<KeptTools<OfferedTool>>;
+  /**
+   * Goes only to a process that was started with the values of `signInId`, and only if `mayLeave`
+   * says so once that process is there. Rejects only with the signal's reason.
+   */
+  callTool(
+    call: Pick<
+      Parameters<UpstreamPort["callTool"]>[0],
+      "tool" | "arguments" | "signInId" | "mayLeave"
+    >,
+    signal: AbortSignal,
+  ): Promise<ConnectionToolResponse>;
+}
+
+/** An MCP client that has shaken hands. What it waits for must reject when its line closes. */
+export interface LocalServerClient {
+  /** Asks the server each time. */
   listTools(signal: AbortSignal): Promise<ReadonlyArray<OfferedTool>>;
-  /** Rejects only with the signal's reason. */
+  /** Another one once the server told of a change, and `undefined` for one that doesn't tell. */
+  toolsMark(): number | undefined;
   callTool(
     name: string,
     args: Readonly<Record<string, unknown>>,
     signal: AbortSignal,
   ): Promise<ConnectionToolResponse>;
 }
-
-/** An MCP client that has shaken hands. What it waits for must reject when its line closes. */
-export type LocalServerClient = LocalServerPort;
 
 /** Makes an MCP client on a line. `connections/remote` has the SDK; tests bring their own. */
 export class LocalServerClients extends Context.Service<
@@ -83,6 +104,8 @@ export class LocalServerClients extends Context.Service<
     readonly connect: (
       transport: LocalServerTransport,
       signal: AbortSignal,
+      /** The server says that its tools are others now. */
+      onToolsChanged: () => void,
     ) => Promise<LocalServerClient>;
   }
 >()("@zeke/desktop/LocalServerClients") {}
@@ -123,20 +146,44 @@ export const localServerRunnerOf = (
 
 /** What the person looks at. `fingerprint` goes back with their yes. */
 export interface LocalServerReview {
-  readonly description: LocalServerDescription;
+  readonly facts: LocalServerFacts;
   readonly fingerprint: string;
 }
 
 export interface NewLocalServer {
   readonly accountId: string;
   readonly workspaceId: string;
-  readonly projectId: string;
+  /** `null` is every project, and threads without one. */
+  readonly projectIds: ReadonlyArray<string> | null;
   readonly name: string;
   readonly server: LocalConnectionServer;
   /** The review the person said yes to. */
   readonly fingerprint: string;
   readonly environment?: EnvironmentValues;
 }
+
+export interface ChangedLocalServer extends Pick<
+  NewLocalServer,
+  "name" | "server" | "fingerprint" | "environment"
+> {
+  readonly accountId: string;
+  readonly connectionId: string;
+  /** What it was when the person began to look (`seenOf`). Another by now, and they look again. */
+  readonly seen: string;
+}
+
+/**
+ * What a yes to another command, name or values would put an end to. Its use, its tools and its
+ * projects are no part of it. Nor is the end of a trust, which the person may be looking at: only
+ * another yes is.
+ */
+export const seenOf = ({ server, name, trust, lastTrusted, signInGeneration }: Connection) =>
+  canonicalJsonStringify([
+    server,
+    name,
+    (trust ?? lastTrusted)?.trustedAt ?? null,
+    signInGeneration,
+  ]);
 
 export const localServerTimings = {
   /** How long one stays after the last run that used it. */
@@ -176,6 +223,8 @@ interface Held extends ServerPlace {
   isWithRunner: boolean;
   inspection: LocalServerInspection | undefined;
   wire: LocalServerWire | undefined;
+  /** What it offered last, and the client's mark from before it was asked. */
+  list: { readonly mark: number | undefined; readonly kept: KeptTools<OfferedTool> } | undefined;
   idle: Fiber.Fiber<void> | undefined;
 }
 
@@ -194,7 +243,7 @@ const review = (
   Effect.flatMap(inspect(server), ({ inspected }) =>
     inspected.ok
       ? Effect.succeed({
-          description: describeLocalServer(inspected.inspection.facts),
+          facts: inspected.inspection.facts,
           fingerprint: inspected.inspection.fingerprint,
         })
       : Effect.fail(localServerFailed("needs_trust", { refusal: inspected.refusal })),
@@ -205,10 +254,13 @@ const reviewed = (server: LocalConnectionServer, fingerprint: string) =>
   review(server).pipe(
     Effect.flatMap((now) =>
       now.fingerprint === fingerprint
-        ? Effect.map(Clock.currentTimeMillis, (at) => ({
-            fingerprint,
-            trustedAt: new Date(at).toISOString(),
-          }))
+        ? Effect.map(Clock.currentTimeMillis, (at) => {
+            const trustedAt = new Date(at).toISOString();
+            return {
+              trust: { fingerprint, trustedAt },
+              lastTrusted: { facts: now.facts, trustedAt, endedAt: null },
+            };
+          })
         : Effect.fail(localServerFailed("needs_trust")),
     ),
   );
@@ -237,6 +289,7 @@ const make = Effect.gen(function* () {
     string,
     { readonly place: ServerPlace; readonly at: ReadonlyArray<number> }
   >();
+  const changeFollowers: Array<(server: ConnectionRef) => Effect.Effect<void>> = [];
 
   /**
    * Trust that ended, from the moment that is known. Kept as well as saved: saving takes a
@@ -255,6 +308,10 @@ const make = Effect.gen(function* () {
     const earlier = before === null ? 0 : Date.parse(before.trustedAt);
     latestYesAt = Math.max(Date.parse(yes.trustedAt), latestYesAt + 1, earlier + 1);
     return { ...yes, trustedAt: new Date(latestYesAt).toISOString() };
+  };
+
+  const tellFollowers = (server: ConnectionRef) => {
+    for (const follower of changeFollowers) runFork(follower(server));
   };
 
   const recentFailures = (key: string) => {
@@ -390,19 +447,39 @@ const make = Effect.gen(function* () {
     failure = localServerFailed("needs_trust"),
   ): Effect.Effect<void> =>
     Effect.suspend(() => {
-      lostTrust.set(lostKey(accountId, connectionId, yes), failure);
+      const key = lostKey(accountId, connectionId, yes);
+      const isNew = !lostTrust.has(key);
+      lostTrust.set(key, failure);
       latestYesAt = Math.max(latestYesAt, Date.parse(yes.trustedAt));
+      const endedAt = new Date(clock.currentTimeMillisUnsafe()).toISOString();
       const saving = runFork(
         store
-          .update(accountId, connectionId, ({ trust }) =>
-            isSameYes(trust, yes) ? { trust: null } : {},
+          .update(accountId, connectionId, ({ trust, lastTrusted }) =>
+            !isSameYes(trust, yes)
+              ? {}
+              : {
+                  trust: null,
+                  ...(lastTrusted === undefined
+                    ? {}
+                    : { lastTrusted: { ...lastTrusted, endedAt } }),
+                },
           )
           .pipe(
             Effect.asVoid,
             Effect.catchTag("ConnectionNotFound", () =>
               Effect.sync(() => forget({ accountId, connectionId })),
             ),
-            Effect.catch(() => Effect.logWarning("A local tool's trust could not be taken back.")),
+            Effect.catch(() =>
+              Effect.logWarning("A local tool's trust could not be taken back.").pipe(
+                // The store has nothing to tell. Once, as whoever hears of it looks, and a look
+                // tries to save it again.
+                Effect.andThen(
+                  Effect.sync(() => {
+                    if (isNew) tellFollowers({ accountId, connectionId });
+                  }),
+                ),
+              ),
+            ),
             Effect.andThen(
               Effect.sync(() => {
                 for (const held of Array.from(heldByServer.values())) {
@@ -536,7 +613,12 @@ const make = Effect.gen(function* () {
       if (!held.isWithRunner) return yield* Effect.fail(localServerFailed("not_started"));
       yield* Deferred.await(held.started);
       const client = yield* Effect.tryPromise({
-        try: (signal) => clients.connect(wire.transport, signal),
+        try: (signal) =>
+          clients.connect(wire.transport, signal, () => {
+            if (held.isOver) return;
+            const { accountId, connectionId } = held;
+            tellFollowers({ accountId, connectionId });
+          }),
         catch: () => localServerFailed("not_started"),
       });
       Deferred.doneUnsafe(held.ready, Effect.succeed(client));
@@ -612,6 +694,7 @@ const make = Effect.gen(function* () {
         isWithRunner: false,
         inspection: undefined,
         wire: undefined,
+        list: undefined,
         idle: undefined,
       };
       heldByKey.set(key, held);
@@ -647,7 +730,7 @@ const make = Effect.gen(function* () {
       );
     });
 
-  const clientFor = (caller: LocalServerCaller, connectionId: string) =>
+  const clientFor = (caller: LocalServerCaller, connectionId: string, signInId?: string | null) =>
     Effect.gen(function* () {
       if (caller.isReadOnly) return yield* Effect.fail(localServerFailed("read_only"));
       const { connection, server } = yield* find(caller.accountId, connectionId);
@@ -657,11 +740,18 @@ const make = Effect.gen(function* () {
       if (connection.trust === null) return yield* Effect.fail(localServerFailed("needs_trust"));
       const yes = connection.trust;
       yield* refuseLost(caller.accountId, connectionId, yes);
+      // Before it starts anything, and again below, as new values may come while it is taken.
+      if (signInId !== undefined && signInId !== String(connection.signInGeneration)) {
+        return yield* Effect.fail(stopped);
+      }
       const held = yield* Effect.suspend(() =>
         // In one step with taking it: `endRun` comes after the run's end, and gives back only
         // what was taken before.
         caller.isActive() ? hold(caller, connection, server, yes) : Effect.fail(stopped),
       );
+      if (signInId !== undefined && signInId !== String(held.signInGeneration)) {
+        return yield* Effect.fail(stopped);
+      }
       if (held.inspection?.isStillTrue() === false) {
         const looked = yield* inspectTrusted(caller.accountId, connectionId, server, yes);
         held.inspection = looked.inspection;
@@ -683,9 +773,44 @@ const make = Effect.gen(function* () {
         .finally(() => held.whenOver.delete(reject));
     });
 
+  const sharedListing = makeSharedWork<KeptTools<OfferedTool>, LocalServerFailed>(scope);
+
+  const listOf = (held: Held, client: LocalServerClient, use: ToolListUse) =>
+    Effect.suspend(() => {
+      const mark = client.toolsMark();
+      const { list } = held;
+      if (
+        list !== undefined &&
+        list.mark === mark &&
+        isGoodFor(use, list.kept, clock.currentTimeMillisUnsafe())
+      ) {
+        return Effect.succeed(list.kept);
+      }
+      const askedAt = nextMoment();
+      return sharedListing(
+        `${held.serverId} ${mark}`,
+        Effect.tryPromise({
+          try: (signal) => client.listTools(signal),
+          catch: () => stopped,
+        }).pipe(
+          Effect.map((tools) => {
+            const kept = {
+              tools,
+              askedAt,
+              at: clock.currentTimeMillisUnsafe(),
+              isStillSo: () => (mark === undefined ? undefined : client.toolsMark() === mark),
+            };
+            // One that took longer than the next must not take its place.
+            if (client.toolsMark() === mark) held.list = { mark, kept };
+            return kept;
+          }),
+        ),
+      );
+    });
+
   const portFor = (caller: LocalServerCaller, connectionId: string): LocalServerPort => {
-    const used = (signal: AbortSignal) =>
-      runPromise(Effect.result(clientFor(caller, connectionId)), { signal }).catch(
+    const used = (signal: AbortSignal, signInId?: string | null) =>
+      runPromise(Effect.result(clientFor(caller, connectionId, signInId)), { signal }).catch(
         (error: unknown) => {
           throw signal.aborted ? signal.reason : error;
         },
@@ -693,31 +818,37 @@ const make = Effect.gen(function* () {
     /** Asked in the step in which something leaves: reaching the server can take a while. */
     const hasEnded = (held: Held) => held.isOver || !caller.isActive();
     return {
-      listTools: async (signal) => {
+      listTools: async (signal, use) => {
         const result = await used(signal);
         if (Result.isFailure(result)) throw result.failure;
         const { client, held } = result.success;
         signal.throwIfAborted();
         if (hasEnded(held)) throw stopped;
-        return withServer(held, () => client.listTools(signal)).catch((error: unknown) => {
-          if (signal.aborted) throw signal.reason;
-          throw error instanceof LocalServerFailed ? error : stopped;
-        });
+        return withServer(held, () => runPromise(listOf(held, client, use), { signal })).catch(
+          (error: unknown) => {
+            if (signal.aborted) throw signal.reason;
+            throw error instanceof LocalServerFailed ? error : stopped;
+          },
+        );
       },
-      callTool: async (name, args, signal) => {
-        const result = await used(signal);
+      callTool: async (call, signal) => {
+        const result = await used(signal, call.signInId);
         if (Result.isFailure(result)) return refusedCall(result.failure);
         const { client, held } = result.success;
         signal.throwIfAborted();
-        if (hasEnded(held)) return refusedCall(stopped);
-        return withServer(held, () => client.callTool(name, args, signal)).catch(() => {
-          if (signal.aborted) throw signal.reason;
-          return {
-            ok: false as const,
-            error: "outcome_unknown" as const,
-            message: "This local tool gave no answer. It may or may not have been done.",
-          };
-        });
+        const kept = held.list?.kept;
+        const offered = kept === undefined || kept.isStillSo() === false ? null : kept.tools;
+        if (hasEnded(held) || !call.mayLeave(offered)) return refusedCall(stopped);
+        return withServer(held, () => client.callTool(call.tool, call.arguments, signal)).catch(
+          () => {
+            if (signal.aborted) throw signal.reason;
+            return {
+              ok: false as const,
+              error: "outcome_unknown" as const,
+              message: "This local tool gave no answer. It may or may not have been done.",
+            };
+          },
+        );
       },
     };
   };
@@ -770,18 +901,27 @@ const make = Effect.gen(function* () {
     review,
 
     /**
-     * A new local server: for one project of one workspace, and every tool of it asks. The
-     * projects are saved before the workspace is granted, as none saved means all of them.
+     * A new local server for one workspace, where every tool of it asks. It is there with its
+     * workspace and its projects or not at all: `createInProjects` has saved those by the time it
+     * makes one, as none saved means all of them.
      */
     add: <E>(
-      { accountId, workspaceId, projectId, name, server, fingerprint, environment }: NewLocalServer,
-      saveProjects: (
-        connectionId: string,
-        projectIds: ReadonlyArray<string>,
-      ) => Effect.Effect<unknown, E>,
+      {
+        accountId,
+        workspaceId,
+        projectIds,
+        name,
+        server,
+        fingerprint,
+        environment,
+      }: NewLocalServer,
+      createInProjects: <A, F>(
+        projectIds: ReadonlyArray<string> | null,
+        create: (connectionId: string) => Effect.Effect<A, F>,
+      ) => Effect.Effect<A, E | F>,
     ) =>
       Effect.gen(function* () {
-        const trust = yield* reviewed(server, fingerprint);
+        const said = yield* reviewed(server, fingerprint);
         const kept =
           environment === undefined ? undefined : signInWithEnvironment(server, environment);
         if (kept?.ok === false) {
@@ -789,50 +929,69 @@ const make = Effect.gen(function* () {
             localServerFailed("environment_not_kept", { names: kept.names }),
           );
         }
-        // Also when the caller leaves half-way: one without projects or workspace is no use.
-        return yield* Effect.acquireUseRelease(
+        return yield* createInProjects(projectIds, (connectionId) =>
           store.create(accountId, {
+            connectionId,
             appId: null,
             name,
             server,
             accountLabel: null,
-            workspaceIds: [],
+            workspaceIds: [workspaceId],
             rules: unlistedAppRules,
             acceptedTools: {},
             catalog: [],
             isOnInNewThreads: true,
             stillAsksInFullAccess: false,
-            trust,
+            ...said,
             signIn: kept?.signIn ?? null,
           }),
-          ({ connectionId }) =>
-            saveProjects(connectionId, [projectId]).pipe(
-              Effect.andThen(
-                store.update(accountId, connectionId, () => ({ workspaceIds: [workspaceId] })),
-              ),
-            ),
-          ({ connectionId }, exit) =>
-            Exit.isSuccess(exit)
-              ? Effect.void
-              : Effect.ignore(store.remove(accountId, connectionId)),
         );
       }),
 
-    /** The person's yes to what `review` showed. Refused when it is not that any more. */
-    trust: (accountId: string, connectionId: string, fingerprint: string) =>
+    /**
+     * Another command, name or values for one that is there, with the yes to it in the same
+     * write. The values the person typed before stay with the variables that still have a place:
+     * they were given to this tool, and its names were on the screen with the rest.
+     */
+    replace: ({
+      accountId,
+      connectionId,
+      name,
+      server,
+      fingerprint,
+      environment,
+      seen,
+    }: ChangedLocalServer) =>
       Effect.gen(function* () {
-        const { server } = yield* find(accountId, connectionId);
-        const trust = yield* reviewed(server, fingerprint);
-        const saved = yield* store.update(accountId, connectionId, (current) =>
-          canonicalJsonStringify(current.server) === canonicalJsonStringify(server)
-            ? { trust: asNewYes(trust, current.trust) }
-            : {},
-        );
-        if (saved.trust?.fingerprint !== fingerprint) {
-          return yield* Effect.fail(localServerFailed("needs_trust"));
-        }
-        return saved;
-      }),
+        yield* find(accountId, connectionId);
+        const said = yield* reviewed(server, fingerprint);
+        return yield* store.updateWithSignIn(accountId, connectionId, (current, before) => {
+          // Also when it became this very command meanwhile: its name and values are another's.
+          if (seenOf(current) !== seen) return Effect.fail(localServerFailed("needs_trust"));
+          const isSame = canonicalJsonStringify(server) === canonicalJsonStringify(current.server);
+          const trust = asNewYes(said.trust, current.trust);
+          const lastTrusted = { ...said.lastTrusted, trustedAt: trust.trustedAt };
+          // What another command, or another script of it, offers is not known before it lists that.
+          const isOther = current.trust?.fingerprint !== fingerprint;
+          const change = {
+            name,
+            server,
+            trust,
+            lastTrusted,
+            ...(isOther ? { catalog: [], otherAccepted: {} } : {}),
+          };
+          if (environment === undefined && (isSame || before === null)) {
+            return Effect.succeed(change);
+          }
+          const kept = signInWithEnvironment(
+            server,
+            mergedEnvironment(server, before, environment),
+          );
+          return kept.ok
+            ? Effect.succeed({ ...change, signIn: kept.signIn })
+            : Effect.fail(localServerFailed("environment_not_kept", { names: kept.names }));
+        });
+      }).pipe(Effect.uninterruptible),
 
     /** `ready` or `needs_trust`, and what is in the way. Looks at the files, starts nothing. */
     status: (accountId: string, connectionId: string) =>
@@ -849,22 +1008,28 @@ const make = Effect.gen(function* () {
         );
       }),
 
+    /** Which of the named variables have a value, and whether the person typed it. */
+    values: (accountId: string, connectionId: string | null, names: ReadonlyArray<string>) =>
+      connectionId === null
+        ? Effect.succeed(valueSourcesOf(names, null, process.env))
+        : store.readSignIn(accountId, connectionId).pipe(
+            Effect.mapError(() => localServerFailed("not_found")),
+            Effect.map(({ signIn }) => valueSourcesOf(names, signIn, process.env)),
+          ),
+
     /**
-     * Keeps the values the person typed for the server's variables, in place of all kept so
-     * far. What runs is ended, as it has the old ones.
+     * Whether it has the person's yes, as far as is known without a look at the files. The store
+     * alone may not know that the yes is over: saving that can fail.
      */
-    saveEnvironment: (accountId: string, connectionId: string, values: EnvironmentValues) =>
-      Effect.gen(function* () {
-        const { connection, server } = yield* find(accountId, connectionId);
-        const kept = signInWithEnvironment(server, values);
-        if (!kept.ok) {
-          return yield* Effect.fail(
-            localServerFailed("environment_not_kept", { names: kept.names }),
-          );
-        }
-        yield* store.saveSignIn(accountId, connectionId, connection.signInGeneration, kept.signIn);
-        return undefined;
-      }),
+    isTrusted: (accountId: string, { connectionId, trust }: Connection) =>
+      trust !== null && !lostTrust.has(lostKey(accountId, connectionId, trust)),
+
+    /**
+     * Runs `follower` for what the store doesn't tell: a server at work says that it offers other
+     * tools now, or the trust of one ended and that could not be saved.
+     */
+    changes: (follower: (server: ConnectionRef) => Effect.Effect<void>) =>
+      Effect.sync(() => void changeFollowers.push(follower)),
 
     /** For a run. Starts nothing until a tool is listed or called. */
     portFor,
@@ -873,13 +1038,17 @@ const make = Effect.gen(function* () {
     check: (place: LocalServerPlace, connectionId: string) =>
       Effect.suspend(() => {
         const runId = `check-${randomUUID()}`;
-        const { accountId, workspaceId, projectId } = place;
-        failuresByKey.delete(JSON.stringify([accountId, workspaceId, projectId, connectionId]));
+        const { accountId, workspaceId } = place;
+        for (const [key, { place: failedIn }] of failuresByKey) {
+          if (isMatch(failedIn, { accountId, workspaceId, connectionId }))
+            failuresByKey.delete(key);
+        }
         const caller = { ...place, runId, isReadOnly: false, isActive: () => true };
         return clientFor(caller, connectionId).pipe(
           Effect.flatMap(({ client, held }) =>
             Effect.tryPromise({
-              try: (signal) => withServer(held, () => client.listTools(signal)),
+              try: (signal) =>
+                withServer(held, () => runPromise(listOf(held, client, "show"), { signal })),
               catch: () => localServerFailed("not_started"),
             }),
           ),

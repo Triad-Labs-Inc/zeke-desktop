@@ -128,6 +128,8 @@ export const makeStudioOrganizeOps = (deps: {
   readonly onChatReopened?: (scope: StudioScope, chatId: string) => Effect.Effect<void>;
   /** Puts settings that were just saved to work, before the caller hears they were. */
   readonly onSettingsSaved?: (scope: StudioScope, settings: StudioSettings) => Effect.Effect<void>;
+  /** The project is gone from where connected apps are used, too. */
+  readonly onProjectArchived?: (scope: StudioScope, projectId: string) => Effect.Effect<void>;
   readonly validatePickedStorageFolder?: (
     scope: StudioScope,
     rawPath: string,
@@ -231,6 +233,7 @@ export const makeStudioOrganizeOps = (deps: {
           if (!archived.ok) {
             return archived;
           }
+          yield* deps.onProjectArchived?.(scope, projectId) ?? Effect.void;
           const chatPatches: Array<StudioPatch> = [];
           for (const chat of boundChats) {
             const patch = yield* emitChatChanged(scope, chat);

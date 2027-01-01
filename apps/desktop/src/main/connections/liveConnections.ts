@@ -1,9 +1,12 @@
 import { withGroupRule } from "@zeke/shared/connectionRules";
 import { Context, Effect, Layer, PubSub, Stream } from "effect";
 import { readdir } from "node:fs/promises";
-import type { ConnectionRuleChange } from "../../connectionsIpc.ts";
+import type { ConnectionRuleChange, SeenTool } from "../../connectionsIpc.ts";
 import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
+import { RunnerSupervisor } from "../studio/RunnerSupervisor.ts";
 import { StudioStore } from "../studio/store/StudioStore.ts";
+import { StudioNotFoundError } from "../studio/store/studioStoreErrors.ts";
+import { StudioFileShell } from "../studio/StudioDirectories.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { type ConnectedApps, makeConnectedApps } from "./connectedApps.ts";
 import { makeConnecting, SignInPage } from "./connecting.ts";
@@ -24,6 +27,16 @@ import {
   ConnectionStore,
 } from "./ConnectionStore.ts";
 import { connectionFileName } from "./connectionVault.ts";
+import { type LocalApps, makeLocalApps } from "./local/localApps.ts";
+import {
+  LocalServerAccess,
+  type LocalServerPlace,
+  LocalServerRunner,
+  localServerRunnerOf,
+  LocalServers,
+} from "./local/LocalServers.ts";
+import { makeLocalServerSettings } from "./local/localServerSettings.ts";
+import { localServerClients } from "./remote/localMcpClient.ts";
 import {
   RemoteApps,
   RemoteAppsListener,
@@ -46,7 +59,14 @@ export interface ConnectionsOptions {
   readonly folder: string;
 }
 
-type Needs = Accounts | ConnectionStore | StudioStore | SystemBrowser | Workspaces;
+type Needs =
+  | Accounts
+  | ConnectionStore
+  | RunnerSupervisor
+  | StudioFileShell
+  | StudioStore
+  | SystemBrowser
+  | Workspaces;
 
 /** Settings' side and Studio's. Switched off, neither makes, reads or listens to anything. */
 export const connectionsLayer = (
@@ -59,21 +79,37 @@ export const connectionsLayer = (
         Layer.succeed(StudioConnections, StudioConnections.of({ ports: undefined })),
       );
 
+const placeKeyOf = (...ids: ReadonlyArray<string>) => JSON.stringify(ids);
+const isLocal = ({ server }: Connection) => server["_tag"] === "local";
 const failure = (reason: ConnectionsFailure["reason"]) => new ConnectionsFailure({ reason });
 const failureFrom = (error: unknown) =>
-  failure(error instanceof ConnectionNotFound ? "gone" : "not_saved");
+  failure(
+    error instanceof ConnectionNotFound
+      ? "gone"
+      : error instanceof StudioNotFoundError && error.entity === "project"
+        ? "changed"
+        : "not_saved",
+  );
+
+/** A remote app is the same for all: the version before counts no more. */
+const lookedAt = ({ acceptedTools }: Connection, { name, fingerprint }: SeenTool) => ({
+  acceptedTools: { ...acceptedTools, [name]: fingerprint },
+});
 
 /** `undefined` when a tool it is about is not the one that was on the screen any more. */
 const withRule = (
-  { rules, acceptedTools, catalog }: Connection,
+  current: Connection,
   change: ConnectionRuleChange,
+  /** What it is for the connection that the person looked at this tool. */
+  looked: (current: Connection, tool: SeenTool) => ConnectionChange,
 ): ConnectionChange | undefined => {
+  const { rules, catalog } = current;
   if (change.kind === "tool") {
     const { name, fingerprint } = change.tool;
     return catalog.find((tool) => tool.name === name)?.fingerprint === fingerprint
       ? {
           rules: { ...rules, tools: { ...rules.tools, [name]: change.rule } },
-          acceptedTools: { ...acceptedTools, [name]: fingerprint },
+          ...looked(current, change.tool),
         }
       : undefined;
   }
@@ -82,9 +118,7 @@ const withRule = (
   const isOutOfDate = inGroup.some((tool) => {
     const shown = seen.get(tool.name);
     // A new one that was not shown stays blocked anyway.
-    return shown === undefined
-      ? stateOf(tool, acceptedTools) === "known"
-      : shown !== tool.fingerprint;
+    return shown === undefined ? stateOf(tool, current) === "known" : shown !== tool.fingerprint;
   });
   if (isOutOfDate) return undefined;
   return { rules: withGroupRule(rules, catalog, change) };
@@ -107,9 +141,47 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
     const workspaces = yield* Workspaces;
     const browser = yield* SystemBrowser;
     const studio = yield* StudioStore;
+    const shell = yield* StudioFileShell;
+    const supervisor = yield* RunnerSupervisor;
     const serviceScope = yield* Effect.scope;
     const events = yield* PubSub.unbounded<ConnectionsEvent>();
     const signIns = makeConnectionSignIns(store);
+
+    const isSignedIn = (accountId: string) =>
+      Effect.map(accounts.view, (view) =>
+        view.accounts.some(({ id, status }) => id === accountId && status !== "signed-out"),
+      );
+
+    const mayRun = (
+      { accountId, workspaceId, projectId }: LocalServerPlace,
+      connectionId: string,
+    ): Effect.Effect<boolean> =>
+      Effect.flatMap(isSignedIn(accountId), (isTheirs) =>
+        isTheirs
+          ? studioSide.isUsedIn({ accountId, workspaceId }, projectId, connectionId)
+          : Effect.succeed(false),
+      );
+
+    // First, so a change ends what runs by it before anyone else hears of the change.
+    const servers = Context.get(
+      yield* Layer.build(
+        LocalServers.layer.pipe(
+          Layer.provide([
+            Layer.succeed(ConnectionStore, store),
+            Layer.succeed(LocalServerRunner, localServerRunnerOf(supervisor)),
+            Layer.succeed(LocalServerAccess, LocalServerAccess.of({ mayRun })),
+            localServerClients(settings.version),
+          ]),
+        ),
+      ),
+      LocalServers,
+    );
+    const runFork = Effect.runForkWith(yield* Effect.context());
+    /** What it ends takes no more calls from here on. The processes go after. */
+    const endServers = (where: Parameters<typeof servers.end>[0]) =>
+      Effect.forkIn(servers.end(where), serviceScope, { startImmediately: true }).pipe(
+        Effect.asVoid,
+      );
 
     const openPage = (url: string) => browser.open(url);
     const remote: RemoteAppsService = Context.get(
@@ -148,18 +220,43 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
         }
       });
 
+    const tellAll = (accountId: string) =>
+      Effect.suspend(() => studioSide.tellAgents(accountId)).pipe(
+        Effect.andThen(tellWindow(accountId)),
+      );
     const apps: ConnectedApps = yield* makeConnectedApps({
       directory,
       store,
       remote,
-      statusChanged: (accountId) =>
-        Effect.suspend(() => studioSide.tellAgents(accountId)).pipe(
-          Effect.andThen(tellWindow(accountId)),
-        ),
+      statusChanged: tellAll,
+    });
+    const local: LocalApps = yield* makeLocalApps({
+      store,
+      servers,
+      noteUse: apps.noteUse,
+      mayRun,
+      changed: tellAll,
+      tellWindow,
     });
     const studioSide = yield* makeStudioConnectionPorts({
       store,
       apps,
+      local: {
+        upstream: {
+          listTools: local.listTools,
+          callTool: local.callTool,
+          runEnded: (runId) => void runFork(servers.endRun(runId)),
+        },
+        statusOf: local.statusOf,
+        acceptedAt: local.acceptedAt,
+        endIn: ({ accountId, workspaceId }, projectId) =>
+          endServers({
+            accountId,
+            workspaceId,
+            ...(projectId === undefined ? {} : { projectId }),
+          }),
+      },
+      projectsChanged: ({ accountId }) => tellWindow(accountId),
       studio,
       hasSetAside: (accountId) => Effect.promise(() => hasSetAsideFile(folder, accountId)),
       activityEnded: ({ accountId, workspaceId }, end) =>
@@ -168,20 +265,61 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
         ),
     });
 
-    const viewWith = (connection: Connection, projectIds: ReadonlyArray<string> | null) =>
-      viewOf(connection, {
-        status: apps.statusOf(connection),
-        lastUsedAt: apps.lastUsedAtOf(connection),
-        projectIds,
-        endsWithApp: store.endsWithApp,
-      });
-    const viewIn = (scope: ConnectionsScope, connection: Connection) =>
+    const viewWith = (
+      scope: ConnectionsScope,
+      connection: Connection,
+      projectIds: ReadonlyArray<string> | null,
+    ) =>
+      Effect.map(
+        isLocal(connection)
+          ? local.statusIn(scope, connection)
+          : Effect.sync(() => apps.statusOf(connection)),
+        (status) =>
+          viewOf(connection, {
+            status,
+            lastUsedAt: apps.lastUsedAtOf(connection),
+            projectIds,
+            endsWithApp: store.endsWithApp,
+          }),
+      );
+    /** What was last read or saved, for a moment when the workspace can't say. */
+    const projectsSeen = new Map<string, ReadonlyArray<string> | null>();
+    const noteProjects = (
+      { accountId, workspaceId }: ConnectionsScope,
+      connectionId: string,
+      projectIds: ReadonlyArray<string> | null,
+    ) =>
+      Effect.sync(
+        () => void projectsSeen.set(placeKeyOf(accountId, workspaceId, connectionId), projectIds),
+      );
+    const projectsOf = (scope: ConnectionsScope, connectionId: string) =>
       studioSide
-        .projectsOf(scope, connection.connectionId)
-        .pipe(Effect.map((projectIds) => viewWith(connection, projectIds)));
+        .projectsOf(scope, connectionId)
+        .pipe(Effect.tap((projectIds) => noteProjects(scope, connectionId, projectIds)));
+    const saveProjects = (
+      scope: ConnectionsScope,
+      connectionId: string,
+      projectIds: ReadonlyArray<string> | null,
+    ) =>
+      studioSide
+        .saveProjects(scope, connectionId, projectIds)
+        .pipe(Effect.tap(() => noteProjects(scope, connectionId, projectIds)));
+    const createInProjects: typeof studioSide.createInProjects = (scope, projectIds, create) =>
+      studioSide.createInProjects(scope, projectIds, (connectionId) =>
+        create(connectionId).pipe(Effect.tap(() => noteProjects(scope, connectionId, projectIds))),
+      );
+    const viewIn = (scope: ConnectionsScope, connection: Connection) =>
+      projectsOf(scope, connection.connectionId).pipe(
+        Effect.flatMap((projectIds) => viewWith(scope, connection, projectIds)),
+      );
     /** What was done is done, even where the workspace can't say its projects at that moment. */
     const viewAfter = (scope: ConnectionsScope, connection: Connection) =>
-      viewIn(scope, connection).pipe(Effect.orElseSucceed(() => viewWith(connection, null)));
+      viewIn(scope, connection).pipe(
+        Effect.catch(() => {
+          const key = placeKeyOf(scope.accountId, scope.workspaceId, connection.connectionId);
+          return viewWith(scope, connection, projectsSeen.get(key) ?? null);
+        }),
+      );
 
     const update = (
       scope: ConnectionsScope,
@@ -201,14 +339,12 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
           .remove(accountId, connectionId)
           .pipe(Effect.mapError(failureFrom));
         const { signIn } = removed ?? (yield* failure("gone"));
+        yield* local.forget(connectionId);
+        // The values of a tool on this computer are no sign-in, so no app is told of them.
         yield* apps.disconnected(ref, signIn);
         yield* studioSide.removeFromOpen(accountId, connectionId);
       }).pipe(Effect.uninterruptible);
 
-    const isSignedIn = (accountId: string) =>
-      Effect.map(accounts.view, (view) =>
-        view.accounts.some(({ id, status }) => id === accountId && status !== "signed-out"),
-      );
     const isTheirs = ({ accountId, workspaceId }: ConnectionsScope) =>
       Effect.gen(function* () {
         if (!(yield* isSignedIn(accountId))) return false;
@@ -237,6 +373,33 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
       openPage: (url) => openPage(url).pipe(Effect.mapError(() => failure("not_saved"))),
     });
 
+    const projectsIn = (scope: ConnectionsScope) =>
+      studioSide.openProjects(scope).pipe(Effect.mapError(failureFrom));
+    /** `changed`: one of them was archived since the window listed it. */
+    const namesOf = (scope: ConnectionsScope, projectIds: ReadonlyArray<string> | null) =>
+      projectIds === null
+        ? Effect.succeed(null)
+        : projectsIn(scope).pipe(
+            Effect.map((projects) => new Map(projects.map((one) => [one.projectId, one.name]))),
+            Effect.flatMap((known) =>
+              Effect.forEach(projectIds, (id) => {
+                const name = known.get(id);
+                return name === undefined ? Effect.fail(failure("changed")) : Effect.succeed(name);
+              }),
+            ),
+          );
+    const localSettings = makeLocalServerSettings({
+      store,
+      servers,
+      apps: local,
+      projectsOf,
+      createInProjects,
+      namesOf,
+      viewAfter,
+      showInFolder: shell.showItemInFolder,
+      pickFolder: shell.pickFolder,
+    });
+
     yield* store.changes((change) =>
       Effect.gen(function* () {
         if ((yield* ChangeMadeBy) === "note") return;
@@ -244,6 +407,7 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
         if (change.kind === "account_forgotten") {
           yield* connecting.endOf(accountId);
           yield* apps.stopWhere((ref) => ref.accountId === accountId);
+          localSettings.endReviews(accountId);
         }
         yield* studioSide.tellAgents(accountId);
         yield* tellWindow(accountId);
@@ -258,6 +422,11 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
         known.filter(({ status }) => status !== "signed-out").map(({ id }) => id),
       );
       yield* apps.stopWhere(({ accountId }) => !signedIn.has(accountId));
+      for (const { id } of known) {
+        if (signedIn.has(id)) continue;
+        localSettings.endReviews(id);
+        yield* endServers({ accountId: id });
+      }
     });
     const follow = Effect.forkIn(followPeople, serviceScope).pipe(Effect.asVoid);
     yield* accounts.follow(follow);
@@ -266,11 +435,11 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
     const service = ConnectionsService.of({
       isEnabled: Effect.succeed(true),
       directory: Effect.succeed(directory),
-      list: ({ accountId }) =>
-        store.list(accountId).pipe(
+      list: (scope) =>
+        store.list(scope.accountId).pipe(
           Effect.mapError(failureFrom),
           // The list says nothing of projects, and shows while the workspace is still opening.
-          Effect.map((connections) => connections.map((one) => viewWith(one, null))),
+          Effect.flatMap(Effect.forEach((one) => viewWith(scope, one, null))),
         ),
       read: (scope, connectionId) =>
         store.get(scope.accountId, connectionId).pipe(
@@ -295,13 +464,13 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
       addLinkedApp: (scope, attemptId, choice) =>
         connecting
           .add(scope, attemptId, choice)
-          .pipe(Effect.map((connection) => viewWith(connection, null))),
+          .pipe(Effect.flatMap((connection) => viewWith(scope, connection, null))),
       setRule: (scope, connectionId, change) =>
         Effect.suspend(() => {
           let isOutOfDate = false;
           return store
             .update(scope.accountId, connectionId, (current) => {
-              const changed = withRule(current, change);
+              const changed = withRule(current, change, isLocal(current) ? local.looked : lookedAt);
               isOutOfDate = changed === undefined;
               return changed ?? {};
             })
@@ -313,7 +482,15 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
             );
         }),
       setWorkspaces: (scope, connectionId, workspaceIds) =>
-        update(scope, connectionId, () => ({ workspaceIds: [...new Set(workspaceIds)] })),
+        update(scope, connectionId, (current) => {
+          const wanted = [...new Set(workspaceIds)];
+          // Its projects there have to be chosen first, which `setProjects` does.
+          return {
+            workspaceIds: isLocal(current)
+              ? wanted.filter((id) => current.workspaceIds.includes(id))
+              : wanted,
+          };
+        }),
       setOnInNewThreads: (scope, connectionId, isOn) =>
         update(scope, connectionId, () => ({ isOnInNewThreads: isOn })),
       setStillAsksInFullAccess: (scope, connectionId, isOn) =>
@@ -322,7 +499,12 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
         Effect.gen(function* () {
           const { accountId } = scope;
           const found = store.get(accountId, connectionId).pipe(Effect.mapError(failureFrom));
-          const { isSignedIn: canTry } = yield* found;
+          const before = yield* found;
+          if (isLocal(before)) {
+            yield* localSettings.start(scope, connectionId);
+            return yield* viewAfter(scope, before);
+          }
+          const { isSignedIn: canTry } = before;
           // How it went is the connection's status by then.
           if (canTry) yield* apps.refresh({ accountId, connectionId }).pipe(Effect.ignore);
           return yield* viewAfter(scope, yield* found);
@@ -357,6 +539,44 @@ const makeLiveConnections = ({ directory, remote: settings, folder }: Connection
             Effect.andThen(studioSide.clearActivity(scope, connectionId)),
             Effect.mapError(failureFrom),
           ),
+      projects: projectsIn,
+      setProjects: (scope, connectionId, projectIds) =>
+        Effect.gen(function* () {
+          const { accountId, workspaceId } = scope;
+          const connection = yield* store
+            .get(accountId, connectionId)
+            .pipe(Effect.mapError(failureFrom));
+          const isGranted = connection.workspaceIds.includes(workspaceId);
+          if (!isGranted && !isLocal(connection)) return yield* failure("not_saved");
+          yield* namesOf(scope, projectIds);
+          yield* saveProjects(scope, connectionId, projectIds).pipe(Effect.mapError(failureFrom));
+          // Ended at once, and the processes go after.
+          yield* Effect.forkIn(
+            servers.keepProjects(scope, connectionId, projectIds),
+            serviceScope,
+            { startImmediately: true },
+          );
+          // What a workspace keeps is no change of the store's, so nobody else says it. This is
+          // what `Studio.connectionsChanged` does, for a service that Studio is built upon.
+          yield* studioSide.tellAgents(accountId);
+          if (isGranted) {
+            yield* tellWindow(accountId);
+            // It can have been changed or removed meanwhile.
+            return yield* store.get(accountId, connectionId).pipe(
+              Effect.mapError(failureFrom),
+              Effect.flatMap((now) => viewAfter(scope, now)),
+            );
+          }
+          let wasGrantedMeanwhile = false;
+          const view = yield* update(scope, connectionId, ({ workspaceIds }) => {
+            wasGrantedMeanwhile = workspaceIds.includes(workspaceId);
+            return wasGrantedMeanwhile ? {} : { workspaceIds: [...workspaceIds, workspaceId] };
+          });
+          // A grant is a change of the store's, which tells the windows by itself.
+          if (wasGrantedMeanwhile) yield* tellWindow(accountId);
+          return view;
+        }).pipe(Effect.uninterruptible),
+      local: localSettings.settings,
       events: Stream.fromPubSub(events),
     });
 

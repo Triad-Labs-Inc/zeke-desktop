@@ -45,6 +45,7 @@ export const summaryOf = (connection: ConnectionEncoded): ConnectionSummary => (
   appId: connection.appId,
   name: connection.name,
   host: hostOf(connection),
+  isLocal: connection.server["_tag"] === "local",
   status: connection.status,
   accountLabel: connection.accountLabel,
   lastUsedAt: connection.lastUsedAt,

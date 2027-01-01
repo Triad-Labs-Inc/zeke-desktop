@@ -133,7 +133,7 @@ export const makeStudioHarness = (options?: {
   readonly connectionsLayer?: Layer.Layer<
     StudioConnections,
     never,
-    Accounts | ConnectionStore | StudioStore | Workspaces
+    Accounts | ConnectionStore | RunnerSupervisor | StudioFileShell | StudioStore | Workspaces
   >;
 }): StudioServiceHarness => {
   const storageRoot = options?.storageRoot ?? makeTempDir("zeke-studio-svc-db-");
@@ -415,6 +415,7 @@ export const makeStudioHarness = (options?: {
         fakeAccountsLayer,
         fakeWorkspacesLayer,
         connectionStoreLayer,
+        fakeShellLayer,
         supervisorLayer,
       ]),
     ) ?? Layer.succeed(StudioConnections, StudioConnections.of({ ports: options?.connections }));

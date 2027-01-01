@@ -6,6 +6,8 @@ export const noAnswer = {
   notLoaded: "Zeke could not load this. Try again in a moment.",
   notCleared: "Zeke could not clear that. Try again in a moment.",
   notSaved: "Zeke could not save that. Try again in a moment.",
+  notChosen: "Zeke could not open that. Try again in a moment.",
+  notReviewed: "Zeke could not check that command. Try again in a moment.",
   unreachable: "The app did not answer. Try again in a moment.",
 } as const;
 

@@ -50,6 +50,22 @@ export const ConnectionCatalogTool = Schema.Struct({
 });
 export type ConnectionCatalogTool = typeof ConnectionCatalogTool.Type;
 
+/** `LocalServerFacts`: paths, arguments and names, and never a value of a variable. */
+const LocalServerFactsKept = Schema.Struct({
+  files: Schema.Array(
+    Schema.Struct({
+      role: Schema.Literals(["program", "interpreter", "script"]),
+      path: Schema.String,
+      realPath: Schema.String,
+      sha256: Schema.String,
+    }),
+  ),
+  args: Schema.Array(Schema.String),
+  folder: Schema.String,
+  environmentNames: Schema.Array(Schema.String),
+  packages: Schema.Array(Schema.Struct({ name: Schema.String, version: Schema.String })),
+});
+
 /** Everything about a connection but its sign-in. */
 const connectionFields = {
   connectionId: ConnectionView.fields.connectionId,
@@ -62,6 +78,11 @@ const connectionFields = {
   rules: ConnectionRulesSchema,
   /** The fingerprint of each tool the person has seen as it is, by its name. */
   acceptedTools: Schema.Record(Schema.String, Fingerprint),
+  /**
+   * For a local server, whose tools may read differently in each project: the other versions of a
+   * tool that the person has seen, the newest first. A remote app has one, in `acceptedTools`.
+   */
+  otherAccepted: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Fingerprint))),
   catalog: Schema.Array(ConnectionCatalogTool).check(
     Schema.isMaxLength(connectionLimits.maxToolsPerConnection),
   ),
@@ -72,6 +93,18 @@ const connectionFields = {
   /** For a local server: the command the person trusted, and when. */
   trust: Schema.NullOr(
     Schema.Struct({ fingerprint: Fingerprint, trustedAt: ConnectionView.fields.connectedAt }),
+  ),
+  /**
+   * For a local server: what the person last said yes to. It outlasts the trust, to be shown
+   * beside what it is now, and nothing is started by it.
+   */
+  lastTrusted: Schema.optionalKey(
+    Schema.Struct({
+      facts: LocalServerFactsKept,
+      trustedAt: ConnectionView.fields.connectedAt,
+      /** When Zeke saw that it had changed. */
+      endedAt: Schema.NullOr(ConnectionView.fields.connectedAt),
+    }),
   ),
   /** Goes up with every change of the sign-in, so an old one never replaces a newer. */
   signInGeneration: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),

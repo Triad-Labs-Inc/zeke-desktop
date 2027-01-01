@@ -55,7 +55,7 @@ const seenIn = (
 const signInOf = ({ store }: LiveWorld, connectionId: string) =>
   store.readSignIn(scopeA.accountId, connectionId);
 const usedIn = (world: LiveWorld, connectionId: string, scope: ConnectionsScope = scopeA) =>
-  world.studioStore.setConnectionProjects(scope, connectionId, ["project"]);
+  world.studioStore.setConnectionProjects(scope, connectionId, []);
 /** Whether anybody still waits for the person to come back from `page`. */
 const comesBack = (world: LiveWorld, page: URL | undefined) =>
   Effect.promise(async () => {
@@ -894,6 +894,14 @@ describe("choosing what agents may do", () => {
         // A group's rule takes the place of those given one by one.
         const again = yield* world.settings.setRule(scopeA, connectionId, group(looked));
         assert.deepStrictEqual(again.rules.tools, {});
+        // An app is the same for all projects: how the tool was before counts no more.
+        world.descriptions.delete("create");
+        world.app.sayToolsChanged();
+        yield* eventually(() =>
+          world.settings
+            .read(scopeA, connectionId)
+            .pipe(Effect.map((view) => stateOf(view, "create") === "changed")),
+        );
       }),
     ),
   );
@@ -1137,7 +1145,17 @@ describe("choosing what agents may do", () => {
         world.app.state.intercept = intercept;
         yield* Effect.promise(() =>
           portsOf(world).upstream.listTools(
-            { accountId: scopeA.accountId, connectionId },
+            {
+              accountId: scopeA.accountId,
+              connectionId,
+              from: {
+                workspaceId: scopeA.workspaceId,
+                projectId: null,
+                runId: "run",
+                isReadOnly: false,
+                isActive: () => true,
+              },
+            },
             new AbortController().signal,
             "show",
           ),

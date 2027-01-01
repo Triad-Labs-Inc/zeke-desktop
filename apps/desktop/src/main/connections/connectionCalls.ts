@@ -461,7 +461,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         call.sent === undefined ? { kind: "not_sent", error: "unavailable" } : { kind: "lost" };
 
       /** Looks once more in the very step in which the call leaves: nothing can take it back then. */
-      const send = (about: CalledTool, checkedAt: number) =>
+      const send = (about: CalledTool & { readonly projectId: string | null }, checkedAt: number) =>
         Effect.promise(async (signal): Promise<UpstreamAnswer | undefined> => {
           let isHeldBack = false;
           const mayLeave: Parameters<typeof upstream.callTool>[0]["mayLeave"] = (offered) => {
@@ -484,6 +484,14 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
                 signInId: about.app.signInId,
                 tool: about.tool.name,
                 arguments: args,
+                from: {
+                  workspaceId: scope.workspaceId,
+                  projectId: about.projectId,
+                  runId,
+                  // One that is has no call cleared.
+                  isReadOnly: caller.isReadOnly,
+                  isActive: caller.isActive,
+                },
                 mayLeave,
               },
               signal,
@@ -885,6 +893,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
         for (const each of working) {
           if (each.caller.runId === runId) each.isRunOver = true;
         }
+        upstream.runEnded?.(runId);
       },
       changed,
       allowForThread,

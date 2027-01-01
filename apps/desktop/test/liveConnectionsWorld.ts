@@ -25,7 +25,9 @@ import {
   type ConnectionsOptions,
   connectionsLayer,
 } from "../src/main/connections/liveConnections.ts";
+import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore, type StudioStoreService } from "../src/main/studio/store/StudioStore.ts";
+import { StudioStoreIOError } from "../src/main/studio/store/studioStoreErrors.ts";
 import { Studio, type StudioService } from "../src/main/studio/Studio.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type {
@@ -71,6 +73,8 @@ export interface LiveWorld {
   readonly ports: ConnectionPorts | undefined;
   readonly events: Array<ConnectionsEvent>;
   readonly runs: Array<AdapterRunInput>;
+  /** What was asked of the runner for tools on this computer, in order. */
+  readonly asksOfRunner: Array<string>;
   /** The connections' file as it is on the disk, decrypted; `undefined` without one. */
   readonly onDisk: (accountId?: string) => string | undefined;
 }
@@ -95,6 +99,12 @@ export interface LiveWorldOptions {
   readonly signInTimeoutMs?: number;
   /** What the directory says of the listed app. */
   readonly canLimitToReading?: boolean;
+  /** Whether a workspace can save the projects of a connection at that moment. */
+  readonly mayProjectsBeSaved?: () => boolean;
+  /** And whether it can read them. */
+  readonly mayProjectsBeRead?: () => boolean;
+  /** Stands between the connections and the store they are in. */
+  readonly wrapConnections?: (real: ConnectionStoreService) => Partial<ConnectionStoreService>;
 }
 
 export const inLive = <E>(
@@ -104,6 +114,9 @@ export const inLive = <E>(
     storageRoot = makeTempDir(),
     signInTimeoutMs,
     canLimitToReading = false,
+    mayProjectsBeSaved = () => true,
+    mayProjectsBeRead = () => true,
+    wrapConnections = () => ({}),
   }: LiveWorldOptions = {},
 ) =>
   Effect.acquireUseRelease(
@@ -145,6 +158,7 @@ export const inLive = <E>(
       const opened: Array<URL> = [];
       const runs: Array<AdapterRunInput> = [];
       const events: Array<ConnectionsEvent> = [];
+      const asksOfRunner: Array<string> = [];
       const captured: {
         settings?: ConnectionsService["Service"];
         ports?: ConnectionPorts | undefined;
@@ -163,10 +177,46 @@ export const inLive = <E>(
       const harness = makeStudioHarness({
         storageRoot,
         adapters: () => [makeAdapter(runs)],
+        wrapStore: (real) => ({
+          getConnectionProjects: (...args) =>
+            mayProjectsBeRead()
+              ? real.getConnectionProjects(...args)
+              : Effect.fail(new StudioStoreIOError({ operation: "test", dbPath: "" })),
+          setConnectionProjects: (...args) =>
+            mayProjectsBeSaved()
+              ? real.setConnectionProjects(...args)
+              : Effect.fail(new StudioStoreIOError({ operation: "test", dbPath: "" })),
+        }),
         connectionsLayer: Layer.effectContext(
           Effect.gen(function* () {
             const context = yield* Layer.build(
               connectionsLayer(options).pipe(
+                Layer.provide(
+                  Layer.effect(
+                    RunnerSupervisor,
+                    Effect.map(RunnerSupervisor, (real) =>
+                      RunnerSupervisor.of({
+                        ...real,
+                        waitUntilReady: (...args) => {
+                          asksOfRunner.push("ready");
+                          return real.waitUntilReady(...args);
+                        },
+                        sendToLocalServers: (command) => {
+                          asksOfRunner.push(command["_tag"]);
+                          return real.sendToLocalServers?.(command) ?? false;
+                        },
+                      }),
+                    ),
+                  ),
+                ),
+                Layer.provide(
+                  Layer.effect(
+                    ConnectionStore,
+                    Effect.map(ConnectionStore, (real) =>
+                      ConnectionStore.of({ ...real, ...wrapConnections(real) }),
+                    ),
+                  ),
+                ),
                 Layer.provide(
                   Layer.succeed(
                     SystemBrowser,
@@ -209,6 +259,7 @@ export const inLive = <E>(
           ports,
           events,
           runs,
+          asksOfRunner,
           onDisk: (accountId = scopeA.accountId) => {
             try {
               const file = asRecord(
@@ -299,9 +350,12 @@ const withPlainNames = (
   };
 };
 
-export const startAgent = (world: LiveWorld, name = "agent") =>
+export const startAgent = (world: LiveWorld, name = "agent", projectId: string | null = null) =>
   Effect.gen(function* () {
-    const chat = yield* world.studio.createChat({ title: name });
+    const chat = yield* world.studio.createChat({
+      title: name,
+      ...(projectId === null ? {} : { projectId }),
+    });
     if (!chat.ok) return yield* Effect.die(new Error(chat.message));
     const started = yield* world.studio.startRun({
       chatId: chat.data.chatId,

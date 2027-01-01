@@ -4,6 +4,7 @@ import {
   type ConnectionToolGroup,
   mayRetryConnectionCall,
 } from "@zeke/shared/connectionRules";
+import { plainName, shownText } from "@zeke/shared/localServerRules";
 import { Effect, Option, Schema, type Scope } from "effect";
 import { Buffer } from "node:buffer";
 import {
@@ -138,7 +139,7 @@ const decodeResult = Schema.decodeUnknownOption(
 );
 const isJsonObject = Schema.is(JsonObject);
 
-const responseOfAnswer = (answer: ToolAnswer): ConnectionToolResponse | undefined => {
+export const responseOfAnswer = (answer: ToolAnswer): ConnectionToolResponse | undefined => {
   if (answer.kind === "none") {
     return undefined;
   }
@@ -184,7 +185,7 @@ const failedFrom = (error: unknown): RemoteAppFailed => {
 
 const toolFrom = (listed: ListedTool): RemoteTool | undefined => {
   const { name, description = "", inputSchema } = listed;
-  const title = (listed.title ?? "").trim();
+  const title = plainName(listed.title ?? "");
   return name.length === 0 ||
     // Rules are kept by tool name in plain objects, where this one can't be a key.
     name === "__proto__" ||
@@ -193,24 +194,27 @@ const toolFrom = (listed: ListedTool): RemoteTool | undefined => {
     description.length > connectionLimits.maxToolDescriptionLength ||
     Buffer.byteLength(JSON.stringify(inputSchema)) > connectionLimits.maxToolSchemaBytes
     ? undefined
-    : { name, title: (title === "" ? name : title).slice(0, 200), description, inputSchema };
+    : {
+        name,
+        title: (title === "" ? shownText(name) : title).slice(0, 200),
+        description,
+        inputSchema,
+      };
 };
 
 const maxAppNameLength = 100;
 
 const appNameFrom = (given: McpSession["appNames"]): string | null => {
-  const names = given.map((name = "") => {
-    // Format characters can hide text, or turn its direction.
-    const shown = name
-      .replace(/\p{Cf}/gu, "")
-      .replace(/[\s\p{Cc}]+/gu, " ")
-      .trim();
-    return Array.from(shown).slice(0, maxAppNameLength).join("").trim();
-  });
+  const names = given.map((name = "") =>
+    Array.from(plainName(name)).slice(0, maxAppNameLength).join("").trim(),
+  );
   return names.find((name) => name !== "") ?? null;
 };
 
-const readTools = async (session: McpSession, signal: AbortSignal): Promise<RemoteToolList> => {
+export const readTools = async (
+  session: Pick<McpSession, "listPage">,
+  signal: AbortSignal,
+): Promise<Omit<RemoteToolList, "appName">> => {
   const tools = new Map<string, RemoteTool>();
   let count = 0;
   let cursor: string | undefined;
@@ -227,11 +231,7 @@ const readTools = async (session: McpSession, signal: AbortSignal): Promise<Remo
       }
     }
     if (nextCursor === undefined || nextCursor === "") {
-      return {
-        appName: appNameFrom(session.appNames),
-        tools: [...tools.values()],
-        leftOut: count - tools.size,
-      };
+      return { tools: [...tools.values()], leftOut: count - tools.size };
     }
     cursor = nextCursor;
   }
@@ -515,7 +515,10 @@ export const makeRemoteCalls = (options: {
         const session = yield* sessionOf(access).pipe(Effect.mapError(unlessReplaced(access, all)));
         const mark = session.toolsMark();
         return yield* Effect.tryPromise({
-          try: (signal) => readTools(session, AbortSignal.any([signal, life])),
+          try: async (signal): Promise<RemoteToolList> => ({
+            appName: appNameFrom(session.appNames),
+            ...(await readTools(session, AbortSignal.any([signal, life]))),
+          }),
           catch: failedFrom,
         }).pipe(
           Effect.tapError(() => Effect.sync(() => forget(access, session))),

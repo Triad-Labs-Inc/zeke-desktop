@@ -19,6 +19,7 @@ import {
   type OAuthClientInformationMixed,
   OAuthError,
   type OAuthTokens,
+  ProtocolError,
   refreshAuthorization,
   registerClient,
   RegistrationRejectedError,
@@ -30,12 +31,13 @@ import {
   validateAuthorizationResponseIssuer,
 } from "@modelcontextprotocol/client";
 import { randomUUID } from "node:crypto";
+import type { LocalServerTransport } from "../local/localServerTransport.ts";
 import { checkAddress, RemoteRequestError } from "./remoteAddress.ts";
 import type { RemoteFetch, RemoteFetcher, RequestProgress } from "./remoteFetch.ts";
 import type { OAuthSignIn } from "./SignInKeeper.ts";
 
 /**
- * The only module that calls the MCP SDK. The SDK does discovery, PKCE, the
+ * The one module that uses the MCP SDK. For an app over the web the SDK does discovery, PKCE, the
  * token requests, the handshake and the reading of answers. It does not get
  * the sign-in: with one it refreshes and sends again by itself, and a tool call
  * must never go out twice unseen. So the tokens are added in `remoteCalls.ts`.
@@ -526,6 +528,54 @@ const requestInit: RequestInit = { redirect: "manual" };
 /** Without one the SDK writes to the console. */
 const silentLogger = { debug: () => {}, warn: () => {} };
 
+/** `onChanged` is called at once, and `tell` once for several changes that come together. */
+const makeClient = (version: string, onChanged: () => void, tell: () => void) => {
+  let telling: ReturnType<typeof setTimeout> | undefined;
+  const client = new Client(
+    { name: "Zeke", version },
+    {
+      capabilities: {},
+      logger: silentLogger,
+      listChanged: {
+        tools: {
+          autoRefresh: false,
+          debounceMs: 0,
+          onChanged: () => {
+            onChanged();
+            clearTimeout(telling);
+            telling = setTimeout(tell, 300);
+          },
+        },
+      },
+    },
+  );
+  return { client, stopTelling: () => clearTimeout(telling) };
+};
+
+const listPageWith =
+  (client: Client, timeout: number): McpSession["listPage"] =>
+  async (cursor, signal) => {
+    if (client.getServerCapabilities()?.tools === undefined) {
+      return { tools: [], nextCursor: undefined };
+    }
+    const page = await client.request(
+      { method: "tools/list", ...(cursor === undefined ? {} : { params: { cursor } }) },
+      { signal, timeout },
+    );
+    return {
+      tools: page.tools.map((tool) => ({
+        name: tool.name,
+        title: tool.title ?? tool.annotations?.title,
+        description: tool.description,
+        inputSchema: tool.inputSchema,
+      })),
+      nextCursor: page.nextCursor,
+    };
+  };
+
+const tellsOfTools = (client: Client) =>
+  client.getServerCapabilities()?.tools?.listChanged === true;
+
 export const openMcpSession = async (options: {
   readonly serverUrl: string;
   readonly version: string;
@@ -537,7 +587,6 @@ export const openMcpSession = async (options: {
   const { serverUrl, requestTimeoutMs } = options;
   let mark = 0;
   let openStreams = 0;
-  let telling: ReturnType<typeof setTimeout> | undefined;
   /** The stream of notices, which the SDK opens with a GET and says nothing of. */
   const listenedTo = (response: Response, body: ReadableStream<Uint8Array>) => {
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -550,24 +599,12 @@ export const openMcpSession = async (options: {
     body.pipeTo(writable).then(ended, ended);
     return new Response(readable, { status: response.status, headers: response.headers });
   };
-  const client = new Client(
-    { name: "Zeke", version: options.version },
-    {
-      capabilities: {},
-      logger: silentLogger,
-      listChanged: {
-        tools: {
-          autoRefresh: false,
-          // Counted at once, and told of once for several that come together.
-          debounceMs: 0,
-          onChanged: () => {
-            mark += 1;
-            clearTimeout(telling);
-            telling = setTimeout(options.onToolsChanged, 300);
-          },
-        },
-      },
+  const { client, stopTelling } = makeClient(
+    options.version,
+    () => {
+      mark += 1;
     },
+    options.onToolsChanged,
   );
   const transport = new StreamableHTTPClientTransport(new URL(serverUrl), {
     fetch: async (url, init) => {
@@ -604,31 +641,11 @@ export const openMcpSession = async (options: {
     appNames: [app?.title, app?.name],
     sessionId: transport.sessionId,
     protocolVersion: transport.protocolVersion,
-    listPage: async (cursor, signal) => {
-      if (client.getServerCapabilities()?.tools === undefined) {
-        return { tools: [], nextCursor: undefined };
-      }
-      const page = await client.request(
-        { method: "tools/list", ...(cursor === undefined ? {} : { params: { cursor } }) },
-        { signal, timeout: requestTimeoutMs },
-      );
-      return {
-        tools: page.tools.map((tool) => ({
-          name: tool.name,
-          title: tool.title ?? tool.annotations?.title,
-          description: tool.description,
-          inputSchema: tool.inputSchema,
-        })),
-        nextCursor: page.nextCursor,
-      };
-    },
-    toolsMark: () =>
-      openStreams > 0 && client.getServerCapabilities()?.tools?.listChanged === true
-        ? mark
-        : undefined,
+    listPage: listPageWith(client, requestTimeoutMs),
+    toolsMark: () => (openStreams > 0 && tellsOfTools(client) ? mark : undefined),
     hear: (notice) => transport.onmessage?.(notice),
     close: () => {
-      clearTimeout(telling);
+      stopTelling();
       return client.close();
     },
   };
@@ -757,4 +774,52 @@ export const sendToolCall = async (options: {
     signal.removeEventListener("abort", stop);
     await transport.close();
   }
+};
+
+const localRequestTimeoutMs = 60_000;
+const localCallTimeoutMs = 5 * 60_000;
+
+/**
+ * On the line to a server on this computer: no address, sign-in or session, and a line that closed
+ * has nothing to resume.
+ */
+export const openLocalMcpSession = async (options: {
+  readonly transport: LocalServerTransport;
+  readonly version: string;
+  readonly onToolsChanged: () => void;
+  readonly signal: AbortSignal;
+}) => {
+  /** How often the server said that its tools changed. */
+  let changes = 0;
+  const { client } = makeClient(
+    options.version,
+    () => {
+      changes += 1;
+    },
+    options.onToolsChanged,
+  );
+  // A package may still be on its way, so only the start's own limit counts, which is `signal`.
+  await client.connect(options.transport, { signal: options.signal, timeout: localCallTimeoutMs });
+  return {
+    listPage: listPageWith(client, localRequestTimeoutMs),
+    toolsMark: () => (tellsOfTools(client) ? changes : undefined),
+    /** Not `Client.callTool`, which throws for an answer that breaks the tool's own schema. */
+    callTool: async (
+      name: string,
+      args: Readonly<Record<string, unknown>>,
+      signal: AbortSignal,
+    ): Promise<ToolAnswer> => {
+      try {
+        const result = await client.request(
+          { method: "tools/call", params: { name, arguments: { ...args } } },
+          { signal, timeout: localCallTimeoutMs },
+        );
+        return { kind: "result", result };
+      } catch (error) {
+        // The server's own no is an answer. Anything else leaves open what it did.
+        if (error instanceof ProtocolError) return { kind: "error", message: error.message };
+        throw error;
+      }
+    },
+  };
 };

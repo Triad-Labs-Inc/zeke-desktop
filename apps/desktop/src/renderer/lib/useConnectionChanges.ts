@@ -51,8 +51,13 @@ export interface ConnectionChanges {
   readonly save: (
     call: () => Promise<ConnectionsAnswer<ConnectionEncoded>>,
   ) => Promise<string | null>;
+  /**
+   * For what main is asked beside the choices, such as a yes. `call` answers why it was refused, or
+   * `null`; that is the notice then, or is told late.
+   */
+  readonly act: (call: () => Promise<string | null>) => Promise<void>;
   /** Shows `message` as the notice, for a refusal that nothing else shows. */
-  readonly say: (message: string) => void;
+  readonly say: (message: string | null) => void;
   /** Runs `call` after every call before it, so no answer is older than the one it follows. */
   readonly inTurn: <Value>(call: () => Promise<Value>) => Promise<Value>;
 }
@@ -93,13 +98,13 @@ export function useConnectionChanges({
     return next;
   }, []);
 
-  const ask = useCallback(
-    (call: () => Promise<ConnectionsAnswer<ConnectionEncoded>>) => {
+  const counted = useCallback(
+    <Value>(call: () => Promise<Value>, isRefused: (answer: Value) => boolean) => {
       underWay.current += 1;
       const asked = inTurn(async () => {
-        const answer = await answerOf(call(), noAnswer.notSaved);
+        const answer = await call();
         underWay.current -= 1;
-        if (answer.status !== "done") {
+        if (isRefused(answer)) {
           refusals.current += 1;
         }
         return answer;
@@ -108,6 +113,29 @@ export function useConnectionChanges({
       return asked;
     },
     [inTurn],
+  );
+  const ask = useCallback(
+    (call: () => Promise<ConnectionsAnswer<ConnectionEncoded>>) =>
+      counted(
+        () => answerOf(call(), noAnswer.notSaved),
+        ({ status }) => status !== "done",
+      ),
+    [counted],
+  );
+  const act = useCallback<ConnectionChanges["act"]>(
+    async (call) => {
+      setNotice(null);
+      const refused = await counted(call, (said) => said !== null);
+      if (refused === null) {
+        return;
+      }
+      if (mounted.current) {
+        setNotice(refused);
+      } else {
+        onRefusedLate(refused);
+      }
+    },
+    [counted, mounted, onRefusedLate],
   );
 
   const change = useCallback<ConnectionChanges["change"]>(
@@ -217,6 +245,7 @@ export function useConnectionChanges({
     setTool,
     saved,
     save,
+    act,
     say: setNotice,
     inTurn,
   };

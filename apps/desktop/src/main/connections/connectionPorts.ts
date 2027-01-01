@@ -31,14 +31,20 @@ export interface ConnectedApp {
    */
   readonly signInId: string | null;
   readonly status: ConnectionStatus;
-  /** As Settings shows it, which also says that it did not answer last time. No call goes by it. */
+  /**
+   * As the person sees it, which also says that it did not answer last time. No call goes by it. A
+   * tool on this computer runs once for each project, so that needs the place it is asked for.
+   */
   readonly seenStatus: ConnectionStatus;
   /** The workspaces it may be used in. */
   readonly workspaceIds: ReadonlyArray<string>;
   readonly rules: ConnectionRules;
   readonly isOnInNewThreads: boolean;
   readonly stillAsksInFullAccess: boolean;
-  /** The fingerprint of each tool the person has seen as it is, by its name. */
+  /**
+   * The fingerprint of each tool the person has seen as it is, by its name. Of a tool on this
+   * computer, the version that the place it is asked for offers, if they have seen that one.
+   */
   readonly acceptedTools: Readonly<Record<string, string>>;
   /** How Zeke calls and sorts the app's tools. */
   readonly catalog: ReadonlyArray<{
@@ -50,7 +56,11 @@ export interface ConnectedApp {
 
 /** Everything the person decided. Read again for each call, so it must answer from this computer. */
 export interface ConnectionDirectoryPort {
-  readonly list: (accountId: string) => Effect.Effect<ReadonlyArray<ConnectedApp>, PortError>;
+  readonly list: (
+    accountId: string,
+    /** Where `seenStatus` and `acceptedTools` are about. */
+    place?: Pick<UpstreamCaller, "workspaceId" | "projectId">,
+  ) => Effect.Effect<ReadonlyArray<ConnectedApp>, PortError>;
   /**
    * Runs `follower` once a change to an account's connections is saved. It never waits for the
    * network. What a workspace keeps (projects, choices, consent) is told through `changed`.
@@ -95,9 +105,22 @@ export interface ConnectionDirectoryPort {
   readonly fullAccessMayUseApps: (scope: StudioScope) => Effect.Effect<boolean, PortError>;
 }
 
+/**
+ * The run that asks, by main's own record of it. Remote apps don't care; a server on this
+ * computer runs once for each project, and only for a run at work that may use apps.
+ */
+export interface UpstreamCaller {
+  readonly workspaceId: string;
+  readonly projectId: string | null;
+  readonly runId: string;
+  readonly isReadOnly: boolean;
+  readonly isActive: () => boolean;
+}
+
 export interface UpstreamTarget {
   readonly accountId: string;
   readonly connectionId: string;
+  readonly from: UpstreamCaller;
 }
 
 export type UpstreamAnswer =
@@ -151,6 +174,8 @@ export interface UpstreamPort {
     },
     signal: AbortSignal,
   ) => Promise<UpstreamAnswer>;
+  /** The run is over, and no longer counts as active. */
+  readonly runEnded?: (runId: string) => void;
 }
 
 /** Where the last 30 days are kept. A failure here never holds up a call. */
@@ -186,6 +211,8 @@ export interface OpenWorkspacesPort {
   /** Also drops what the workspace kept about connections that went while it was closed. */
   readonly opened: (scope: StudioScope) => Effect.Effect<void>;
   readonly closing: (scope: StudioScope) => Effect.Effect<void>;
+  /** The store has already taken it off every connection's list of projects. */
+  readonly projectGone?: (scope: StudioScope, projectId: string) => Effect.Effect<void>;
 }
 
 export interface ConnectionPorts {

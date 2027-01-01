@@ -1513,6 +1513,8 @@ const makeStudio = Effect.gen(function* () {
         ),
     validatePickedStorageFolder: codebaseService.validatePickedStorageFolder,
     onSettingsSaved: applyRunningLimit,
+    onProjectArchived: (scope, projectId) =>
+      config.connections?.workspaces.projectGone?.(scope, projectId) ?? Effect.void,
   });
 
   const handleSupervisorEvent = makeStudioSupervisorEventHandler({

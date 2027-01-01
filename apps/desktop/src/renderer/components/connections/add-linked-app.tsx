@@ -1,14 +1,6 @@
 import type { ConnectionAccessRule } from "@zeke/shared/connectionRules";
 import { GlobeIcon, KeyRoundIcon, LoaderIcon, TriangleAlertIcon } from "lucide-react";
-import {
-  type FormEvent,
-  type RefObject,
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react";
 import type {
   ConnectionEncoded,
   ConnectionToolEncoded,
@@ -23,14 +15,7 @@ import { Notice } from "../notice.tsx";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
 import { ConnectionMark } from "./connection-mark.tsx";
-import {
-  BackToConnections,
-  ConnectionGroup,
-  FactRow,
-  QuietNotice,
-  RowsCard,
-  RowWords,
-} from "./connection-parts.tsx";
+import { ConnectionGroup, FactRow, QuietNotice, RowsCard, RowWords } from "./connection-parts.tsx";
 import { ToolList } from "./tool-list.tsx";
 
 /** How many of an app's tools show before "Show more". */
@@ -47,19 +32,15 @@ const nameFor = (given: string): string =>
     .replace(/[\uD800-\uDBFF]$/u, "")
     .trim();
 
-/** An app that isn't listed, by its link (board 5): found first, then added with its rules. */
+/** An app by its link (board 5): found first, then added with its rules. */
 export function AddLinkedApp({
   scope,
-  titleId,
-  title,
   onAdded,
-  onBack,
+  onCancel,
 }: {
   scope: ConnectionsScope;
-  titleId: string;
-  title: RefObject<HTMLHeadingElement | null>;
   onAdded: (connection: ConnectionEncoded) => void;
-  onBack: () => void;
+  onCancel: () => void;
 }) {
   const connecting = useConnecting(scope);
   const { stage, start, cancel } = connecting;
@@ -91,22 +72,9 @@ export function AddLinkedApp({
   const isBusy = stage.kind === "starting" || stage.kind === "browser";
   return (
     <div className="flex flex-col gap-7">
-      <div className="flex flex-col gap-4">
-        <BackToConnections onBack={onBack} />
-        <div className="flex flex-col gap-1">
-          <h1
-            ref={title}
-            id={titleId}
-            tabIndex={-1}
-            className="font-display text-2xl font-bold outline-hidden"
-          >
-            Add an app that isn’t listed
-          </h1>
-          <p className="text-muted-foreground">
-            Paste the link from the app’s help page. It’s often called an MCP server link.
-          </p>
-        </div>
-      </div>
+      <p className="text-muted-foreground">
+        Paste the link from the app’s help page. It’s often called an MCP server link.
+      </p>
 
       <form
         className="flex flex-col gap-2"
@@ -169,7 +137,7 @@ export function AddLinkedApp({
             connecting.finish();
             onAdded(connection);
           }}
-          onCancel={onBack}
+          onCancel={onCancel}
         />
       ) : null}
     </div>

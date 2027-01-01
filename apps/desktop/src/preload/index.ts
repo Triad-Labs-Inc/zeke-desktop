@@ -702,6 +702,29 @@ const api: ZekeApi = {
       workspaceId,
       connectionId,
     }),
+  getConnectionProjects: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.getConnectionProjects, { accountId, workspaceId }),
+  setConnectionProjects: (accountId, workspaceId, connectionId, projectIds) =>
+    ipcRenderer.invoke(IpcChannel.setConnectionProjects, {
+      accountId,
+      workspaceId,
+      connectionId,
+      projectIds,
+    }),
+  chooseLocalFolder: (accountId, workspaceId) =>
+    ipcRenderer.invoke(IpcChannel.chooseLocalFolder, { accountId, workspaceId }),
+  findLocalValues: (accountId, workspaceId, connectionId, names) =>
+    ipcRenderer.invoke(IpcChannel.findLocalValues, { accountId, workspaceId, connectionId, names }),
+  reviewLocalServer: (accountId, workspaceId, toReview) =>
+    ipcRenderer.invoke(IpcChannel.reviewLocalServer, { accountId, workspaceId, toReview }),
+  trustLocalServer: (accountId, workspaceId, reviewId, values) =>
+    ipcRenderer.invoke(IpcChannel.trustLocalServer, { accountId, workspaceId, reviewId, values }),
+  readLocalServer: (accountId, workspaceId, connectionId) =>
+    ipcRenderer.invoke(IpcChannel.readLocalServer, { accountId, workspaceId, connectionId }),
+  stopLocalServerStart: (accountId, workspaceId, connectionId) =>
+    ipcRenderer.invoke(IpcChannel.stopLocalServerStart, { accountId, workspaceId, connectionId }),
+  showLocalScript: (accountId, workspaceId, connectionId) =>
+    ipcRenderer.invoke(IpcChannel.showLocalScript, { accountId, workspaceId, connectionId }),
   onConnectionsNotice: (listener) => {
     const handler = (_event: IpcRendererEvent, notice: ConnectionsNotice) => listener(notice);
     ipcRenderer.on(connectionsNoticeChannel, handler);
