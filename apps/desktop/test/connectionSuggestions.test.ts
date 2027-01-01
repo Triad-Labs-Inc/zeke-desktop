@@ -113,6 +113,7 @@ const openWorkspaces = (studio: StudioStoreService) =>
         upstream: { listTools: rejected, callTool: rejected },
         statusOf: () => "ready" as const,
         acceptedAt: ({ acceptedTools }) => acceptedTools,
+        catalogAt: ({ catalog }) => catalog,
         endIn: () => Effect.void,
       },
       projectsChanged: () => Effect.void,

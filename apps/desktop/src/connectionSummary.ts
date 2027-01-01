@@ -20,19 +20,31 @@ export const isWaitingTool = ({ state, isUnusable }: ConnectionToolEncoded): boo
  * group says, so it does not count, and neither does one that no agent can use.
  */
 export const groupAccessOf = (
-  { rules, tools }: Pick<ConnectionEncoded, "rules" | "tools">,
+  {
+    rules,
+    tools,
+    otherReviewedTools,
+  }: Pick<ConnectionEncoded, "rules" | "tools" | "otherReviewedTools">,
   group: ConnectionToolGroup,
 ): GroupAccess => {
   let found: ConnectionAccessRule | undefined;
+  const check = (tool: { readonly name: string; readonly group: ConnectionToolGroup }) => {
+    const rule = connectionRuleOf(rules, tool);
+    if (found !== undefined && found !== rule) {
+      return true;
+    }
+    found = rule;
+    return false;
+  };
   for (const tool of tools) {
     if (tool.group !== group || tool.state !== "known" || tool.isUnusable === true) {
       continue;
     }
-    const rule = connectionRuleOf(rules, tool);
-    if (found !== undefined && found !== rule) {
-      return "mixed";
-    }
-    found = rule;
+    if (check(tool)) return "mixed";
+  }
+  for (const tool of otherReviewedTools ?? []) {
+    if (tool.group !== group) continue;
+    if (check(tool)) return "mixed";
   }
   return found ?? "none";
 };

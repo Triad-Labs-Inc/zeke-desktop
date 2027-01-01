@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { ConnectionToolResponse, StudioScope } from "@zeke/shared";
+import { connectionRuleOf, type ConnectionToolResponse, type StudioScope } from "@zeke/shared";
 import { Clock, Deferred, Effect, Fiber, Logger, Predicate, Redacted } from "effect";
 import {
   existsSync,
@@ -13,6 +13,8 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
+import { summaryOf } from "../src/connectionSummary.ts";
+import { encodeConnectionView } from "../src/main/connections/connectionCatalog.ts";
 import { connectionFileName } from "../src/main/connections/connectionVault.ts";
 import type { LocalServerReviewed, LocalServerToReview } from "../src/localServersIpc.ts";
 import { ConnectionStoreFailed } from "../src/main/connections/ConnectionStore.ts";
@@ -51,15 +53,34 @@ const makeTool = () => {
         return [];
       }
     },
-    offer: (tools: Readonly<Record<string, string>>) =>
+    offer: (
+      tools: Readonly<
+        Record<
+          string,
+          | string
+          | {
+              readonly description: string;
+              readonly annotations?: Readonly<{
+                readonly readOnlyHint?: boolean;
+                readonly destructiveHint?: boolean;
+              }>;
+            }
+        >
+      >,
+    ) =>
       writeFileSync(
         path.join(folder, "tools.json"),
         JSON.stringify(
-          Object.entries(tools).map(([name, description]) => ({
-            name,
-            description,
-            inputSchema: { type: "object" },
-          })),
+          Object.entries(tools).map(([name, spec]) =>
+            typeof spec === "string"
+              ? { name, description: spec, inputSchema: { type: "object" } }
+              : {
+                  name,
+                  description: spec.description,
+                  inputSchema: { type: "object" },
+                  ...(spec.annotations === undefined ? {} : { annotations: spec.annotations }),
+                },
+          ),
         ),
       ),
   };
@@ -1041,6 +1062,268 @@ describe("the tools of a connection in two projects", () => {
         assert.isNull(yield* echoIn(one.tools));
       }),
     ),
+  );
+
+  it.live(
+    "enforces each project's own annotation group when two projects classify the same tool differently",
+    () =>
+      inLive((world) =>
+        Effect.gen(function* () {
+          const tool = makeTool();
+          const checkout = yield* makeProject(world, "Checkout");
+          const website = yield* makeProject(world, "Website");
+          tool.offer({ echo: { description: "Reads", annotations: { readOnlyHint: true } } });
+          const connectionId = yield* addTool(world, tool.folder, [checkout, website]);
+          const one = yield* startAgent(world, "one", checkout);
+          yield* namesFor(one.tools);
+          tool.offer({
+            echo: {
+              description: "Deletes",
+              annotations: { readOnlyHint: false, destructiveHint: true },
+            },
+          });
+          const other = yield* startAgent(world, "other", website);
+          yield* namesFor(other.tools);
+          // Accept Project 2's destructive version too, then set read=allow, delete=block.
+          const view = yield* world.settings.read(scopeA, connectionId);
+          const echoTool = view.tools.find(({ name }) => name === "echo");
+          assert.isDefined(echoTool);
+          yield* world.settings.setRule(scopeA, connectionId, {
+            kind: "tool",
+            tool: echoTool,
+            rule: "ask",
+          });
+          yield* world.store.update(scopeA.accountId, connectionId, () => ({
+            rules: { groups: { read: "allow", write: "ask", delete: "block" }, tools: {} },
+          }));
+          // Project 1 (read -> allow) lists and runs without asking; Project 2 (delete -> block) neither lists nor runs.
+          assert.deepStrictEqual(yield* namesFor(one.tools), ["tokens_echo"]);
+          assert.isNull(yield* echoIn(one.tools));
+          assert.deepStrictEqual(yield* namesFor(other.tools), []);
+          assert.strictEqual(yield* echoIn(other.tools), "not_allowed");
+
+          // Changing the Read group to Allow allows Read without unblocking Delete.
+          const currentView = yield* world.settings.read(scopeA, connectionId);
+          const shownEcho = currentView.tools.find(({ name }) => name === "echo");
+          assert.isDefined(shownEcho);
+          yield* world.store.update(scopeA.accountId, connectionId, () => ({
+            rules: {
+              groups: { read: "ask", write: "ask", delete: "ask" },
+              tools: { echo: "block" },
+            },
+          }));
+          yield* world.settings.setRule(scopeA, connectionId, {
+            kind: "group",
+            group: "read",
+            rule: "allow",
+            seen: [shownEcho],
+          });
+          assert.isNull(yield* echoIn(one.tools));
+          assert.strictEqual(yield* echoIn(other.tools), "not_allowed");
+
+          // Tightening Read to Block blocks Read without blocking Delete's existing Allow.
+          yield* world.store.update(scopeA.accountId, connectionId, () => ({
+            rules: {
+              groups: { read: "ask", write: "ask", delete: "ask" },
+              tools: { echo: "allow" },
+            },
+          }));
+          yield* world.settings.setRule(scopeA, connectionId, {
+            kind: "group",
+            group: "read",
+            rule: "block",
+            seen: [shownEcho],
+          });
+          assert.strictEqual(yield* echoIn(one.tools), "not_allowed");
+          assert.isNull(yield* echoIn(other.tools));
+
+          // Summaries preserve exact unloaded variant groups via persisted acceptedGroups:
+          // an unloaded Write variant is reported as write=ask even when delete=block.
+          const writeFp = "b".repeat(64);
+          yield* world.store.update(scopeA.accountId, connectionId, (saved) => ({
+            rules: { groups: { read: "allow", write: "ask", delete: "block" }, tools: {} },
+            otherAccepted: { echo: [...(saved.otherAccepted?.["echo"] ?? []), writeFp] },
+            acceptedGroups: { ...saved.acceptedGroups, [writeFp]: "write" },
+          }));
+          const [listed] = yield* world.settings.list(scopeA);
+          assert.isDefined(listed);
+          const summary = summaryOf(encodeConnectionView(listed));
+          assert.strictEqual(summary.access.write, "ask");
+          assert.strictEqual(summary.access.delete, "block");
+        }),
+      ),
+  );
+
+  it.live(
+    "preserves a single primary accepted review's group when another project lists an unreviewed variant first",
+    () =>
+      inLive((world) =>
+        Effect.gen(function* () {
+          const tool = makeTool();
+          const checkout = yield* makeProject(world, "Checkout");
+          const website = yield* makeProject(world, "Website");
+          tool.offer({ echo: { description: "Reads", annotations: { readOnlyHint: true } } });
+          const connectionId = yield* addTool(world, tool.folder, [checkout, website]);
+          // Simulate restart where localApps has no in-memory project lists yet, only the primary
+          // acceptedTools entry exists (no otherAccepted), and another project has listed an
+          // unreviewed Delete variant into the combined catalog.
+          const before = yield* world.store.get(scopeA.accountId, connectionId);
+          const readFp = before.acceptedTools["echo"];
+          assert.isDefined(readFp);
+          assert.isNotNull(before.trust);
+          const unreviewedDeleteFp = "c".repeat(64);
+          yield* world.store.update(scopeA.accountId, connectionId, () => ({
+            trust: { ...before.trust!, trustedAt: "2099-01-01T00:00:00.000Z" },
+            catalog: [
+              {
+                name: "echo",
+                title: "Echo",
+                description: "Deletes",
+                inputSchema: { type: "object" },
+                group: "delete",
+                fingerprint: unreviewedDeleteFp,
+              },
+            ],
+            acceptedTools: { echo: readFp },
+            otherAccepted: {},
+            acceptedGroups: { [readFp]: "read" },
+            rules: {
+              groups: { read: "allow", write: "ask", delete: "ask" },
+              tools: { echo: "block" },
+            },
+          }));
+          // Settings still sees the unloaded reviewed Read variant.
+          const view = yield* world.settings.read(scopeA, connectionId);
+          assert.deepStrictEqual(view.otherReviewedTools, [{ name: "echo", group: "read" }]);
+          // Changing the visible Delete group to Allow must preserve echo's Block for the unloaded Read variant.
+          const updated = yield* world.settings.setRule(scopeA, connectionId, {
+            kind: "group",
+            group: "delete",
+            rule: "allow",
+            seen: view.tools
+              .filter((t) => t.group === "delete")
+              .map(({ name, fingerprint }) => ({ name, fingerprint })),
+          });
+          assert.strictEqual(
+            connectionRuleOf(updated.rules, { name: "echo", group: "read" }),
+            "block",
+          );
+        }),
+      ),
+  );
+
+  it.live(
+    "does not treat a removed tool's retained history marker as an active other-project variant after restart",
+    () =>
+      inLive((world) =>
+        Effect.gen(function* () {
+          const tool = makeTool();
+          const checkout = yield* makeProject(world, "Checkout");
+          writeFileSync(path.join(tool.folder, "quiet"), "");
+          tool.offer({
+            echo: { description: "Reads", annotations: { readOnlyHint: true } },
+            swap: {
+              description: "Writes",
+              annotations: { readOnlyHint: false, destructiveHint: false },
+            },
+          });
+          const connectionId = yield* addTool(world, tool.folder, [checkout]);
+          const one = yield* startAgent(world, "one", checkout);
+          assert.deepStrictEqual(yield* namesFor(one.tools), ["tokens_echo", "tokens_swap"]);
+
+          // Remove `echo` from the single-project server; a call on a quiet server forces a live
+          // re-list so `lookedAtNow` retains its history marker in `acceptedTools` and records it
+          // in `retainedAccepted`.
+          tool.offer({
+            swap: {
+              description: "Writes",
+              annotations: { readOnlyHint: false, destructiveHint: false },
+            },
+          });
+          assert.isNotNull(yield* echoIn(one.tools));
+          assert.deepStrictEqual(yield* namesFor(one.tools), ["tokens_swap"]);
+          const afterRemove = yield* world.store.get(scopeA.accountId, connectionId);
+          const trustAfterRemove = afterRemove.trust;
+          assert.isNotNull(trustAfterRemove);
+          const removedEchoFp = afterRemove.acceptedTools["echo"];
+          assert.isDefined(removedEchoFp);
+          assert.include(afterRemove.retainedAccepted ?? [], removedEchoFp);
+
+          // Simulate restart (fresh in-memory Facts) and explicitly block the absent tool.
+          yield* world.store.update(scopeA.accountId, connectionId, () => ({
+            trust: { ...trustAfterRemove, trustedAt: "2099-01-01T00:00:00.000Z" },
+            rules: {
+              groups: { read: "ask", write: "ask", delete: "ask" },
+              tools: { echo: "block", swap: "allow" },
+            },
+          }));
+          // Settings must not show a phantom Read group or count the removed tool in summaries.
+          const view = yield* world.settings.read(scopeA, connectionId);
+          assert.isUndefined(view.otherReviewedTools);
+          const [listed] = yield* world.settings.list(scopeA);
+          assert.isDefined(listed);
+          const summary = summaryOf(encodeConnectionView(listed));
+          assert.strictEqual(summary.access.read, "none");
+          // Allowing Read while `echo` is absent must keep `echo`'s explicit Block intact.
+          const updated = yield* world.settings.setRule(scopeA, connectionId, {
+            kind: "group",
+            group: "read",
+            rule: "allow",
+            seen: [],
+          });
+          assert.strictEqual(updated.rules.tools["echo"], "block");
+
+          // Re-listing in the project without `echo` keeps it out of otherReviewedTools.
+          const afterRestart = yield* startAgent(world, "two", checkout);
+          assert.deepStrictEqual(yield* namesFor(afterRestart.tools), ["tokens_swap"]);
+          const afterRelist = yield* world.settings.read(scopeA, connectionId);
+          assert.isUndefined(afterRelist.otherReviewedTools);
+
+          // If `echo` later reappears as an unreviewed changed Write tool while its retained
+          // history marker can still return, allowing Write must keep `echo`'s explicit Block.
+          tool.offer({
+            echo: {
+              description: "Now writes",
+              annotations: { readOnlyHint: false, destructiveHint: false },
+            },
+            swap: {
+              description: "Writes",
+              annotations: { readOnlyHint: false, destructiveHint: false },
+            },
+          });
+          assert.isTrue(
+            (yield* Effect.promise(() => afterRestart.tools.call("tokens_swap", {}, signal))).ok,
+          );
+          const changedView = yield* world.settings.read(scopeA, connectionId);
+          const changedEcho = changedView.tools.find(({ name }) => name === "echo");
+          assert.strictEqual(changedEcho?.state, "changed");
+          assert.strictEqual(changedEcho?.group, "write");
+          const afterAllowWrite = yield* world.settings.setRule(scopeA, connectionId, {
+            kind: "group",
+            group: "write",
+            rule: "allow",
+            seen: changedView.tools
+              .filter((t) => t.group === "write")
+              .map(({ name, fingerprint }) => ({ name, fingerprint })),
+          });
+          assert.strictEqual(
+            connectionRuleOf(afterAllowWrite.rules, { name: "echo", group: "read" }),
+            "block",
+          );
+          // When the original reviewed Read version returns, it stays blocked.
+          tool.offer({
+            echo: { description: "Reads", annotations: { readOnlyHint: true } },
+            swap: {
+              description: "Writes",
+              annotations: { readOnlyHint: false, destructiveHint: false },
+            },
+          });
+          assert.isTrue(
+            (yield* Effect.promise(() => afterRestart.tools.call("tokens_swap", {}, signal))).ok,
+          );
+          assert.strictEqual(yield* echoIn(afterRestart.tools), "not_allowed");
+        }),
+      ),
   );
 
   it.live("count one after the other, each where it is offered, once the person looked", () =>

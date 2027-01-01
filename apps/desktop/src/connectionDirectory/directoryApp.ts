@@ -2,14 +2,6 @@ import type { ConnectionToolGroup } from "@zeke/shared/connectionRules";
 
 /** What Zeke knows of one app it lists. Plain data, for main and the window alike. */
 
-export interface DirectoryTool {
-  /** The app's own name for it. */
-  readonly name: string;
-  /** What people read. */
-  readonly title: string;
-  readonly group: ConnectionToolGroup;
-}
-
 export const directoryCategories = [
   "Plan and write",
   "Build and fix",
@@ -28,7 +20,7 @@ export type UnsupportedReason =
 export type DirectoryAppState =
   /** Somebody signed in with Zeke and an agent used a tool of each group; the month they did. */
   | { readonly kind: "ready"; readonly checkedIn: string }
-  /** Its documentation says it will work, and nobody has tried. */
+  /** Its server says it takes the sign-in Zeke has, and nobody has tried it with Zeke. */
   | { readonly kind: "awaiting_check" }
   | { readonly kind: "unsupported"; readonly reason: UnsupportedReason };
 
@@ -42,7 +34,7 @@ export interface DirectoryApp {
    * "Look up only" is offered for it, and connects there.
    */
   readonly readOnlyUrl?: string;
-  /** Only a ready app is shown, but for `offeredApps` in a development run. */
+  /** Every app is shown but the unsupported ones. */
   readonly state: DirectoryAppState;
   /** Where its maker writes about the server and its tools, and the day Zeke read it. */
   readonly source: { readonly urls: ReadonlyArray<string>; readonly readOn: string };
@@ -58,11 +50,6 @@ export interface DirectoryApp {
   /** What each group's tools are about, such as "issues, projects and comments". */
   readonly topics: Readonly<Partial<Record<ConnectionToolGroup, string>>>;
   readonly tryAsking: ReadonlyArray<string>;
-  /**
-   * The tools its maker documents by name. Any other tool it turns out to have
-   * is unknown, and stays blocked until the person looks at it.
-   */
-  readonly tools: ReadonlyArray<DirectoryTool>;
   /** What its maker asks to be said, word for word, wherever its name and mark are used. */
   readonly trademark?: string;
   /** Where its pages are, as "host" or "host/start-of-path"; subdomains count too. */
@@ -75,14 +62,7 @@ export interface DirectoryApp {
   };
 }
 
-/** One group's tools, by name. A tool that *can* delete or overwrite goes under "delete". */
-export const sorted = (
-  group: ConnectionToolGroup,
-  titles: Readonly<Record<string, string>>,
-): ReadonlyArray<DirectoryTool> =>
-  Object.entries(titles).map(([name, title]) => ({ name, title, group }));
-
 export const awaitingCheck: DirectoryAppState = { kind: "awaiting_check" };
 
-export const isReadyApp = ({ state }: Pick<DirectoryApp, "state">): boolean =>
-  state.kind === "ready";
+export const isListedApp = ({ state }: Pick<DirectoryApp, "state">): boolean =>
+  state.kind !== "unsupported";

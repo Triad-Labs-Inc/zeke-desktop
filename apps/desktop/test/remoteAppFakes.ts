@@ -1,3 +1,4 @@
+import type { ConnectionToolHints } from "@zeke/shared/connectionRules";
 import { Effect, Layer, Schema } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -74,6 +75,9 @@ export const makeFakeApp = async () => {
     registrations: [] as Array<Readonly<Record<string, unknown>>>,
     tokenRequests: [] as Array<URLSearchParams>,
     toolPages: [["echo"]] as Array<Array<string>>,
+    toolTitles: new Map<string, string>(),
+    toolDescriptions: new Map<string, string>(),
+    toolAnnotations: new Map<string, ConnectionToolHints | undefined>(),
     needsSignIn: true,
     /** What it says of itself, and whether it has a stream to do it on. */
     saysItTellsOfChanges: true,
@@ -82,7 +86,13 @@ export const makeFakeApp = async () => {
     expiresIn: 3_600 as number | undefined,
     /** Takes over a request before the app looks at it; `true` when it answered. */
     intercept: undefined as
-      ((request: IncomingMessage, response: ServerResponse, body: string) => boolean) | undefined,
+      | ((
+          request: IncomingMessage,
+          response: ServerResponse,
+          body: string,
+          proceed?: () => void,
+        ) => boolean)
+      | undefined,
     metadata: {} as Record<string, unknown>,
     resource: {} as Record<string, unknown>,
     challenges: new Map<string, string>(),
@@ -264,11 +274,17 @@ export const makeFakeApp = async () => {
         jsonrpc: "2.0",
         id: message.id,
         result: {
-          tools: (state.toolPages[page] ?? []).map((name) => ({
-            name,
-            description: `About ${name.slice(0, 20)}`,
-            inputSchema: { type: "object" },
-          })),
+          tools: (state.toolPages[page] ?? []).map((name) => {
+            const title = state.toolTitles.get(name);
+            const annotations = state.toolAnnotations.get(name);
+            return {
+              name,
+              ...(title === undefined ? {} : { title }),
+              description: state.toolDescriptions.get(name) ?? `About ${name.slice(0, 20)}`,
+              inputSchema: { type: "object" },
+              ...(annotations === undefined ? {} : { annotations }),
+            };
+          }),
           ...(page + 1 < state.toolPages.length ? { nextCursor: String(page + 1) } : {}),
         },
       });
@@ -282,51 +298,54 @@ export const makeFakeApp = async () => {
     const { pathname } = new URL(request.url ?? "/", origin);
     state.requests.push(`${request.method} ${pathname}`);
     if (body.includes('"tools/list"')) state.lists += 1;
-    if (state.intercept?.(request, response, body) === true) {
+    const respond = () => {
+      switch (pathname) {
+        case "/.well-known/oauth-protected-resource":
+          json(response, 200, {
+            resource: `${origin}/mcp`,
+            authorization_servers: [origin],
+            ...state.resource,
+          });
+          return;
+        case "/.well-known/oauth-authorization-server":
+          json(response, 200, {
+            issuer: origin,
+            authorization_endpoint: `${origin}/authorize`,
+            token_endpoint: `${origin}/token`,
+            registration_endpoint: `${origin}/register`,
+            revocation_endpoint: `${origin}/revoke`,
+            response_types_supported: ["code"],
+            code_challenge_methods_supported: ["S256"],
+            token_endpoint_auth_methods_supported: ["none"],
+            scopes_supported: ["email", "offline_access"],
+            authorization_response_iss_parameter_supported: true,
+            ...state.metadata,
+          });
+          return;
+        case "/register": {
+          const wanted = decodeJsonObject(body);
+          state.registrations.push(wanted);
+          json(response, 201, { ...wanted, client_id: `client-${state.registrations.length}` });
+          return;
+        }
+        case "/token":
+          answerToken(response, body);
+          return;
+        case "/revoke":
+          state.revoked.push(new URLSearchParams(body).get("token") ?? "");
+          response.writeHead(200).end();
+          return;
+        case "/mcp":
+          answerMcp(request, response, body);
+          return;
+        default:
+          json(response, 404, {});
+      }
+    };
+    if (state.intercept?.(request, response, body, respond) === true) {
       return;
     }
-    switch (pathname) {
-      case "/.well-known/oauth-protected-resource":
-        json(response, 200, {
-          resource: `${origin}/mcp`,
-          authorization_servers: [origin],
-          ...state.resource,
-        });
-        return;
-      case "/.well-known/oauth-authorization-server":
-        json(response, 200, {
-          issuer: origin,
-          authorization_endpoint: `${origin}/authorize`,
-          token_endpoint: `${origin}/token`,
-          registration_endpoint: `${origin}/register`,
-          revocation_endpoint: `${origin}/revoke`,
-          response_types_supported: ["code"],
-          code_challenge_methods_supported: ["S256"],
-          token_endpoint_auth_methods_supported: ["none"],
-          scopes_supported: ["email", "offline_access"],
-          authorization_response_iss_parameter_supported: true,
-          ...state.metadata,
-        });
-        return;
-      case "/register": {
-        const wanted = decodeJsonObject(body);
-        state.registrations.push(wanted);
-        json(response, 201, { ...wanted, client_id: `client-${state.registrations.length}` });
-        return;
-      }
-      case "/token":
-        answerToken(response, body);
-        return;
-      case "/revoke":
-        state.revoked.push(new URLSearchParams(body).get("token") ?? "");
-        response.writeHead(200).end();
-        return;
-      case "/mcp":
-        answerMcp(request, response, body);
-        return;
-      default:
-        json(response, 404, {});
-    }
+    respond();
   };
 
   const server = createServer((request, response) => {

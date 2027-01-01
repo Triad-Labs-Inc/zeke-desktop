@@ -65,9 +65,8 @@ import { OwnCopies } from "./own-copies.tsx";
 import { SavingStatus } from "./saving-status.tsx";
 import { ToolList } from "./tool-list.tsx";
 
-/** How many of a group's tools show before "Show more"; and of an app without groups. */
+/** How many of a group's tools show before "Show more". */
 const firstInGroup = 3;
-const firstTools = 20;
 
 interface PageProps {
   readonly summary: ConnectionSummary;
@@ -443,7 +442,9 @@ function Choices({
     setReviewing(new Map([...reviewing, ...waiting]));
   }
   const newTools = shown.tools.filter((tool) => reviewing.has(tool.name) && !tool.isUnusable);
-  const tools = shown.tools.filter((tool) => !reviewing.has(tool.name) || tool.isUnusable);
+  const otherReviewed = shown.otherReviewedTools ?? [];
+  const hasKnownTools =
+    shown.tools.some((tool) => !isWaitingTool(tool)) || otherReviewed.length > 0;
 
   const saveWorkspaces = (workspaceIds: ReadonlyArray<string>) =>
     save(() =>
@@ -487,7 +488,7 @@ function Choices({
       )}
 
       <ConnectionGroup title="What agents may do">
-        {shown.tools.length === 0 ? (
+        {shown.tools.length === 0 && otherReviewed.length === 0 ? (
           <p className="text-muted-foreground">
             {!isLocal
               ? "This app has nothing for agents to use."
@@ -498,45 +499,33 @@ function Choices({
                 ? "This tool has nothing for agents to use."
                 : "Its tools show here once it has started."}
           </p>
-        ) : shown.appId === null ? (
+        ) : (
           <>
-            {tools.length === 0 ? null : (
+            {!hasKnownTools ? null : (
               <RowsCard>
-                <ToolList
-                  tools={tools}
-                  first={firstTools}
-                  ruleOf={(tool) => connectionRuleOf(shown.rules, tool)}
-                  onChoose={setTool}
-                />
+                {connectionToolGroups.map((group) => (
+                  <GroupRules
+                    key={group}
+                    group={group}
+                    rules={shown.rules}
+                    // Those just looked at too: the group's rule takes the place of theirs. One
+                    // that still waits stays blocked whatever the rule.
+                    tools={shown.tools.filter(
+                      (tool) => tool.group === group && !isWaitingTool(tool),
+                    )}
+                    otherTools={otherReviewed.filter((tool) => tool.group === group)}
+                    onGroup={setGroup}
+                    onTool={setTool}
+                  />
+                ))}
               </RowsCard>
             )}
             <p className="text-detail leading-5 text-muted-foreground">
               {local?.untrusted
                 ? "These choices stay. Tools that are new or changed start blocked."
                 : isLocal
-                  ? "This list comes from the tool itself, and Zeke hasn’t checked it."
-                  : "This list comes from the app itself, and Zeke hasn’t checked it."}
-            </p>
-          </>
-        ) : (
-          <>
-            <RowsCard>
-              {connectionToolGroups.map((group) => (
-                <GroupRules
-                  key={group}
-                  group={group}
-                  rules={shown.rules}
-                  // Those just looked at too: the group's rule takes the place of theirs. One that
-                  // still waits stays blocked whatever the rule.
-                  tools={shown.tools.filter((tool) => tool.group === group && !isWaitingTool(tool))}
-                  onGroup={setGroup}
-                  onTool={setTool}
-                />
-              ))}
-            </RowsCard>
-            <p className="text-detail leading-5 text-muted-foreground">
-              Every listed app uses these three groups. Zeke decides which group each tool belongs
-              in.
+                  ? "Grouped by what this tool says each action does. Actions without a label go under Delete."
+                  : "Grouped by what this app says each tool does. Tools without a label go under Delete."}
             </p>
           </>
         )}
@@ -753,22 +742,46 @@ function GroupRules({
   group,
   rules,
   tools,
+  otherTools,
   onGroup,
   onTool,
 }: {
   group: ConnectionToolGroup;
   rules: ConnectionEncoded["rules"];
   tools: ReadonlyArray<ConnectionToolEncoded>;
+  otherTools: ReadonlyArray<{ readonly name: string; readonly group: ConnectionToolGroup }>;
   onGroup: (group: ConnectionToolGroup, rule: ConnectionAccessRule) => void;
   onTool: (tool: ConnectionToolEncoded, rule: ConnectionAccessRule) => void;
 }) {
   const [isOpen, setOpen] = useState(false);
   const listId = useId();
-  const access = groupAccessOf({ rules, tools }, group);
-  if (tools.length === 0) {
+  const access = groupAccessOf({ rules, tools, otherReviewedTools: otherTools }, group);
+  const totalCount = tools.length + otherTools.length;
+  if (totalCount === 0) {
     return null;
   }
-  const count = toolCountWords(tools.length);
+  const count = toolCountWords(totalCount);
+  if (tools.length === 0) {
+    return (
+      <div className="flex items-center gap-3 py-3.5">
+        <RowWords
+          title={groupTitles[group]}
+          detail={
+            access === "mixed"
+              ? `${count} in other projects, set one by one`
+              : `${count} in other projects`
+          }
+        />
+        {access === "none" ? null : (
+          <AccessPicker
+            label={groupTitles[group]}
+            value={access === "mixed" ? null : access}
+            onChoose={(rule) => onGroup(group, rule)}
+          />
+        )}
+      </div>
+    );
+  }
   return (
     <div>
       <div className="flex items-center gap-3 py-3.5">

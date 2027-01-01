@@ -828,7 +828,7 @@ describe("A tool that won't run", () => {
   });
 
   it("shows what hides in its command and in what a tool says of itself", async () => {
-    await openTool(
+    const { user } = await openTool(
       mainWith(
         [
           localConnection({
@@ -839,6 +839,7 @@ describe("A tool that won't run", () => {
       ).answers,
     );
     expect(await screen.findByText("node ./a[U+200B].mjs")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /^Look things up/ }));
     expect(screen.getByText("Reads[U+202E] all")).toBeTruthy();
   });
 

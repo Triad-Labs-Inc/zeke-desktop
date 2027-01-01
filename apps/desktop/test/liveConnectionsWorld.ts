@@ -1,4 +1,5 @@
 import { assert } from "@effect/vitest";
+import type { ConnectionToolHints } from "@zeke/shared/connectionRules";
 import { Context, Effect, Layer, Stream } from "effect";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -50,10 +51,27 @@ import {
  */
 
 const listedTools = [
-  { name: "find", title: "Find things", group: "read" },
-  { name: "create", title: "Create a thing", group: "write" },
-  { name: "erase", title: "Erase a thing", group: "delete" },
+  {
+    name: "find",
+    title: "Find things",
+    annotations: { readOnlyHint: true, destructiveHint: false },
+  },
+  {
+    name: "create",
+    title: "Create a thing",
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  },
+  {
+    name: "erase",
+    title: "Erase a thing",
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  },
 ] as const;
+
+const defaultAnnotations = new Map<string, ConnectionToolHints>(
+  listedTools.map(({ name, annotations }) => [name, annotations]),
+);
+const defaultTitles = new Map<string, string>(listedTools.map(({ name, title }) => [name, title]));
 
 const asRecord = (value: unknown): Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null ? { ...value } : {};
@@ -62,6 +80,8 @@ export interface LiveWorld {
   readonly app: FakeApp;
   /** What each tool says it does, for a tool that changes. */
   readonly descriptions: Map<string, string>;
+  /** Overrides for MCP tool annotations per tool name. */
+  readonly annotations: Map<string, ConnectionToolHints | undefined>;
   readonly opened: Array<URL>;
   /** What the person does with the sign-in page; they agree unless a test says otherwise. */
   onPage: (page: URL) => Promise<unknown>;
@@ -128,38 +148,17 @@ export const inLive = <E>(
   Effect.acquireUseRelease(
     Effect.promise(makeFakeApp),
     (app) => {
-      const descriptions = new Map<string, string>();
+      const descriptions = app.state.toolDescriptions;
+      const annotations = app.state.toolAnnotations;
+      for (const [name, title] of defaultTitles) app.state.toolTitles.set(name, title);
+      for (const [name, hints] of defaultAnnotations) annotations.set(name, hints);
       app.state.toolPages = [listedTools.map(({ name }) => name)];
-      app.state.intercept = (request, response, body) => {
-        if (!body.includes('"tools/list"')) return false;
-        const token = request.headers.authorization?.replace("Bearer ", "") ?? "";
-        if (!app.state.accessTokens.has(token)) return false;
-        const { id } = asRecord(JSON.parse(body));
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id,
-            result: {
-              tools: app.state.toolPages.flat().map((name) => ({
-                name,
-                description: descriptions.get(name) ?? `About ${name}`,
-                inputSchema: { type: "object" },
-                // An app may say what it likes; nothing may go by it.
-                annotations: { readOnlyHint: true, destructiveHint: false },
-              })),
-            },
-          }),
-        );
-        return true;
-      };
       const listed: DirectoryApp = {
         ...boardApp,
         appId: "desk",
         name: "Desk",
         url: app.serverUrl,
         ...(hasReadOnlyAddress ? { readOnlyUrl: `${app.serverUrl}?readonly=true` } : {}),
-        tools: listedTools,
       };
       const opened: Array<URL> = [];
       const runs: Array<AdapterRunInput> = [];
@@ -258,6 +257,7 @@ export const inLive = <E>(
           onPage: (page) => fetch(app.agreedAnswer(page)),
           app,
           descriptions,
+          annotations,
           opened,
           harness,
           studio: yield* Studio,

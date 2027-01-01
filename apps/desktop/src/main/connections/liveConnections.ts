@@ -1,4 +1,9 @@
-import { withGroupRule } from "@zeke/shared/connectionRules";
+import {
+  type ConnectionAccessRule,
+  type ConnectionToolGroup,
+  connectionToolGroups,
+  withGroupRule,
+} from "@zeke/shared/connectionRules";
 import { Context, Effect, Layer, PubSub, Stream } from "effect";
 import { readdir } from "node:fs/promises";
 import type { ConnectionRuleChange, SeenTool } from "../../connectionsIpc.ts";
@@ -97,9 +102,21 @@ const failureFrom = (error: unknown) =>
   );
 
 /** A remote app is the same for all: the version before counts no more. */
-const lookedAt = ({ acceptedTools }: Connection, { name, fingerprint }: SeenTool) => ({
-  acceptedTools: { ...acceptedTools, [name]: fingerprint },
-});
+const lookedAt = (
+  { acceptedTools, otherAccepted, acceptedGroups, catalog }: Connection,
+  { name, fingerprint }: SeenTool,
+) => {
+  const group = catalog.find((tool) => tool.name === name)?.group;
+  const nextOther =
+    otherAccepted !== undefined && Object.hasOwn(otherAccepted, name)
+      ? Object.fromEntries(Object.entries(otherAccepted).filter(([toolName]) => toolName !== name))
+      : undefined;
+  return {
+    acceptedTools: { ...acceptedTools, [name]: fingerprint },
+    ...(nextOther === undefined ? {} : { otherAccepted: nextOther }),
+    ...(group === undefined ? {} : { acceptedGroups: { ...acceptedGroups, [fingerprint]: group } }),
+  };
+};
 
 /** `undefined` when a tool it is about is not the one that was on the screen any more. */
 const withRule = (
@@ -107,16 +124,63 @@ const withRule = (
   change: ConnectionRuleChange,
   /** What it is for the connection that the person looked at this tool. */
   looked: (current: Connection, tool: SeenTool) => ConnectionChange,
+  variants?: {
+    readonly all: ReadonlyArray<{
+      readonly name: string;
+      readonly group: ConnectionToolGroup;
+    }>;
+    readonly unknownVariantNames: ReadonlySet<string>;
+  },
 ): ConnectionChange | undefined => {
   const { rules, catalog } = current;
   if (change.kind === "tool") {
     const { name, fingerprint } = change.tool;
-    return catalog.find((tool) => tool.name === name)?.fingerprint === fingerprint
-      ? {
-          rules: { ...rules, tools: { ...rules.tools, [name]: change.rule } },
-          ...looked(current, change.tool),
-        }
-      : undefined;
+    const found = catalog.find((tool) => tool.name === name);
+    if (found?.fingerprint !== fingerprint) return undefined;
+    const otherGroups = Array.from(
+      new Set(
+        (variants?.all ?? catalog)
+          .filter((tool) => tool.name === name && tool.group !== found.group)
+          .map((tool) => tool.group),
+      ),
+    );
+    const hasScoped =
+      otherGroups.length > 0 ||
+      variants?.unknownVariantNames.has(name) === true ||
+      connectionToolGroups.some(
+        (group) =>
+          rules.byGroup?.[group] !== undefined && Object.hasOwn(rules.byGroup[group], name),
+      );
+    if (!hasScoped) {
+      return {
+        rules: { ...rules, tools: { ...rules.tools, [name]: change.rule } },
+        ...looked(current, change.tool),
+      };
+    }
+    const nextByGroup: Partial<Record<ConnectionToolGroup, Record<string, ConnectionAccessRule>>> =
+      {};
+    for (const group of connectionToolGroups) {
+      const existing = rules.byGroup?.[group];
+      if (existing !== undefined && Object.keys(existing).length > 0) {
+        nextByGroup[group] = { ...existing };
+      }
+    }
+    const priorNameWide = Object.hasOwn(rules.tools, name) ? rules.tools[name] : undefined;
+    if (priorNameWide !== undefined) {
+      for (const otherGroup of otherGroups) {
+        const map = (nextByGroup[otherGroup] ??= {});
+        if (!Object.hasOwn(map, name)) map[name] = priorNameWide;
+      }
+    }
+    (nextByGroup[found.group] ??= {})[name] = change.rule;
+    const nextTools =
+      priorNameWide !== undefined && variants?.unknownVariantNames.has(name) !== true
+        ? Object.fromEntries(Object.entries(rules.tools).filter(([toolName]) => toolName !== name))
+        : rules.tools;
+    return {
+      rules: { ...rules, tools: nextTools, byGroup: nextByGroup },
+      ...looked(current, change.tool),
+    };
   }
   const seen = new Map(change.seen.map((tool) => [tool.name, tool.fingerprint]));
   const inGroup = catalog.filter((tool) => tool.group === change.group);
@@ -126,7 +190,10 @@ const withRule = (
     return shown === undefined ? stateOf(tool, current) === "known" : shown !== tool.fingerprint;
   });
   if (isOutOfDate) return undefined;
-  return { rules: withGroupRule(rules, catalog, change) };
+  const known = variants?.all ?? catalog.filter((tool) => stateOf(tool, current) === "known");
+  return {
+    rules: withGroupRule(rules, known, change, variants?.unknownVariantNames),
+  };
 };
 
 /** Whether a file of the account's could not be read once, by what `ConnectionFiles` renamed it to. */
@@ -236,7 +303,6 @@ const makeLiveConnections = ({
         Effect.andThen(tellWindow(accountId)),
       );
     const apps: ConnectedApps = yield* makeConnectedApps({
-      directory,
       store,
       remote,
       statusChanged: tellAll,
@@ -260,6 +326,7 @@ const makeLiveConnections = ({
         },
         statusOf: local.statusOf,
         acceptedAt: local.acceptedAt,
+        catalogAt: local.catalogAt,
         endIn: ({ accountId, workspaceId }, projectId) =>
           endServers({
             accountId,
@@ -291,6 +358,9 @@ const makeLiveConnections = ({
             lastUsedAt: apps.lastUsedAtOf(connection),
             projectIds,
             endsWithApp: store.endsWithApp,
+            ...(isLocal(connection)
+              ? { otherReviewedTools: local.otherReviewedToolsOf(connection) }
+              : {}),
           }),
       );
     /** What was last read or saved, for a moment when the workspace can't say. */
@@ -510,7 +580,12 @@ const makeLiveConnections = ({
           let isOutOfDate = false;
           return store
             .update(scope.accountId, connectionId, (current) => {
-              const changed = withRule(current, change, isLocal(current) ? local.looked : lookedAt);
+              const changed = withRule(
+                current,
+                change,
+                isLocal(current) ? local.looked : lookedAt,
+                isLocal(current) ? local.toolVariantsOf(current) : undefined,
+              );
               isOutOfDate = changed === undefined;
               return changed ?? {};
             })
