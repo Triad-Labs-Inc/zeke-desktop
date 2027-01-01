@@ -15,6 +15,7 @@
     "./analyticsSanitize": "./src/analyticsSanitize.ts",
     "./avatarTints": "./src/avatarTints.ts",
     "./channelNames": "./src/channelNames.ts",
+    "./connectionRules": "./src/connectionRules.ts",
     "./conversationPreviews": "./src/conversationPreviews.ts",
     "./conversationTitles": "./src/conversationTitles.ts",
     "./customEmojiImages": "./src/customEmojiImages.ts",

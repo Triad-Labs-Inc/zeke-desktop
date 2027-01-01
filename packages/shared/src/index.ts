@@ -527,6 +527,8 @@ export {
   zekeTools,
   zekeToolTimeoutMillis,
 } from "./StudioZekeTools.ts";
+export * from "./connectionRules.ts";
+export * from "./StudioConnections.ts";
 export {
   zekeMessagePageSize,
   zekeSearchPageSize,
