@@ -20,6 +20,14 @@ import {
   StudioTerminalRunStatus,
   StudioTitle,
 } from "./DesktopStudio.ts";
+import {
+  ConnectionCatalogChangedCommand,
+  ConnectionCatalogRequestEvent,
+  ConnectionCatalogResponseCommand,
+  ConnectionToolCancelledEvent,
+  ConnectionToolRequestEvent,
+  ConnectionToolResponseCommand,
+} from "./StudioConnections.ts";
 import { StudioDocumentOpResponseSchema } from "./StudioDocuments.ts";
 import { runnerModelOptionLimits } from "./studioState.ts";
 import { zekeMaxToolNameLength, ZekeToolResponse } from "./StudioZekeTools.ts";
@@ -282,6 +290,9 @@ export const MainToRunnerMessage = Schema.Union([
   DecideApprovalCommand,
   DocumentOpResponseCommand,
   ZekeToolResponseCommand,
+  ConnectionCatalogResponseCommand,
+  ConnectionToolResponseCommand,
+  ConnectionCatalogChangedCommand,
   ProbeLivenessCommand,
   ProbeCapabilitiesCommand,
   GenerateTitleCommand,
@@ -500,6 +511,9 @@ export const RunnerToMainMessage = Schema.Union([
   ProviderSessionBoundEvent,
   DocumentOpRequestEvent,
   ZekeToolRequestEvent,
+  ConnectionCatalogRequestEvent,
+  ConnectionToolRequestEvent,
+  ConnectionToolCancelledEvent,
   RunTerminalEvent,
   LivenessReportEvent,
   CapabilitiesReportEvent,

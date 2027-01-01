@@ -1,4 +1,5 @@
 import {
+  connectionLimits,
   defaultRunnerLimits,
   type RunnerLimits,
   type RunnerToMainEnvelope,
@@ -35,6 +36,7 @@ const minDefaultQueuedBytesPerRun = 4 * 1024 * 1024;
 const minDefaultQueuedBytesGlobal = 16 * 1024 * 1024;
 const maxDocumentOpControlFrameBytes = studioMaxDocumentBytes + 128 * 1024;
 const maxZekeToolControlFrameBytes = zekeMaxToolArgumentsBytes + 16 * 1024;
+const maxConnectionToolControlFrameBytes = connectionLimits.maxArgumentsBytes + 16 * 1024;
 
 /** The most bytes a tool call to Main may take, or `undefined` for any other frame. */
 const toolCallFrameLimit = (payload: RunnerToMainMessage): number | undefined => {
@@ -43,6 +45,8 @@ const toolCallFrameLimit = (payload: RunnerToMainMessage): number | undefined =>
       return maxDocumentOpControlFrameBytes;
     case "zeke_tool_request":
       return maxZekeToolControlFrameBytes;
+    case "connection_tool_request":
+      return maxConnectionToolControlFrameBytes;
     default:
       return undefined;
   }
@@ -64,6 +68,9 @@ export const isControlBypassPayload = (payload: RunnerToMainMessage): boolean =>
     case "RunnerError":
     case "document_op_request":
     case "zeke_tool_request":
+    case "connection_catalog_request":
+    case "connection_tool_request":
+    case "connection_tool_cancelled":
       return true;
     case "RunStarted":
     case "TextDelta":
