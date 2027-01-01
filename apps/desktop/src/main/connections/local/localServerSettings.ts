@@ -1,4 +1,4 @@
-import type { ConnectionView, LocalConnectionServer } from "@zeke/shared";
+import type { LocalConnectionServer } from "@zeke/shared";
 import {
   type LocalCommandRefusal,
   readCommandLine,
@@ -15,6 +15,7 @@ import type {
   LocalServerToReview,
   LocalValue,
 } from "../../../localServersIpc.ts";
+import type { DesktopConnectionView } from "../connectionCatalog.ts";
 import type { LocalServerSettings } from "../ConnectionsService.ts";
 import { ConnectionsFailure, type ConnectionsScope } from "../ConnectionsService.ts";
 import {
@@ -115,7 +116,7 @@ export const makeLocalServerSettings = (deps: {
   readonly viewAfter: (
     scope: ConnectionsScope,
     connection: Connection,
-  ) => Effect.Effect<ConnectionView>;
+  ) => Effect.Effect<DesktopConnectionView>;
   readonly showInFolder: (file: string) => Effect.Effect<void>;
   readonly pickFolder: Effect.Effect<string | null, unknown>;
 }) => {

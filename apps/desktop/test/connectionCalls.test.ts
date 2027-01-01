@@ -144,6 +144,7 @@ describe("who may call what", () => {
       expect((await here.input.connectionTools?.catalog())?.tools.map(({ name }) => name)).toEqual([
         agentNameOf("linear_find"),
         agentNameOf("linear_create"),
+        agentNameOf("linear_erase"),
       ]);
     }));
 
@@ -260,6 +261,7 @@ describe("who may call what", () => {
   it("never runs a blocked tool, Full access or not", () =>
     inWorld(async (world) => {
       world.state.consentIn.add("home");
+      world.state.apps = [makeApp("linear", { rules: withRules({ delete: "block" }) })];
       const run = await world.startRun({ mode: "full_access" });
       expect(await run.call("linear_erase")).toMatchObject(refused("not_allowed"));
       world.state.apps = [makeApp("linear", { rules: withRules({}, { find: "block" }) })];
@@ -917,7 +919,10 @@ describe("taking it back", () => {
       const run = await world.startRun();
       const { response, question } = await askOne(world, run);
       const reworded = makeApp("linear", {}, [offer("create", "Reworded")]);
-      const telling = world.change("linear", { acceptedTools: reworded.acceptedTools });
+      const telling = world.change("linear", {
+        acceptedTools: reworded.acceptedTools,
+        catalog: reworded.catalog,
+      });
       // At once: nobody waited for the question to close.
       await expect(world.decide(question)).rejects.toMatchObject(tooLate);
       await telling;

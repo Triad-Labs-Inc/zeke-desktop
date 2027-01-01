@@ -1,6 +1,7 @@
 import {
   type ConnectionAccessRule,
   type ConnectionToolGroup,
+  connectionToolGroups,
   withGroupRule,
 } from "@zeke/shared/connectionRules";
 import { useCallback, useMemo, useRef, useState } from "react";
@@ -20,16 +21,40 @@ export const withRuleChange = (
   connection: ConnectionEncoded,
   change: ConnectionRuleChange,
 ): ConnectionEncoded => {
-  const { rules, tools } = connection;
+  const { rules, tools, otherReviewedTools = [] } = connection;
   if (change.kind === "tool") {
     const { name } = change.tool;
+    const found = tools.find((tool) => tool.name === name);
+    const hasScoped =
+      found !== undefined &&
+      (otherReviewedTools.some((tool) => tool.name === name && tool.group !== found.group) ||
+        connectionToolGroups.some(
+          (group) =>
+            rules.byGroup?.[group] !== undefined && Object.hasOwn(rules.byGroup[group], name),
+        ));
+    const nextRules = hasScoped
+      ? {
+          ...rules,
+          byGroup: {
+            ...rules.byGroup,
+            [found.group]: { ...rules.byGroup?.[found.group], [name]: change.rule },
+          },
+        }
+      : { ...rules, tools: { ...rules.tools, [name]: change.rule } };
     return {
       ...connection,
-      rules: { ...rules, tools: { ...rules.tools, [name]: change.rule } },
+      rules: nextRules,
       tools: tools.map((tool) => (tool.name === name ? { ...tool, state: "known" } : tool)),
     };
   }
-  return { ...connection, rules: withGroupRule(rules, tools, change) };
+  return {
+    ...connection,
+    rules: withGroupRule(
+      rules,
+      [...tools.filter((tool) => tool.state === "known"), ...otherReviewedTools],
+      change,
+    ),
+  };
 };
 
 const seen = ({ name, fingerprint }: ConnectionToolEncoded) => ({ name, fingerprint });

@@ -43,6 +43,7 @@ const noApps = {
     },
     statusOf: () => "ready" as const,
     acceptedAt: () => ({}),
+    catalogAt: () => [],
     endIn: unused,
   },
   projectsChanged: unused,

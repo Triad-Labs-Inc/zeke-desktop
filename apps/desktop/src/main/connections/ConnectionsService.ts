@@ -1,4 +1,4 @@
-import type { ConnectionView } from "@zeke/shared";
+import type { DesktopConnectionView } from "./connectionCatalog.ts";
 import { Context, Data, Effect, Layer, type Redacted, Stream } from "effect";
 import type {
   ConnectionImportResult,
@@ -76,7 +76,7 @@ export interface LocalServerSettings {
     reviewId: string,
     values: Redacted.Redacted<Readonly<Record<string, string>>>,
   ): Doing<
-    | { readonly kind: "trusted"; readonly connection: ConnectionView }
+    | { readonly kind: "trusted"; readonly connection: DesktopConnectionView }
     | { readonly kind: "look_again"; readonly review: LocalServerReviewed }
   >;
   read(scope: ConnectionsScope, connectionId: string): Doing<LocalServerDetails>;
@@ -106,8 +106,8 @@ export class ConnectionsService extends Context.Service<
   {
     readonly isEnabled: Effect.Effect<boolean>;
     /** All of the account's, also those that don't work in the open workspace. */
-    list(scope: ConnectionsScope): Doing<ReadonlyArray<ConnectionView>>;
-    read(scope: ConnectionsScope, connectionId: string): Doing<ConnectionView>;
+    list(scope: ConnectionsScope): Doing<ReadonlyArray<DesktopConnectionView>>;
+    read(scope: ConnectionsScope, connectionId: string): Doing<DesktopConnectionView>;
     storage(scope: ConnectionsScope): Doing<ConnectionsStorage>;
     /** The listed apps the person may connect. */
     readonly directory: Effect.Effect<ReadonlyArray<DirectoryApp>>;
@@ -125,7 +125,7 @@ export class ConnectionsService extends Context.Service<
       scope: ConnectionsScope,
       attemptId: string,
       choice: LinkedAppChoice,
-    ): Doing<ConnectionView>;
+    ): Doing<DesktopConnectionView>;
     /**
      * A rule for one tool, which also counts as having looked at it, or for a
      * group, which ends the one-by-one rules in it. New and changed tools stay
@@ -135,25 +135,25 @@ export class ConnectionsService extends Context.Service<
       scope: ConnectionsScope,
       connectionId: string,
       change: ConnectionRuleChange,
-    ): Doing<ConnectionView>;
+    ): Doing<DesktopConnectionView>;
     /** `workspaceIds` are at least one, all of them the account's. */
     setWorkspaces(
       scope: ConnectionsScope,
       connectionId: string,
       workspaceIds: ReadonlyArray<string>,
-    ): Doing<ConnectionView>;
+    ): Doing<DesktopConnectionView>;
     setOnInNewThreads(
       scope: ConnectionsScope,
       connectionId: string,
       isOn: boolean,
-    ): Doing<ConnectionView>;
+    ): Doing<DesktopConnectionView>;
     setStillAsksInFullAccess(
       scope: ConnectionsScope,
       connectionId: string,
       isOn: boolean,
-    ): Doing<ConnectionView>;
+    ): Doing<DesktopConnectionView>;
     /** Tries to reach the app again, and answers how it is now. */
-    tryAgain(scope: ConnectionsScope, connectionId: string): Doing<ConnectionView>;
+    tryAgain(scope: ConnectionsScope, connectionId: string): Doing<DesktopConnectionView>;
     disconnect(scope: ConnectionsScope, connectionId: string): Doing<void>;
     /** What agents did with it in the open workspace, newest first; `null` for the first page. */
     readActivity(
@@ -172,7 +172,7 @@ export class ConnectionsService extends Context.Service<
       scope: ConnectionsScope,
       connectionId: string,
       projectIds: ReadonlyArray<string> | null,
-    ): Doing<ConnectionView>;
+    ): Doing<DesktopConnectionView>;
     readonly local: LocalServerSettings;
     readonly imports: AgentSetupImports;
     readonly events: Stream.Stream<ConnectionsEvent>;

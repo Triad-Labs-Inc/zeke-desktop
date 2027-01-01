@@ -50,17 +50,22 @@ import {
 export const home: StudioScope = { accountId: "account", workspaceId: "home" };
 export const office: StudioScope = { accountId: "account", workspaceId: "work" };
 
-export const offer = (name: string, description = ""): OfferedTool => ({
-  name,
-  description,
-  inputSchema: { type: "object" },
-});
-
 const groups: Readonly<Record<string, ConnectionToolGroup>> = {
   find: "read",
   create: "write",
   erase: "delete",
 };
+
+export const offer = (
+  name: string,
+  description = "",
+  group: ConnectionToolGroup = groups[name] ?? "write",
+): OfferedTool => ({
+  name,
+  description,
+  inputSchema: { type: "object" },
+  group,
+});
 
 export const makeApp = (
   connectionId: string,
@@ -79,7 +84,12 @@ export const makeApp = (
   isOnInNewThreads: true,
   stillAsksInFullAccess: false,
   acceptedTools: Object.fromEntries(tools.map((tool) => [tool.name, fingerprintOfTool(tool)])),
-  catalog: tools.map(({ name }) => ({ name, title: name, group: groups[name] ?? "write" })),
+  catalog: tools.map((tool) => ({
+    name: tool.name,
+    title: tool.name,
+    group: tool.group,
+    fingerprint: fingerprintOfTool(tool),
+  })),
   ...more,
 });
 

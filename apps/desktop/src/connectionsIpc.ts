@@ -48,7 +48,15 @@ export type ConnectionsChannel = (typeof connectionsChannels)[number];
 /** Main to window: a {@link ConnectionsNotice}. */
 export const connectionsNoticeChannel = "connections:notice";
 
-export type ConnectionEncoded = typeof ConnectionView.Encoded;
+/** A reviewed tool variant from another project of a local server whose group isn't shown in `tools`. */
+export interface OtherReviewedTool {
+  readonly name: string;
+  readonly group: ConnectionToolGroup;
+}
+
+export type ConnectionEncoded = typeof ConnectionView.Encoded & {
+  readonly otherReviewedTools?: ReadonlyArray<OtherReviewedTool>;
+};
 export type ConnectionToolEncoded = typeof ConnectionToolView.Encoded;
 
 /** `mixed`: its tools were set one by one, to different rules. `none`: it has no such tools. */

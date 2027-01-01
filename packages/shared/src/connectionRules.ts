@@ -9,9 +9,30 @@ import { canonicalJsonStringify, type StudioPermissionMode } from "./studioState
 export const connectionAccessRules = ["allow", "ask", "block"] as const;
 export type ConnectionAccessRule = (typeof connectionAccessRules)[number];
 
-/** What a tool does, as Zeke sorts it. An app's own hints never decide this. */
+/** What a tool does, classified from the MCP server's standard tool annotations. */
 export const connectionToolGroups = ["read", "write", "delete"] as const;
 export type ConnectionToolGroup = (typeof connectionToolGroups)[number];
+
+/** Standard MCP tool annotations used to classify a tool. */
+export interface ConnectionToolHints {
+  readonly readOnlyHint?: boolean | undefined;
+  readonly destructiveHint?: boolean | undefined;
+}
+
+/**
+ * Classifies a tool from its MCP annotations using MCP spec safe defaults:
+ * `readOnlyHint` defaults to `false`, and `destructiveHint` defaults to `true`
+ * (meaningful only when `readOnlyHint` is not `true`). Unannotated tools therefore
+ * land in `"delete"` and are never auto-classified as `"read"`.
+ */
+export const connectionToolGroupOf = (
+  annotations: ConnectionToolHints | undefined,
+): ConnectionToolGroup =>
+  annotations?.readOnlyHint === true
+    ? "read"
+    : annotations?.destructiveHint === false
+      ? "write"
+      : "delete";
 
 /** `new` and `changed` wait for the person to look at them, and are refused until then. */
 export const connectionToolStates = ["known", "new", "changed"] as const;
@@ -43,15 +64,22 @@ export interface ConnectionRules {
   readonly groups: Readonly<Record<ConnectionToolGroup, ConnectionAccessRule>>;
   /** By the app's own tool name; it goes before the group's rule. */
   readonly tools: Readonly<Record<string, ConnectionAccessRule>>;
+  /**
+   * Optional per-group tool overrides (for multi-project local tools whose same name appears in
+   * different groups); goes before `tools` and `groups` for that group only.
+   */
+  readonly byGroup?: Readonly<
+    Partial<Record<ConnectionToolGroup, Readonly<Record<string, ConnectionAccessRule>>>>
+  >;
 }
 
-/** For an app in Zeke's directory, whose tools Zeke has sorted. */
+/** For an app in Zeke's directory. Nothing starts blocked by default. */
 export const listedAppRules: ConnectionRules = {
-  groups: { read: "allow", write: "ask", delete: "block" },
+  groups: { read: "allow", write: "ask", delete: "ask" },
   tools: {},
 };
 
-/** For an app or a local tool that isn't listed: nobody has checked what its tools do. */
+/** For an unlisted remote app or a local tool: every group asks until the person changes it. */
 export const unlistedAppRules: ConnectionRules = {
   groups: { read: "ask", write: "ask", delete: "ask" },
   tools: {},
@@ -60,35 +88,87 @@ export const unlistedAppRules: ConnectionRules = {
 export const connectionRuleOf = (
   rules: ConnectionRules,
   tool: { readonly name: string; readonly group: ConnectionToolGroup },
-): ConnectionAccessRule =>
-  Object.hasOwn(rules.tools, tool.name)
+): ConnectionAccessRule => {
+  const scoped = rules.byGroup?.[tool.group];
+  if (scoped !== undefined && Object.hasOwn(scoped, tool.name)) {
+    return scoped[tool.name] ?? "block";
+  }
+  return Object.hasOwn(rules.tools, tool.name)
     ? (rules.tools[tool.name] ?? "block")
     : rules.groups[tool.group];
+};
 
 /** From the loosest to the strictest. */
 const byStrictness = ["allow", "ask", "block"] as const;
 
 /**
- * A group's new rule goes for all its tools, whatever was set for one before. Of a tool that the
- * app doesn't offer at the moment nobody knows the group, and it can come back just as it was: what
- * was set for it stays where it is stricter, and is never looser than what the person chose now.
+ * A group's new rule goes for all its tools, whatever was set for one before. When a tool spans
+ * multiple known groups (e.g. a local server whose projects classify the same tool differently),
+ * any name-wide override is split onto the other groups so editing `group` affects only `group`.
+ * When a tool isn't offered right now or has an unloaded variant of unknown group, what was set
+ * for it stays where it is stricter, and is never looser than what the person chose now.
  */
 export const withGroupRule = (
-  { groups, tools }: ConnectionRules,
+  { groups, tools, byGroup = {} }: ConnectionRules,
   offered: ReadonlyArray<{ readonly name: string; readonly group: ConnectionToolGroup }>,
   { group, rule }: { readonly group: ConnectionToolGroup; readonly rule: ConnectionAccessRule },
+  unknownVariantNames: ReadonlySet<string> = new Set(),
 ): ConnectionRules => {
-  const groupOf = new Map(offered.map((tool) => [tool.name, tool.group]));
+  const groupsOf = new Map<string, Set<ConnectionToolGroup>>();
+  for (const tool of offered) {
+    const set = groupsOf.get(tool.name) ?? new Set<ConnectionToolGroup>();
+    set.add(tool.group);
+    groupsOf.set(tool.name, set);
+  }
+  const nextByGroup: Partial<Record<ConnectionToolGroup, Record<string, ConnectionAccessRule>>> =
+    {};
+  for (const otherGroup of connectionToolGroups) {
+    if (otherGroup === group) continue;
+    const existing = byGroup[otherGroup];
+    if (existing !== undefined && Object.keys(existing).length > 0) {
+      nextByGroup[otherGroup] = { ...existing };
+    }
+  }
+  const nextTools: Record<string, ConnectionAccessRule> = {};
+  for (const [name, own] of Object.entries(tools)) {
+    const its = groupsOf.get(name);
+    const isUnknown = unknownVariantNames.has(name);
+    const otherGroups = its === undefined ? [] : Array.from(its).filter((other) => other !== group);
+    if (its !== undefined && its.has(group) && otherGroups.length === 0 && !isUnknown) {
+      continue;
+    }
+    if (otherGroups.length > 0 && !isUnknown) {
+      if (its?.has(group)) {
+        for (const otherGroup of otherGroups) {
+          const map = (nextByGroup[otherGroup] ??= {});
+          if (!Object.hasOwn(map, name)) map[name] = own;
+        }
+        continue;
+      }
+      nextTools[name] = own;
+      continue;
+    }
+    if (isUnknown) {
+      nextTools[name] = own;
+      const isLooser = byStrictness.indexOf(own) < byStrictness.indexOf(rule);
+      if ((its?.has(group) === true || isLooser) && own !== rule) {
+        (nextByGroup[group] ??= {})[name] = rule;
+      }
+      continue;
+    }
+    const isLooser = byStrictness.indexOf(own) < byStrictness.indexOf(rule);
+    const appliesHere = its === undefined || its.has(group);
+    nextTools[name] = appliesHere && isLooser ? rule : own;
+  }
+  const cleanedByGroup = Object.fromEntries(
+    Object.entries(nextByGroup).filter(
+      ([, map]) => map !== undefined && Object.keys(map).length > 0,
+    ),
+  );
   return {
     groups: { ...groups, [group]: rule },
-    tools: Object.fromEntries(
-      Object.entries(tools).flatMap(([name, own]) => {
-        const its = groupOf.get(name);
-        if (its === group) return [];
-        const isLooser = byStrictness.indexOf(own) < byStrictness.indexOf(rule);
-        return [[name, its === undefined && isLooser ? rule : own]];
-      }),
-    ),
+    tools: nextTools,
+    ...(Object.keys(cleanedByGroup).length > 0 ? { byGroup: cleanedByGroup } : {}),
   };
 };
 
@@ -164,11 +244,13 @@ export const isConnectionOnInThread = (thread: {
 }): boolean => thread.isOnInThreadsAbove && (thread.choice ?? thread.isOnInNewThreads);
 
 /**
- * What a tool is, for telling a changed one: its name, what it says it does and
- * what it takes. An app that rewords a tool can turn an agreed one into another.
+ * What a tool is, for telling a changed one: its name, what it says it does,
+ * what it takes, and the group its annotations put it in. An app that rewords a
+ * tool or flips its annotations can turn an agreed one into another.
  */
 export const connectionToolIdentity = (tool: {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: Readonly<Record<string, unknown>>;
-}): string => canonicalJsonStringify([tool.name, tool.description, tool.inputSchema]);
+  readonly group: ConnectionToolGroup;
+}): string => canonicalJsonStringify([tool.name, tool.description, tool.inputSchema, tool.group]);

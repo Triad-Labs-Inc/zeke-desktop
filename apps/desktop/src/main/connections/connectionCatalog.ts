@@ -1,55 +1,35 @@
-import type { ConnectionStatus, ConnectionToolState, ConnectionView } from "@zeke/shared";
+import { type ConnectionStatus, type ConnectionToolState, ConnectionView } from "@zeke/shared";
+import { Schema } from "effect";
 import type { DirectoryApp } from "../../connectionDirectory/directoryApp.ts";
-import type { SeenTool } from "../../connectionsIpc.ts";
+import type { ConnectionEncoded, OtherReviewedTool, SeenTool } from "../../connectionsIpc.ts";
 import type { Connection, ConnectionCatalogTool } from "./ConnectionStore.ts";
 import { canAgentsTake, fingerprintOfTool } from "./connectionTools.ts";
 import type { RemoteTool } from "./remote/remoteCalls.ts";
 
-/** How Zeke sorts and shows what an app offers. */
+/** How Zeke stores and shows what an app offers. */
 
 export type Directory = ReadonlyArray<DirectoryApp>;
 
-const sortedToolsOf = (directory: Directory, appId: string | null) =>
-  new Map(
-    directory.find((app) => app.appId === appId)?.tools.map((tool) => [tool.name, tool] as const),
-  );
-
 /**
- * The groups come from Zeke's directory alone. A tool of a listed app that isn't in there may do
- * anything, so it goes by the strictest rules. An app that isn't listed asks for everything, and
- * its tools are none that Zeke would send again by itself.
+ * Every tool's group comes from its MCP server annotations (with MCP safe defaults:
+ * omitted `readOnlyHint` is `false`, omitted `destructiveHint` is `true`).
  */
-export const catalogOf = (
-  directory: Directory,
-  appId: string | null,
-  tools: ReadonlyArray<RemoteTool>,
-): ReadonlyArray<ConnectionCatalogTool> => {
-  const sorted = sortedToolsOf(directory, appId);
-  return tools.map((tool) => {
-    const known = sorted.get(tool.name);
-    return {
-      name: tool.name,
-      title: known?.title ?? tool.title,
-      description: tool.description,
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- it came as JSON, and the store checks it with every save
-      inputSchema: tool.inputSchema as ConnectionCatalogTool["inputSchema"],
-      group: known?.group ?? (appId === null ? "write" : "delete"),
-      fingerprint: fingerprintOfTool(tool),
-    };
-  });
-};
+export const catalogOf = (tools: ReadonlyArray<RemoteTool>): ReadonlyArray<ConnectionCatalogTool> =>
+  tools.map((tool) => ({
+    name: tool.name,
+    title: tool.title,
+    description: tool.description,
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- it came as JSON, and the store checks it with every save
+    inputSchema: tool.inputSchema as ConnectionCatalogTool["inputSchema"],
+    group: tool.group,
+    fingerprint: fingerprintOfTool(tool),
+  }));
 
-/** The tools that count as looked at when a listed app is connected: those Zeke has sorted. */
-export const acceptedByDirectory = (
-  directory: Directory,
-  appId: string,
+/** Marks every tool currently offered by a newly connected app as accepted. */
+export const acceptedToolsOf = (
   catalog: ReadonlyArray<ConnectionCatalogTool>,
-): Readonly<Record<string, string>> => {
-  const sorted = sortedToolsOf(directory, appId);
-  return Object.fromEntries(
-    catalog.flatMap(({ name, fingerprint }) => (sorted.has(name) ? [[name, fingerprint]] : [])),
-  );
-};
+): Readonly<Record<string, string>> =>
+  Object.fromEntries(catalog.map(({ name, fingerprint }) => [name, fingerprint]));
 
 type Accepted = Pick<Connection, "acceptedTools"> & {
   readonly otherAccepted?: Connection["otherAccepted"] | undefined;
@@ -85,6 +65,23 @@ export const toolViewOf = (
   ...(canAgentsTake({ name, description, inputSchema }) ? {} : { isUnusable: true as const }),
 });
 
+export type DesktopConnectionView = ConnectionView & {
+  readonly otherReviewedTools?: ReadonlyArray<OtherReviewedTool>;
+};
+
+const encodeBaseView = Schema.encodeSync(ConnectionView);
+
+/** Encodes a desktop connection view for IPC, keeping window-only `otherReviewedTools` off the shared schema. */
+export const encodeConnectionView = ({
+  otherReviewedTools,
+  ...view
+}: DesktopConnectionView): ConnectionEncoded => ({
+  ...encodeBaseView(view),
+  ...(otherReviewedTools !== undefined && otherReviewedTools.length > 0
+    ? { otherReviewedTools }
+    : {}),
+});
+
 export const viewOf = (
   connection: Connection,
   now: {
@@ -92,18 +89,25 @@ export const viewOf = (
     readonly lastUsedAt: string | null;
     readonly projectIds: ReadonlyArray<string> | null;
     readonly endsWithApp: boolean;
+    readonly otherReviewedTools?: ReadonlyArray<OtherReviewedTool>;
   },
-): ConnectionView => ({
-  connectionId: connection.connectionId,
-  appId: connection.appId,
-  name: connection.name,
-  server: connection.server,
-  accountLabel: connection.accountLabel,
-  connectedAt: connection.connectedAt,
-  workspaceIds: connection.workspaceIds,
-  isOnInNewThreads: connection.isOnInNewThreads,
-  stillAsksInFullAccess: connection.stillAsksInFullAccess,
-  rules: connection.rules,
-  tools: connection.catalog.map((tool) => toolViewOf(tool, connection)),
-  ...now,
-});
+): DesktopConnectionView => {
+  const { otherReviewedTools, ...rest } = now;
+  return {
+    connectionId: connection.connectionId,
+    appId: connection.appId,
+    name: connection.name,
+    server: connection.server,
+    accountLabel: connection.accountLabel,
+    connectedAt: connection.connectedAt,
+    workspaceIds: connection.workspaceIds,
+    isOnInNewThreads: connection.isOnInNewThreads,
+    stillAsksInFullAccess: connection.stillAsksInFullAccess,
+    rules: connection.rules,
+    tools: connection.catalog.map((tool) => toolViewOf(tool, connection)),
+    ...(otherReviewedTools !== undefined && otherReviewedTools.length > 0
+      ? { otherReviewedTools }
+      : {}),
+    ...rest,
+  };
+};

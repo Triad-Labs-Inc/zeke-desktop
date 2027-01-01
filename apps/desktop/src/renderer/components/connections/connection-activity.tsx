@@ -73,7 +73,7 @@ const withNewest = (shown: Shown, page: ConnectionActivityPage): Shown => {
 
 /** What agents did with one app in this workspace (board 8), a page at a time. */
 export function ConnectionActivity({
-  summary: { connectionId, name, appId },
+  summary: { connectionId, name },
   scope: { accountId, workspaceId },
   title,
   onOpenThread,
@@ -289,7 +289,6 @@ export function ConnectionActivity({
                   key={entry.activityId}
                   entry={entry}
                   app={name}
-                  isListed={appId !== null}
                   onOpenThread={onOpenThread}
                 />
               ))}
@@ -360,12 +359,10 @@ export function ConnectionActivity({
 function ActivityRow({
   entry,
   app,
-  isListed,
   onOpenThread,
 }: {
   entry: ConnectionActivityView;
   app: string;
-  isListed: boolean;
   onOpenThread: (chatId: string) => void;
 }) {
   const [isOpen, setOpen] = useState(false);
@@ -378,8 +375,7 @@ function ActivityRow({
     ["Result", resultWords(entry, app)],
     ...(line === agent ? [] : [["Agent", agent]]),
     ["Tool", entry.toolName],
-    // Zeke has not sorted the tools of an app that isn't listed.
-    ...(isListed ? [["Kind", groupTitles[entry.group]]] : []),
+    ["Kind", groupTitles[entry.group]],
   ] as const;
   return (
     <li className="flex flex-col">

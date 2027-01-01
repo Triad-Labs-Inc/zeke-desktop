@@ -46,11 +46,12 @@ export interface ConnectedApp {
    * computer, the version that the place it is asked for offers, if they have seen that one.
    */
   readonly acceptedTools: Readonly<Record<string, string>>;
-  /** How Zeke calls and sorts the app's tools. */
+  /** How Zeke calls and classifies the app's tools. */
   readonly catalog: ReadonlyArray<{
     readonly name: string;
     readonly title: string;
     readonly group: ConnectionToolGroup;
+    readonly fingerprint: string;
   }>;
 }
 

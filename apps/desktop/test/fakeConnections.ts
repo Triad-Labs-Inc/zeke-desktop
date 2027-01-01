@@ -214,7 +214,7 @@ export const fakeConnection = (more: Partial<ConnectionEncoded> = {}): Connectio
   projectIds: null,
   isOnInNewThreads: true,
   stillAsksInFullAccess: false,
-  rules: { groups: { read: "allow", write: "ask", delete: "block" }, tools: {} },
+  rules: { groups: { read: "allow", write: "ask", delete: "ask" }, tools: {} },
   tools: linearTools,
   endsWithApp: false,
   ...more,
@@ -235,7 +235,6 @@ const triedApp: DirectoryApp = {
   topics: { read: "issues, projects and comments" },
   tryAsking: ["“What is left before the launch?”"],
   links: ["linear.example"],
-  tools: linearTools.map(({ name, title, group }) => ({ name, title, group })),
 };
 
 /** Listed apps that were tried, which no real one has to be. This one can refuse changes. */
@@ -253,7 +252,6 @@ export const boardApp: DirectoryApp = {
   summary: "Draw on a whiteboard",
   words: [],
   topics: {},
-  tools: [{ name: "draw", title: "Draw", group: "write" }],
 };
 
 export const overviewOf = (

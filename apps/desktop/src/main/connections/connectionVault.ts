@@ -12,6 +12,7 @@ import { readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { TokenCipher } from "../accounts/AccountStore.ts";
 import { writePrivateFile } from "../privateFile.ts";
+import { fingerprintOfTool, legacyFingerprintOfTool } from "./connectionTools.ts";
 
 /**
  * The file a Zeke account's app connections are kept in, one per account and
@@ -83,6 +84,16 @@ const connectionFields = {
    * tool that the person has seen, the newest first. A remote app has one, in `acceptedTools`.
    */
   otherAccepted: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Fingerprint))),
+  /**
+   * Reviewed group per accepted fingerprint, so multi-project variants keep their exact group
+   * across restarts without guessing.
+   */
+  acceptedGroups: Schema.optionalKey(Schema.Record(Fingerprint, ConnectionToolGroupSchema)),
+  /**
+   * Fingerprints kept in `acceptedTools` only as history markers after a local tool was removed or
+   * replaced, so restarts don't mistake them for active reviewed variants in other projects.
+   */
+  retainedAccepted: Schema.optionalKey(Schema.Array(Fingerprint)),
   catalog: Schema.Array(ConnectionCatalogTool).check(
     Schema.isMaxLength(connectionLimits.maxToolsPerConnection),
   ),
@@ -233,6 +244,48 @@ export const nodeConnectionFiles = (folder: string) => {
 export const connectionFileName = (accountId: string) =>
   `${createHash("sha256").update(`connections\0${accountId}`).digest("hex").slice(0, 32)}.json`;
 
+/**
+ * Upgrades legacy 3-field tool fingerprints in memory when both the saved catalog entry's
+ * fingerprint and group match. Keeps the legacy 3-field hash in `acceptedTools` and adds the
+ * new 4-field hash to `otherAccepted` (with its group in `acceptedGroups`), and does not rewrite
+ * the vault file on load — so unchanged tools keep their review in this build AND remain valid
+ * if the user rolls back to an earlier build.
+ */
+const migrateLegacyFingerprints = (saved: SavedConnection): SavedConnection => {
+  const remap = new Map<
+    string,
+    { readonly old: string; readonly next: string; readonly group: ConnectionCatalogTool["group"] }
+  >();
+  const catalog = saved.catalog.map((tool) => {
+    const legacy = legacyFingerprintOfTool(tool);
+    if (tool.fingerprint !== legacy) return tool;
+    const next = fingerprintOfTool(tool);
+    remap.set(tool.name, { old: legacy, next, group: tool.group });
+    return { ...tool, fingerprint: next };
+  });
+  if (remap.size === 0) return saved;
+  const otherAccepted: Record<string, Array<string>> = Object.fromEntries(
+    Object.entries(saved.otherAccepted ?? {}).map(([name, fps]) => [name, [...fps]]),
+  );
+  const acceptedGroups: Record<string, ConnectionCatalogTool["group"]> = {
+    ...saved.acceptedGroups,
+  };
+  for (const [name, { old, next, group }] of remap) {
+    const isAccepted =
+      saved.acceptedTools[name] === old || (otherAccepted[name]?.includes(old) ?? false);
+    if (!isAccepted) continue;
+    const list = (otherAccepted[name] ??= []);
+    if (!list.includes(next)) list.unshift(next);
+    acceptedGroups[next] = group;
+  }
+  return {
+    ...saved,
+    catalog,
+    ...(Object.keys(otherAccepted).length > 0 ? { otherAccepted } : {}),
+    ...(Object.keys(acceptedGroups).length > 0 ? { acceptedGroups } : {}),
+  };
+};
+
 export const openConnectionVault = Effect.gen(function* () {
   const cipher = yield* TokenCipher;
   const files = yield* ConnectionFiles;
@@ -300,8 +353,8 @@ export const openConnectionVault = Effect.gen(function* () {
         );
         return [];
       }
-      const held = contents.connections.map(({ signIn, ...saved }) => ({
-        saved,
+      const held = contents.connections.map(({ signIn, ...raw }) => ({
+        saved: migrateLegacyFingerprints(raw),
         signIn: signIn === null ? null : Redacted.make(signIn),
       }));
       if (contents.shouldReEncrypt) {

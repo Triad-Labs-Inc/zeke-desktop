@@ -1,4 +1,4 @@
-import { PlugIcon, SearchIcon } from "lucide-react";
+import { SearchIcon } from "lucide-react";
 import { useMemo } from "react";
 import {
   type DirectoryApp,
@@ -79,14 +79,6 @@ export function DiscoverApps({
       <>
         <FoundCount count={count} />
         {rows}
-      </>
-    );
-  }
-  if (apps.length === 0) {
-    return (
-      <>
-        <FoundCount count={null} />
-        <NothingListed onAddLink={onAddLink} />
       </>
     );
   }
@@ -217,23 +209,6 @@ function RowButton({
 function ConnectedWord({ connection }: { connection: ConnectionSummary }) {
   return (
     <span className="shrink-0 text-detail text-muted-foreground">{connectedWord(connection)}</span>
-  );
-}
-
-/** While nobody has tried any listed app with Zeke; the rest works by link all the same. */
-function NothingListed({ onAddLink }: { onAddLink: () => void }) {
-  return (
-    <RowsCard>
-      <FactRow
-        icon={PlugIcon}
-        title="No apps to pick from yet"
-        detail="Zeke lists an app here once it has been tried. You can add others yourself by their MCP link, and each of their tools asks you first."
-      >
-        <Button size="sm" variant="outline" onClick={onAddLink}>
-          Add unlisted app
-        </Button>
-      </FactRow>
-    </RowsCard>
   );
 }
 

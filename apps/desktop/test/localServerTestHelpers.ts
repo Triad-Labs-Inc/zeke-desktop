@@ -1,4 +1,5 @@
 import type { LocalConnectionServer } from "@zeke/shared";
+import { connectionToolGroupOf, type ConnectionToolHints } from "@zeke/shared/connectionRules";
 import { chmodSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type {
@@ -165,11 +166,18 @@ export const connectSmallClient = async (
     listTools: async (signal) => {
       const { tools } = await ask("tools/list", {}, signal);
       return Array.isArray(tools)
-        ? tools.map((tool: { name: string; description: string }) => ({
-            name: tool.name,
-            description: tool.description,
-            inputSchema: { type: "object" },
-          }))
+        ? tools.map(
+            (tool: {
+              name: string;
+              description: string;
+              annotations?: ConnectionToolHints | undefined;
+            }) => ({
+              name: tool.name,
+              description: tool.description,
+              inputSchema: { type: "object" },
+              group: connectionToolGroupOf(tool.annotations),
+            }),
+          )
         : [];
     },
     callTool: async (name, args, signal) => {

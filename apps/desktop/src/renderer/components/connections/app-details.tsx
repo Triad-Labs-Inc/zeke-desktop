@@ -1,14 +1,9 @@
 import { connectionToolGroups, listedAppRules } from "@zeke/shared/connectionRules";
-import { ExternalLinkIcon, EyeIcon, LockIcon } from "lucide-react";
-import { type RefObject, useId, useState } from "react";
-import type { DirectoryApp, DirectoryTool } from "../../../connectionDirectory/directoryApp.ts";
+import { ExternalLinkIcon, LockIcon } from "lucide-react";
+import type { RefObject } from "react";
+import type { DirectoryApp } from "../../../connectionDirectory/directoryApp.ts";
 import type { ConnectionSummary } from "../../../connectionsIpc.ts";
-import {
-  connectedWord,
-  groupTitles,
-  startingRuleWords,
-  toolCountWords,
-} from "../../lib/connectionWords.ts";
+import { connectedWord, groupTitles, startingRuleWords } from "../../lib/connectionWords.ts";
 import { Button } from "../ui/button.tsx";
 import { ConnectionMark } from "./connection-mark.tsx";
 import {
@@ -16,7 +11,7 @@ import {
   ConnectionGroup,
   FactRow,
   RowsCard,
-  UnfoldingWords,
+  RowWords,
 } from "./connection-parts.tsx";
 
 /** One listed app before it is connected (board 3): what agents could do, and what to know first. */
@@ -53,9 +48,7 @@ export function AppDetails({
             </h1>
             <p className="text-detail leading-5 text-muted-foreground">
               Made by {app.maker}
-              {app.state.kind === "ready"
-                ? ` · checked by Zeke in ${app.state.checkedIn}`
-                : " · not checked by Zeke yet"}
+              {app.state.kind === "ready" ? ` · checked by Zeke in ${app.state.checkedIn}` : null}
             </p>
           </div>
           {connection === undefined ? (
@@ -69,29 +62,18 @@ export function AppDetails({
 
       <ConnectionGroup title="What agents can do">
         <RowsCard>
-          {app.tools.length > 0 ? null : (
-            <FactRow
-              icon={EyeIcon}
-              title="Zeke doesn’t know its tools yet"
-              detail="Once it’s connected, each one stays blocked until you look at it."
-            />
-          )}
-          {connectionToolGroups.map((group) => {
-            const tools = app.tools.filter((tool) => tool.group === group);
-            return tools.length === 0 ? null : (
-              <ToolGroup
-                key={group}
-                title={groupTitles[group]}
-                topics={app.topics[group]}
-                tools={tools}
-                word={startingRuleWords[listedAppRules.groups[group]]}
-                startsOpen={group === "write"}
-              />
-            );
-          })}
+          {connectionToolGroups.map((group) => (
+            <div key={group} className="flex items-center gap-3 py-3.5">
+              <RowWords title={groupTitles[group]} detail={app.topics[group]} wraps />
+              <span className="shrink-0 text-detail text-muted-foreground">
+                {startingRuleWords[listedAppRules.groups[group]]}
+              </span>
+            </div>
+          ))}
         </RowsCard>
         <p className="text-detail leading-5 text-muted-foreground">
-          You can change this when you connect, and at any time after.
+          Tools come from {name} when you connect, grouped by what it says each one does. You can
+          change any of these then, and at any time after.
         </p>
       </ConnectionGroup>
 
@@ -120,47 +102,6 @@ export function AppDetails({
       {app.trademark === undefined ? null : (
         <p className="text-detail leading-5 text-muted-foreground">{app.trademark}</p>
       )}
-    </div>
-  );
-}
-
-function ToolGroup({
-  title,
-  topics,
-  tools,
-  word,
-  startsOpen,
-}: {
-  title: string;
-  topics: string | undefined;
-  tools: ReadonlyArray<DirectoryTool>;
-  word: string;
-  startsOpen: boolean;
-}) {
-  const [isOpen, setOpen] = useState(startsOpen);
-  const listId = useId();
-  const count = toolCountWords(tools.length);
-  return (
-    <div>
-      <div className="flex items-center gap-3 py-3.5">
-        <UnfoldingWords
-          isOpen={isOpen}
-          controls={listId}
-          onToggle={() => setOpen(!isOpen)}
-          title={title}
-          detail={topics === undefined ? count : `${count}: ${topics}`}
-        />
-        <span className="shrink-0 text-detail text-muted-foreground">{word}</span>
-      </div>
-      {isOpen ? (
-        <ul id={listId} className="grid grid-cols-2 gap-x-4 gap-y-2 pb-4 pl-7">
-          {tools.map((tool) => (
-            <li key={tool.name} className="wrap-anywhere text-sm">
-              {tool.title}
-            </li>
-          ))}
-        </ul>
-      ) : null}
     </div>
   );
 }

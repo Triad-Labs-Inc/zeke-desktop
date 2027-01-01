@@ -106,7 +106,7 @@ describe("Full access over the connected apps, in Settings", () => {
     const dialog = await screen.findByRole("alertdialog", { name: title });
     const described = document.getElementById(dialog.getAttribute("aria-describedby") ?? "");
     expect(described?.textContent).toBe(
-      "Agents could then create and change things in Linear, Notion and Stripe without asking. " +
+      "Agents could then create, change and delete things in Linear, Notion and Stripe without asking. " +
         "What you blocked stays blocked. " +
         "Applies to every thread with Full access, also to what waits now. " +
         "You can still make one app ask, in Connections.",
@@ -136,7 +136,7 @@ describe("Full access over the connected apps, in Settings", () => {
     expect(dialog.textContent).toContain("create, change and delete things in Deletes without");
   });
 
-  it("says that an app Zeke doesn't know may delete too, by a link or on this computer", async () => {
+  it("names apps with ask rules, listed, by link, or on this computer", async () => {
     const { user } = await openConnected({
       apps: [
         fakeConnection(),
@@ -158,8 +158,7 @@ describe("Full access over the connected apps, in Settings", () => {
     await user.click(await theSwitch());
     const dialog = await screen.findByRole("alertdialog", { name: title });
     expect(dialog.textContent).toContain(
-      "create and change things in Linear, Rota and Shelf without asking. " +
-        "Zeke can’t tell which tools of Rota and Shelf delete things, so agents may delete there too. " +
+      "create, change and delete things in Linear, Rota and Shelf without asking. " +
         "What you blocked stays blocked.",
     );
   });
@@ -172,13 +171,11 @@ describe("Full access over the connected apps, in Settings", () => {
     const dialog = await screen.findByRole("alertdialog", { name: title });
     expect(dialog.textContent).toContain(
       "things in Linear, Tok[U+202E]ens[U+200B] and מסמכים without asking. " +
-        "Zeke can’t tell which tools of Tok[U+202E]ens[U+200B] and מסמכים delete things",
+        "What you blocked stays blocked.",
     );
     expect(dialog.textContent).not.toMatch(/[\u202E\u200B]/);
     expect(Array.from(dialog.querySelectorAll("bdi"), (each) => each.textContent)).toEqual([
       "Linear",
-      "Tok[U+202E]ens[U+200B]",
-      "מסמכים",
       "Tok[U+202E]ens[U+200B]",
       "מסמכים",
     ]);

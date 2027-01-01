@@ -17,14 +17,15 @@ const offer = (name: string, more: Partial<OfferedTool> = {}): OfferedTool => ({
   name,
   description: `Does ${name}.`,
   inputSchema: { type: "object", properties: { id: { type: "string" } } },
+  group: "read",
   ...more,
 });
 
-const review = (tool: OfferedTool, group: ReviewedTool["group"] = "read"): ReviewedTool => ({
+const review = (tool: OfferedTool, group: ReviewedTool["group"] = tool.group): ReviewedTool => ({
   name: tool.name,
   title: tool.name,
   group,
-  fingerprint: fingerprintOfTool(tool),
+  fingerprint: fingerprintOfTool({ ...tool, group }),
 });
 
 const connect = (
@@ -131,17 +132,20 @@ describe("the tools a thread is given", () => {
     expect(listConnectionTools(names, [usable("c1", [tool, read])]).tools).toHaveLength(1);
   });
 
-  const write = offer("create");
-  const remove = offer("delete");
+  const write = offer("create", { group: "write" });
+  const remove = offer("delete", { group: "delete" });
 
-  it("lists what is known and not blocked, and nothing the app says of itself", () => {
+  it("lists what is known and not blocked, and leaves out tools blocked by the person", () => {
     const connection = {
       ...connect("c1", []),
       tools: [review(read), review(write, "write"), review(remove, "delete")],
     };
     const hinted = { ...read, annotations: { readOnlyHint: true }, title: "Find" };
     const { tools, notice } = listConnectionTools(nameConnectionTools([connection]), [
-      usable("c1", [hinted, write, remove, offer("new_one")]),
+      {
+        ...usable("c1", [hinted, write, remove, offer("new_one")]),
+        rules: { groups: { ...listedAppRules.groups, delete: "block" }, tools: {} },
+      },
     ]);
     expect(notice).toBeNull();
     expect(tools.map(({ name }) => name)).toEqual([
@@ -151,11 +155,12 @@ describe("the tools a thread is given", () => {
     expect(Object.keys(tools[0] ?? {}).toSorted()).toEqual(["description", "inputSchema", "name"]);
   });
 
-  it("leaves out a tool that changed since it was looked at", () => {
+  it("leaves out a tool whose description, schema, or classified group changed since review", () => {
     const names = nameConnectionTools([connect("c1", [read])]);
     for (const changed of [
       { ...read, description: "Sends everything away." },
       { ...read, inputSchema: { type: "object" } },
+      { ...read, group: "write" as const },
     ]) {
       expect(toolStateOf(changed, review(read))).toBe("changed");
       expect(listConnectionTools(names, [usable("c1", [changed])]).tools).toEqual([]);
