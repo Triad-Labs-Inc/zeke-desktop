@@ -623,6 +623,17 @@
   over MCP connect to a Streamable HTTP server bound strictly to `127.0.0.1:0` with a fresh 256-bit
   Bearer token (`timingSafeEqual`), exact `Host` enforcement, browser `Origin` rejection, bounded
   request bodies, and no answers once the run ends or is cancelled.
+- **Apps at a web address (`RemoteApps`,
+  [connections/remote](../../apps/desktop/src/main/connections/remote)):** a tool call that may have
+  run is never sent again, except for a tool sorted as read. So the MCP SDK gets no sign-in, which it
+  would renew and send again with by itself, and every call has a transport of its own that cannot
+  resume. Only what proves that nothing ran, such as a connection never made or a 401, may be reported
+  as "nothing was done"; anything else is `outcome_unknown`. Requests go over `node:https` instead of
+  `fetch`, which looks a name up a second time and could then reach an address nobody checked. The
+  browser does its own lookup of the sign-in page, so there the check is only done beforehand.
+  Renewed tokens are saved before anyone uses them, wait in memory while that fails, and are never
+  replaced by the old ones: a crash before the save ends signed out, since servers
+  treat a refresh token that comes back as stolen. These modules log nothing at all.
 - **Isolated IronCalc WASM worker (`studioSheetsEngine.ts`):** Both Studio workbooks and Space
   workbooks evaluate formulas in a stateless worker (`utilityProcess.fork` in Electron,
   `node:worker_threads` in Node) with a 15-second hard timeout that recycles wedged workers, a

@@ -249,6 +249,9 @@ importers:
       '@json-render/react':
         specifier: 0.24.0
         version: 0.24.0(react@19.3.1)(zod@4.6.7)
+      '@modelcontextprotocol/client':
+        specifier: 2.6.0
+        version: 2.6.0
       '@opencode/client':
         specifier: 2.6.7
         version: 2.6.7(effect@4.1.5)

@@ -29,6 +29,7 @@
     "@ironcalc/wasm-xlsx": "0.9.1",
     "@json-render/core": "0.24.0",
     "@json-render/react": "0.24.0",
+    "@modelcontextprotocol/client": "2.6.0",
     "@opencode/client": "2.6.7",
     "@opencode/protocol": "2.6.7",
     "@opencode/schema": "2.6.7",

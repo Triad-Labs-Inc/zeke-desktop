@@ -45,7 +45,7 @@ Messages cache locally in `node:sqlite`, offline sends queue automatically, and 
 
 Ask before breaking one of these:
 
-- `zod` or `hono` (use Effect `Schema` and Effect HTTP). Two approved exceptions, both enforced by `.oxlintrc.json`: json-render needs `zod`, so both may be imported by `apps/desktop/src/renderer/lib/generatedUi/jsonRender.ts` and `zodWithoutEval.ts`; and Better Auth's OAuth plugins and the MCP SDK need `zod`, so `apps/server/src/connectedAgents/**` may import it. Nowhere else. Never add `@json-render/shadcn` (it brings Radix).
+- `zod` or `hono` (use Effect `Schema` and Effect HTTP). Two approved exceptions, both enforced by `.oxlintrc.json`: json-render needs `zod`, so both may be imported by `apps/desktop/src/renderer/lib/generatedUi/jsonRender.ts` and `zodWithoutEval.ts`; and Better Auth's OAuth plugins and the MCP SDK need `zod`, so `apps/server/src/connectedAgents/**` may import it. Nowhere else: the MCP client in `apps/desktop/src/main/connections/remote`, the only place in the desktop app that may import `@modelcontextprotocol/*`, does without it. Never add `@json-render/shadcn` (it brings Radix).
 - `@slack/web-api`, `@slack/bolt`, or Vercel AI SDK (`useChat`).
 - Clerk or Better Auth organization/multi-session plugins.
 - `@zeke/db` in `apps/desktop` or `apps/mobile`, or any Postgres query outside `packages/db`.
