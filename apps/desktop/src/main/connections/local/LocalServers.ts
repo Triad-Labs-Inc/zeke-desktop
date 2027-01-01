@@ -978,7 +978,13 @@ const make = Effect.gen(function* () {
             server,
             trust,
             lastTrusted,
-            ...(isOther ? { catalog: [], otherAccepted: {} } : {}),
+            ...(isOther
+              ? {
+                  catalog: [],
+                  otherAccepted: {},
+                  retainedAccepted: Array.from(new Set(Object.values(current.acceptedTools))),
+                }
+              : {}),
           };
           if (environment === undefined && (isSame || before === null)) {
             return Effect.succeed(change);

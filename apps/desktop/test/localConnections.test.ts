@@ -1209,6 +1209,76 @@ describe("the tools of a connection in two projects", () => {
       ),
   );
 
+  it.live(
+    "does not treat a removed tool's retained history marker as an active other-project variant after restart",
+    () =>
+      inLive((world) =>
+        Effect.gen(function* () {
+          const tool = makeTool();
+          const checkout = yield* makeProject(world, "Checkout");
+          writeFileSync(path.join(tool.folder, "quiet"), "");
+          tool.offer({
+            echo: { description: "Reads", annotations: { readOnlyHint: true } },
+            keep: {
+              description: "Writes",
+              annotations: { readOnlyHint: false, destructiveHint: false },
+            },
+          });
+          const connectionId = yield* addTool(world, tool.folder, [checkout]);
+          const one = yield* startAgent(world, "one", checkout);
+          assert.deepStrictEqual(yield* namesFor(one.tools), ["tokens_echo", "tokens_keep"]);
+
+          // Remove `echo` from the single-project server; a call on a quiet server forces a live
+          // re-list so `lookedAtNow` retains its history marker in `acceptedTools` and records it
+          // in `retainedAccepted`.
+          tool.offer({
+            keep: {
+              description: "Writes",
+              annotations: { readOnlyHint: false, destructiveHint: false },
+            },
+          });
+          assert.isNotNull(yield* echoIn(one.tools));
+          assert.deepStrictEqual(yield* namesFor(one.tools), ["tokens_keep"]);
+          const afterRemove = yield* world.store.get(scopeA.accountId, connectionId);
+          const trustAfterRemove = afterRemove.trust;
+          assert.isNotNull(trustAfterRemove);
+          const removedEchoFp = afterRemove.acceptedTools["echo"];
+          assert.isDefined(removedEchoFp);
+          assert.include(afterRemove.retainedAccepted ?? [], removedEchoFp);
+
+          // Simulate restart (fresh in-memory Facts) and explicitly block the absent tool.
+          yield* world.store.update(scopeA.accountId, connectionId, () => ({
+            trust: { ...trustAfterRemove, trustedAt: "2099-01-01T00:00:00.000Z" },
+            rules: {
+              groups: { read: "ask", write: "ask", delete: "ask" },
+              tools: { echo: "block" },
+            },
+          }));
+          // Settings must not show a phantom Read group or count the removed tool in summaries.
+          const view = yield* world.settings.read(scopeA, connectionId);
+          assert.isUndefined(view.otherReviewedTools);
+          const [listed] = yield* world.settings.list(scopeA);
+          assert.isDefined(listed);
+          const summary = summaryOf(encodeConnectionView(listed));
+          assert.strictEqual(summary.access.read, "none");
+          // Allowing Read while `echo` is absent must keep `echo`'s explicit Block intact.
+          const updated = yield* world.settings.setRule(scopeA, connectionId, {
+            kind: "group",
+            group: "read",
+            rule: "allow",
+            seen: [],
+          });
+          assert.strictEqual(updated.rules.tools["echo"], "block");
+
+          // Re-listing in the project without `echo` keeps it out of otherReviewedTools.
+          const afterRestart = yield* startAgent(world, "two", checkout);
+          assert.deepStrictEqual(yield* namesFor(afterRestart.tools), ["tokens_keep"]);
+          const afterRelist = yield* world.settings.read(scopeA, connectionId);
+          assert.isUndefined(afterRelist.otherReviewedTools);
+        }),
+      ),
+  );
+
   it.live("count one after the other, each where it is offered, once the person looked", () =>
     inLive((world) =>
       Effect.gen(function* () {

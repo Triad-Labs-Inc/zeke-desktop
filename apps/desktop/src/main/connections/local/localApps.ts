@@ -118,37 +118,63 @@ const catalogIn = (
     : Array.from(tools.values(), ({ tool }) => tool);
 };
 
-type Looked = Required<Pick<Connection, "acceptedTools" | "otherAccepted" | "acceptedGroups">>;
+type Looked = Required<
+  Pick<Connection, "acceptedTools" | "otherAccepted" | "acceptedGroups" | "retainedAccepted">
+>;
 
 /**
- * The versions looked at that still count, the newest first, with each fingerprint's reviewed
- * group kept in `acceptedGroups`. With none left the last one stays, so the tool reads as changed
- * and not as new.
+ * The versions looked at that still count, the newest first, with each active fingerprint's
+ * reviewed group kept in `acceptedGroups`. With none left the last one stays in `acceptedTools`
+ * (and is recorded in `retainedAccepted`), so the tool reads as changed and not as new without
+ * masquerading as an active variant in another project after restart.
  */
 const lookedAtNow = (
-  connection: Pick<Connection, "acceptedTools" | "otherAccepted" | "acceptedGroups">,
+  connection: Pick<
+    Connection,
+    "acceptedTools" | "otherAccepted" | "acceptedGroups" | "retainedAccepted"
+  >,
   replaced: ReadonlySet<string>,
-  knownCatalogs: ReadonlyArray<ReadonlyArray<ConnectionCatalogTool>> = [],
+  liveCatalogs: ReadonlyArray<ReadonlyArray<ConnectionCatalogTool>> = [],
+  groupCatalogs: ReadonlyArray<ReadonlyArray<ConnectionCatalogTool>> = liveCatalogs,
+  activeNow: ReadonlySet<string> = new Set(),
 ): Looked => {
+  const liveFps = new Set([
+    ...activeNow,
+    ...liveCatalogs.flatMap((list) => list.map(({ fingerprint }) => fingerprint)),
+  ]);
+  const dead = new Set([
+    ...replaced,
+    ...(connection.retainedAccepted ?? []).filter((fp) => !liveFps.has(fp)),
+  ]);
+  for (const fp of activeNow) dead.delete(fp);
   const tools = Object.entries(connection.acceptedTools).map(([name, last]) => {
-    const [newest = last, ...others] = acceptedVersions(connection, name).filter(
-      (version) => !replaced.has(version),
-    );
-    return { name, newest, others: others.slice(0, maxOtherVersions) };
+    const remaining = acceptedVersions(connection, name).filter((version) => !dead.has(version));
+    const [newest = last, ...others] = remaining;
+    return {
+      name,
+      newest,
+      others: others.slice(0, maxOtherVersions),
+      isRetained: remaining.length === 0,
+    };
   });
   const liveGroups = new Map<string, ConnectionToolGroup>();
   for (const [fp, group] of Object.entries(connection.acceptedGroups ?? {})) {
     liveGroups.set(fp, group);
   }
-  for (const list of knownCatalogs) {
+  for (const list of groupCatalogs) {
     for (const tool of list) liveGroups.set(tool.fingerprint, tool.group);
   }
-  const keptFps = new Set(tools.flatMap(({ newest, others }) => [newest, ...others]));
+  const activeFps = new Set(
+    tools.flatMap(({ newest, others, isRetained }) => (isRetained ? [] : [newest, ...others])),
+  );
   const acceptedGroups = Object.fromEntries(
-    Array.from(keptFps).flatMap((fp) => {
+    Array.from(activeFps).flatMap((fp) => {
       const group = liveGroups.get(fp);
       return group === undefined ? [] : [[fp, group] as const];
     }),
+  );
+  const retainedAccepted = Array.from(
+    new Set(tools.filter(({ isRetained }) => isRetained).map(({ newest }) => newest)),
   );
   return {
     acceptedTools: Object.fromEntries(tools.map(({ name, newest }) => [name, newest])),
@@ -156,6 +182,7 @@ const lookedAtNow = (
       tools.filter(({ others }) => others.length > 0).map(({ name, others }) => [name, others]),
     ),
     acceptedGroups,
+    retainedAccepted,
   };
 };
 
@@ -267,11 +294,14 @@ export const makeLocalApps = (deps: {
             for (const version of facts.replaced) {
               if (!versions.has(version)) facts.replaced.delete(version);
             }
-            const catalogsNow = [
+            const liveCatalogs = Array.from(
+              lists.values(),
+              ({ catalog: listCatalog }) => listCatalog,
+            );
+            const looked = lookedAtNow(connection, facts.replaced, liveCatalogs, [
               connection.catalog,
-              ...Array.from(lists.values(), ({ catalog: listCatalog }) => listCatalog),
-            ];
-            const looked = lookedAtNow(connection, facts.replaced, catalogsNow);
+              ...liveCatalogs,
+            ]);
             const catalog = catalogIn(lists, looked, lists.get(key)?.catalog ?? []);
             return {
               catalog,
@@ -282,6 +312,7 @@ export const makeLocalApps = (deps: {
                     acceptedGroups: Object.fromEntries(
                       catalog.map(({ fingerprint, group }) => [fingerprint, group]),
                     ),
+                    retainedAccepted: [],
                   }
                 : {}),
             };
@@ -440,10 +471,7 @@ export const makeLocalApps = (deps: {
         const versions = acceptedVersions(connection, name).filter(
           (version) => version !== fingerprint,
         );
-        const catalogsNow = [
-          connection.catalog,
-          ...Array.from(facts?.lists.values() ?? [], ({ catalog }) => catalog),
-        ];
+        const liveCatalogs = Array.from(facts?.lists.values() ?? [], ({ catalog }) => catalog);
         const accepted = lookedAtNow(
           {
             acceptedTools: { ...connection.acceptedTools, [name]: fingerprint },
@@ -451,9 +479,14 @@ export const makeLocalApps = (deps: {
             ...(connection.acceptedGroups === undefined
               ? {}
               : { acceptedGroups: connection.acceptedGroups }),
+            ...(connection.retainedAccepted === undefined
+              ? {}
+              : { retainedAccepted: connection.retainedAccepted }),
           },
           facts?.replaced ?? new Set(),
-          catalogsNow,
+          liveCatalogs,
+          [connection.catalog, ...liveCatalogs],
+          new Set([fingerprint]),
         );
         return facts === undefined || facts.lists.size === 0
           ? accepted
@@ -489,6 +522,7 @@ export const makeLocalApps = (deps: {
         const facts = factsOf(connection);
         const live = Array.from(facts?.lists.values() ?? [], ({ catalog }) => catalog);
         const replaced = facts?.replaced ?? new Set<string>();
+        const retained = new Set(connection.retainedAccepted ?? []);
         const all: Array<{ readonly name: string; readonly group: ConnectionToolGroup }> = [
           ...connection.catalog,
           ...live.flat(),
@@ -507,7 +541,7 @@ export const makeLocalApps = (deps: {
         ]);
         for (const name of acceptedNames) {
           for (const fp of acceptedVersions(connection, name)) {
-            if (seen.has(`${name}\0${fp}`) || replaced.has(fp)) continue;
+            if (seen.has(`${name}\0${fp}`) || replaced.has(fp) || retained.has(fp)) continue;
             const recorded = groups[fp];
             if (recorded !== undefined) {
               all.push({ name, group: recorded });
@@ -538,6 +572,7 @@ export const makeLocalApps = (deps: {
         const facts = factsOf(connection);
         const live = Array.from(facts?.lists.values() ?? [], ({ catalog }) => catalog);
         const replaced = facts?.replaced ?? new Set<string>();
+        const retained = new Set(connection.retainedAccepted ?? []);
         const seen = new Set(
           [...connection.catalog, ...live.flat()].flatMap((tool) => [
             `${tool.name}\0${tool.fingerprint}`,
@@ -560,7 +595,7 @@ export const makeLocalApps = (deps: {
         ]);
         for (const name of acceptedNames) {
           for (const fp of acceptedVersions(connection, name)) {
-            if (seen.has(`${name}\0${fp}`) || replaced.has(fp)) continue;
+            if (seen.has(`${name}\0${fp}`) || replaced.has(fp) || retained.has(fp)) continue;
             const recorded = groups[fp];
             if (recorded !== undefined) {
               add(name, recorded);

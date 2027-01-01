@@ -89,6 +89,11 @@ const connectionFields = {
    * across restarts without guessing.
    */
   acceptedGroups: Schema.optionalKey(Schema.Record(Fingerprint, ConnectionToolGroupSchema)),
+  /**
+   * Fingerprints kept in `acceptedTools` only as history markers after a local tool was removed or
+   * replaced, so restarts don't mistake them for active reviewed variants in other projects.
+   */
+  retainedAccepted: Schema.optionalKey(Schema.Array(Fingerprint)),
   catalog: Schema.Array(ConnectionCatalogTool).check(
     Schema.isMaxLength(connectionLimits.maxToolsPerConnection),
   ),
