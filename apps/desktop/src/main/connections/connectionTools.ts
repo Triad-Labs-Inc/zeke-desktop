@@ -1,4 +1,5 @@
 import {
+  canonicalJsonStringify,
   type ConnectionCatalog,
   connectionLimits,
   type ConnectionRules,
@@ -63,6 +64,11 @@ const hashOf = (text: string): string => createHash("sha256").update(text).diges
 
 export const fingerprintOfTool = (tool: OfferedTool): string =>
   hashOf(connectionToolIdentity(tool));
+
+/** Legacy 3-field fingerprint before classified `group` became part of tool identity. */
+export const legacyFingerprintOfTool = (
+  tool: Pick<OfferedTool, "name" | "description" | "inputSchema">,
+): string => hashOf(canonicalJsonStringify([tool.name, tool.description, tool.inputSchema]));
 
 const slugOf = ({ appId, name }: NamedConnection): string =>
   (appId ?? name)

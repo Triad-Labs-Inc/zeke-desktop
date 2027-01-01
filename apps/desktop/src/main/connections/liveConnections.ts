@@ -107,6 +107,13 @@ const withRule = (
   change: ConnectionRuleChange,
   /** What it is for the connection that the person looked at this tool. */
   looked: (current: Connection, tool: SeenTool) => ConnectionChange,
+  variants?: {
+    readonly all: ReadonlyArray<{
+      readonly name: string;
+      readonly group: Connection["catalog"][number]["group"];
+    }>;
+    readonly unknownVariantNames: ReadonlySet<string>;
+  },
 ): ConnectionChange | undefined => {
   const { rules, catalog } = current;
   if (change.kind === "tool") {
@@ -126,7 +133,9 @@ const withRule = (
     return shown === undefined ? stateOf(tool, current) === "known" : shown !== tool.fingerprint;
   });
   if (isOutOfDate) return undefined;
-  return { rules: withGroupRule(rules, catalog, change) };
+  return {
+    rules: withGroupRule(rules, variants?.all ?? catalog, change, variants?.unknownVariantNames),
+  };
 };
 
 /** Whether a file of the account's could not be read once, by what `ConnectionFiles` renamed it to. */
@@ -291,6 +300,9 @@ const makeLiveConnections = ({
             lastUsedAt: apps.lastUsedAtOf(connection),
             projectIds,
             endsWithApp: store.endsWithApp,
+            ...(isLocal(connection)
+              ? { otherReviewedTools: local.otherReviewedToolsOf(connection) }
+              : {}),
           }),
       );
     /** What was last read or saved, for a moment when the workspace can't say. */
@@ -510,7 +522,12 @@ const makeLiveConnections = ({
           let isOutOfDate = false;
           return store
             .update(scope.accountId, connectionId, (current) => {
-              const changed = withRule(current, change, isLocal(current) ? local.looked : lookedAt);
+              const changed = withRule(
+                current,
+                change,
+                isLocal(current) ? local.looked : lookedAt,
+                isLocal(current) ? local.toolVariantsOf(current) : undefined,
+              );
               isOutOfDate = changed === undefined;
               return changed ?? {};
             })

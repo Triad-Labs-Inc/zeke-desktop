@@ -1,4 +1,4 @@
-import { connectionLimits, type ConnectionStatus } from "@zeke/shared";
+import { connectionLimits, type ConnectionStatus, type ConnectionToolGroup } from "@zeke/shared";
 import { Clock, Effect, Fiber } from "effect";
 import type { SeenTool } from "../../../connectionsIpc.ts";
 import type { LocalServerTrouble } from "../../../localServersIpc.ts";
@@ -10,7 +10,7 @@ import type {
   ConnectionChange,
   ConnectionStoreService,
 } from "../ConnectionStore.ts";
-import type { OfferedTool } from "../connectionTools.ts";
+import { canAgentsTake, type OfferedTool } from "../connectionTools.ts";
 import { type KeptTools, toolsFor } from "../keptTools.ts";
 import type { RemoteTool } from "../remote/remoteCalls.ts";
 import type { ConnectionRef } from "../remote/SignInKeeper.ts";
@@ -442,6 +442,67 @@ export const makeLocalApps = (deps: {
       ): Connection["catalog"] =>
         (place === undefined ? undefined : factsOf(connection)?.lists.get(keyOf(place))?.catalog) ??
         connection.catalog,
+      /**
+       * All tool variants known across running projects plus the saved catalog, and tool names that
+       * have accepted variants not currently represented in memory (e.g. after a restart).
+       */
+      toolVariantsOf: (connection: Connection) => {
+        const live = Array.from(
+          factsOf(connection)?.lists.values() ?? [],
+          ({ catalog }) => catalog,
+        );
+        const all = [...connection.catalog, ...live.flat()];
+        const seen = new Set(all.map(({ name, fingerprint }) => `${name}\0${fingerprint}`));
+        const unknownVariantNames = new Set<string>();
+        for (const name of Object.keys(connection.otherAccepted ?? {})) {
+          for (const fp of acceptedVersions(connection, name)) {
+            if (!seen.has(`${name}\0${fp}`)) unknownVariantNames.add(name);
+          }
+        }
+        return { all, unknownVariantNames };
+      },
+      /**
+       * Reviewed `(name, group)` pairs from other projects not already shown by `connection.catalog`,
+       * plus conservative `"delete"` entries for accepted variants whose project hasn't listed yet.
+       */
+      otherReviewedToolsOf: (
+        connection: Connection,
+      ): ReadonlyArray<{ readonly name: string; readonly group: ConnectionToolGroup }> => {
+        const shown = new Set(
+          connection.catalog
+            .filter((tool) => stateOf(tool, connection) === "known" && canAgentsTake(tool))
+            .map(({ name, group }) => `${name}\0${group}`),
+        );
+        const extra = new Map<
+          string,
+          { readonly name: string; readonly group: ConnectionToolGroup }
+        >();
+        const live = Array.from(
+          factsOf(connection)?.lists.values() ?? [],
+          ({ catalog }) => catalog,
+        );
+        const seen = new Set(
+          [...connection.catalog, ...live.flat()].map(
+            ({ name, fingerprint }) => `${name}\0${fingerprint}`,
+          ),
+        );
+        for (const tool of live.flat()) {
+          const key = `${tool.name}\0${tool.group}`;
+          if (!shown.has(key) && stateOf(tool, connection) === "known" && canAgentsTake(tool)) {
+            extra.set(key, { name: tool.name, group: tool.group });
+          }
+        }
+        for (const name of Object.keys(connection.otherAccepted ?? {})) {
+          const hasUnloaded = acceptedVersions(connection, name).some(
+            (fp) => !seen.has(`${name}\0${fp}`),
+          );
+          const key = `${name}\0delete`;
+          if (hasUnloaded && !shown.has(key)) {
+            extra.set(key, { name, group: "delete" });
+          }
+        }
+        return Array.from(extra.values());
+      },
       forget: (connectionId: string) =>
         stopStart(connectionId).pipe(
           Effect.andThen(Effect.sync(() => void known.delete(connectionId))),

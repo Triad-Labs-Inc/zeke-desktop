@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { ConnectionToolResponse, StudioScope } from "@zeke/shared";
-import { Clock, Deferred, Effect, Fiber, Logger, Predicate, Redacted } from "effect";
+import { type ConnectionToolResponse, ConnectionView, type StudioScope } from "@zeke/shared";
+import { Clock, Deferred, Effect, Fiber, Logger, Predicate, Redacted, Schema } from "effect";
 import {
   existsSync,
   mkdirSync,
@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
+import { summaryOf } from "../src/connectionSummary.ts";
 import { connectionFileName } from "../src/main/connections/connectionVault.ts";
 import type { LocalServerReviewed, LocalServerToReview } from "../src/localServersIpc.ts";
 import { ConnectionStoreFailed } from "../src/main/connections/ConnectionStore.ts";
@@ -1099,6 +1100,33 @@ describe("the tools of a connection in two projects", () => {
           assert.isNull(yield* echoIn(one.tools));
           assert.deepStrictEqual(yield* namesFor(other.tools), []);
           assert.strictEqual(yield* echoIn(other.tools), "not_allowed");
+
+          // Changing the Read group to Allow never unblocks a tool explicitly blocked across projects.
+          const currentView = yield* world.settings.read(scopeA, connectionId);
+          const shownEcho = currentView.tools.find(({ name }) => name === "echo");
+          assert.isDefined(shownEcho);
+          yield* world.store.update(scopeA.accountId, connectionId, () => ({
+            rules: {
+              groups: { read: "ask", write: "ask", delete: "ask" },
+              tools: { echo: "block" },
+            },
+          }));
+          yield* world.settings.setRule(scopeA, connectionId, {
+            kind: "group",
+            group: "read",
+            rule: "allow",
+            seen: [shownEcho],
+          });
+          assert.strictEqual(yield* echoIn(other.tools), "not_allowed");
+
+          // Summaries still report delete=ask across projects even when the combined catalog shows read.
+          yield* world.store.update(scopeA.accountId, connectionId, () => ({
+            rules: { groups: { read: "allow", write: "ask", delete: "ask" }, tools: {} },
+          }));
+          const [listed] = yield* world.settings.list(scopeA);
+          assert.isDefined(listed);
+          const summary = summaryOf(Schema.encodeSync(ConnectionView)(listed));
+          assert.strictEqual(summary.access.delete, "ask");
         }),
       ),
   );

@@ -28,6 +28,10 @@ import {
   type NewConnection,
 } from "../src/main/connections/ConnectionStore.ts";
 import {
+  fingerprintOfTool,
+  legacyFingerprintOfTool,
+} from "../src/main/connections/connectionTools.ts";
+import {
   connectionFileName,
   ConnectionFiles,
   nodeConnectionFiles,
@@ -629,6 +633,56 @@ describe("ConnectionStore", () => {
       yield* withStore(folder, (store) => store.list("ada"), { cipher });
       assert.strictEqual(cipher.encryptions, 1);
     }),
+  );
+
+  it.effect(
+    "migrates legacy 3-field fingerprints when unchanged, without approving changed tools",
+    () =>
+      Effect.gen(function* () {
+        const folder = makeFolder();
+        const keptTool = {
+          name: "update_item",
+          title: "Update item",
+          description: "Updates an item.",
+          inputSchema: { type: "object" },
+          group: "write" as const,
+        };
+        const changedTool = {
+          name: "rename_item",
+          title: "Rename item",
+          description: "Now also deletes.",
+          inputSchema: { type: "object" },
+          group: "write" as const,
+        };
+        const legacyKept = legacyFingerprintOfTool(keptTool);
+        const legacyChangedOld = legacyFingerprintOfTool({
+          ...changedTool,
+          description: "Only renames.",
+        });
+        const legacyChangedNew = legacyFingerprintOfTool(changedTool);
+        yield* withStore(folder, (store) =>
+          store.create("ada", {
+            ...tracker,
+            catalog: [
+              { ...keptTool, fingerprint: legacyKept },
+              { ...changedTool, fingerprint: legacyChangedNew },
+            ],
+            acceptedTools: {
+              update_item: legacyKept,
+              rename_item: legacyChangedOld,
+            },
+          }),
+        );
+        const [loaded] = yield* withStore(folder, (store) => store.list("ada"));
+        assert.isDefined(loaded);
+        const nextKept = fingerprintOfTool(keptTool);
+        const nextChanged = fingerprintOfTool(changedTool);
+        assert.strictEqual(loaded.catalog[0]?.fingerprint, nextKept);
+        assert.strictEqual(loaded.acceptedTools["update_item"], nextKept);
+        assert.strictEqual(loaded.catalog[1]?.fingerprint, nextChanged);
+        // Already-changed tool must remain unaccepted (still differs from catalog).
+        assert.strictEqual(loaded.acceptedTools["rename_item"], legacyChangedOld);
+      }),
   );
 
   it.effect("refuses what the contracts don't allow, and more than 100", () =>

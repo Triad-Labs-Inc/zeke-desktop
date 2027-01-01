@@ -90,24 +90,35 @@ export const connectionRuleOf = (
 const byStrictness = ["allow", "ask", "block"] as const;
 
 /**
- * A group's new rule goes for all its tools, whatever was set for one before. Of a tool that the
- * app doesn't offer at the moment nobody knows the group, and it can come back just as it was: what
- * was set for it stays where it is stricter, and is never looser than what the person chose now.
+ * A group's new rule goes for all its tools, whatever was set for one before. When a tool isn't
+ * offered right now, or also has a reviewed variant in another group (such as another project of a
+ * local server), what was set for it stays where it is stricter, and is never looser than what the
+ * person chose now.
  */
 export const withGroupRule = (
   { groups, tools }: ConnectionRules,
   offered: ReadonlyArray<{ readonly name: string; readonly group: ConnectionToolGroup }>,
   { group, rule }: { readonly group: ConnectionToolGroup; readonly rule: ConnectionAccessRule },
+  alsoInOtherGroup: ReadonlySet<string> = new Set(),
 ): ConnectionRules => {
-  const groupOf = new Map(offered.map((tool) => [tool.name, tool.group]));
+  const groupsOf = new Map<string, Set<ConnectionToolGroup>>();
+  for (const tool of offered) {
+    const set = groupsOf.get(tool.name) ?? new Set<ConnectionToolGroup>();
+    set.add(tool.group);
+    groupsOf.set(tool.name, set);
+  }
   return {
     groups: { ...groups, [group]: rule },
     tools: Object.fromEntries(
       Object.entries(tools).flatMap(([name, own]) => {
-        const its = groupOf.get(name);
-        if (its === group) return [];
+        const its = groupsOf.get(name);
+        const hasOther =
+          alsoInOtherGroup.has(name) ||
+          (its !== undefined && Array.from(its).some((other) => other !== group));
+        if (its !== undefined && its.has(group) && !hasOther) return [];
         const isLooser = byStrictness.indexOf(own) < byStrictness.indexOf(rule);
-        return [[name, its === undefined && isLooser ? rule : own]];
+        const appliesHere = its === undefined || its.has(group);
+        return [[name, appliesHere && isLooser ? rule : own]];
       }),
     ),
   };

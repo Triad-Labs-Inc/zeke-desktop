@@ -12,6 +12,7 @@ import { readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { TokenCipher } from "../accounts/AccountStore.ts";
 import { writePrivateFile } from "../privateFile.ts";
+import { fingerprintOfTool, legacyFingerprintOfTool } from "./connectionTools.ts";
 
 /**
  * The file a Zeke account's app connections are kept in, one per account and
@@ -233,6 +234,52 @@ export const nodeConnectionFiles = (folder: string) => {
 export const connectionFileName = (accountId: string) =>
   `${createHash("sha256").update(`connections\0${accountId}`).digest("hex").slice(0, 32)}.json`;
 
+/**
+ * Upgrades legacy 3-field tool fingerprints to 4-field (including `group`) fingerprints when both
+ * the saved catalog entry's fingerprint and group match, so unchanged tools keep their saved review
+ * while tools whose group or definition actually changed still require review.
+ */
+const migrateLegacyFingerprints = (
+  saved: SavedConnection,
+): { readonly saved: SavedConnection; readonly migrated: boolean } => {
+  const remap = new Map<string, { readonly old: string; readonly next: string }>();
+  const catalog = saved.catalog.map((tool) => {
+    const legacy = legacyFingerprintOfTool(tool);
+    if (tool.fingerprint !== legacy) return tool;
+    const next = fingerprintOfTool(tool);
+    remap.set(tool.name, { old: legacy, next });
+    return { ...tool, fingerprint: next };
+  });
+  if (remap.size === 0) return { saved, migrated: false };
+  const acceptedTools = Object.fromEntries(
+    Object.entries(saved.acceptedTools).map(([name, fp]) => {
+      const entry = remap.get(name);
+      return [name, entry !== undefined && entry.old === fp ? entry.next : fp];
+    }),
+  );
+  const otherAccepted =
+    saved.otherAccepted === undefined
+      ? undefined
+      : Object.fromEntries(
+          Object.entries(saved.otherAccepted).map(([name, fps]) => {
+            const entry = remap.get(name);
+            return [
+              name,
+              entry === undefined ? fps : fps.map((fp) => (fp === entry.old ? entry.next : fp)),
+            ];
+          }),
+        );
+  return {
+    migrated: true,
+    saved: {
+      ...saved,
+      catalog,
+      acceptedTools,
+      ...(otherAccepted === undefined ? {} : { otherAccepted }),
+    },
+  };
+};
+
 export const openConnectionVault = Effect.gen(function* () {
   const cipher = yield* TokenCipher;
   const files = yield* ConnectionFiles;
@@ -300,11 +347,16 @@ export const openConnectionVault = Effect.gen(function* () {
         );
         return [];
       }
-      const held = contents.connections.map(({ signIn, ...saved }) => ({
-        saved,
-        signIn: signIn === null ? null : Redacted.make(signIn),
-      }));
-      if (contents.shouldReEncrypt) {
+      let migrated = false;
+      const held = contents.connections.map(({ signIn, ...raw }) => {
+        const next = migrateLegacyFingerprints(raw);
+        if (next.migrated) migrated = true;
+        return {
+          saved: next.saved,
+          signIn: signIn === null ? null : Redacted.make(signIn),
+        };
+      });
+      if (contents.shouldReEncrypt || migrated) {
         // The old text still decrypts, so failing costs nothing.
         yield* save(accountId, held).pipe(
           Effect.catch(() =>

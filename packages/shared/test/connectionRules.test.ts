@@ -231,4 +231,28 @@ describe("a group's new rule", () => {
     assert.deepStrictEqual(toolsWith("ask"), { open: "allow", gone: "ask" });
     assert.deepStrictEqual(toolsWith("block"), { open: "allow", gone: "block" });
   });
+
+  it("preserves a stricter override when a tool also exists in another group", () => {
+    const multiRules = {
+      groups: listedAppRules.groups,
+      tools: { echo: "block" as const, dual: "allow" as const },
+    };
+    const multiOffered = [
+      { name: "echo", group: "read" as const },
+      { name: "echo", group: "delete" as const },
+      { name: "dual", group: "read" as const },
+    ];
+    // Allowing Read must not clear echo's Block (it is also Delete in another project).
+    assert.deepStrictEqual(
+      withGroupRule(multiRules, multiOffered, { group: "read", rule: "allow" }, new Set(["dual"]))
+        .tools,
+      { echo: "block", dual: "allow" },
+    );
+    // Tightening Read to Block still tightens dual even when it has an unloaded variant.
+    assert.deepStrictEqual(
+      withGroupRule(multiRules, multiOffered, { group: "read", rule: "block" }, new Set(["dual"]))
+        .tools,
+      { echo: "block", dual: "block" },
+    );
+  });
 });

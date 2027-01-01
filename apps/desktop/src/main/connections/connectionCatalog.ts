@@ -71,18 +71,25 @@ export const viewOf = (
     readonly lastUsedAt: string | null;
     readonly projectIds: ReadonlyArray<string> | null;
     readonly endsWithApp: boolean;
+    readonly otherReviewedTools?: ConnectionView["otherReviewedTools"];
   },
-): ConnectionView => ({
-  connectionId: connection.connectionId,
-  appId: connection.appId,
-  name: connection.name,
-  server: connection.server,
-  accountLabel: connection.accountLabel,
-  connectedAt: connection.connectedAt,
-  workspaceIds: connection.workspaceIds,
-  isOnInNewThreads: connection.isOnInNewThreads,
-  stillAsksInFullAccess: connection.stillAsksInFullAccess,
-  rules: connection.rules,
-  tools: connection.catalog.map((tool) => toolViewOf(tool, connection)),
-  ...now,
-});
+): ConnectionView => {
+  const { otherReviewedTools, ...rest } = now;
+  return {
+    connectionId: connection.connectionId,
+    appId: connection.appId,
+    name: connection.name,
+    server: connection.server,
+    accountLabel: connection.accountLabel,
+    connectedAt: connection.connectedAt,
+    workspaceIds: connection.workspaceIds,
+    isOnInNewThreads: connection.isOnInNewThreads,
+    stillAsksInFullAccess: connection.stillAsksInFullAccess,
+    rules: connection.rules,
+    tools: connection.catalog.map((tool) => toolViewOf(tool, connection)),
+    ...(otherReviewedTools !== undefined && otherReviewedTools.length > 0
+      ? { otherReviewedTools }
+      : {}),
+    ...rest,
+  };
+};
