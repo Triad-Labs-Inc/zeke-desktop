@@ -7,6 +7,7 @@ import type { StudioStoreError, StudioStoreService } from "../studio/store/Studi
 import { scopeKeyOf } from "../studio/studioProjection.ts";
 import type { ConnectedApps } from "./connectedApps.ts";
 import { makeConnectionActivity } from "./connectionActivity.ts";
+import { acceptedVersions, stateOf } from "./connectionCatalog.ts";
 import type {
   ConnectionPorts,
   UpstreamAnswer,
@@ -60,6 +61,21 @@ export const upstreamAnswerOf = (response: ConnectionToolResponse): UpstreamAnsw
 type Follower = (change: { readonly accountId: string }) => Effect.Effect<void>;
 
 export type StudioConnectionPorts = Effect.Success<ReturnType<typeof makeStudioConnectionPorts>>;
+
+/** Resolves each catalog tool's accepted fingerprint, including rollback-safe migrated entries in `otherAccepted`. */
+const remoteAcceptedOf = (connection: Connection): Connection["acceptedTools"] => {
+  if (connection.otherAccepted === undefined) return connection.acceptedTools;
+  const resolved = { ...connection.acceptedTools };
+  for (const tool of connection.catalog) {
+    if (
+      stateOf(tool, connection) === "known" &&
+      acceptedVersions(connection, tool.name).includes(tool.fingerprint)
+    ) {
+      resolved[tool.name] = tool.fingerprint;
+    }
+  }
+  return resolved;
+};
 
 export const makeStudioConnectionPorts = (deps: {
   readonly store: ConnectionStoreService;
@@ -177,7 +193,10 @@ export const makeStudioConnectionPorts = (deps: {
                 signInIdOf(accountId, connection).pipe(
                   Effect.map((signInId) => ({
                     ...connection,
-                    acceptedTools: local.acceptedAt(connection, place),
+                    acceptedTools:
+                      connection.server["_tag"] === "local"
+                        ? local.acceptedAt(connection, place)
+                        : remoteAcceptedOf(connection),
                     catalog:
                       connection.server["_tag"] === "local"
                         ? local.catalogAt(connection, place)

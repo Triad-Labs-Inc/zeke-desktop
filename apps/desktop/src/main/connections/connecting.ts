@@ -254,7 +254,13 @@ export const makeConnecting = (deps: {
                   const isConnectedNow =
                     isFirst && before.length === 0 && Object.keys(acceptedTools).length === 0;
                   return isConnectedNow
-                    ? { catalog, acceptedTools: acceptedToolsOf(catalog) }
+                    ? {
+                        catalog,
+                        acceptedTools: acceptedToolsOf(catalog),
+                        acceptedGroups: Object.fromEntries(
+                          catalog.map(({ fingerprint, group }) => [fingerprint, group]),
+                        ),
+                      }
                     : { catalog };
                 })
                 // The sign-in counts. The tools are listed, and saved, again with the next use.
@@ -307,6 +313,9 @@ export const makeConnecting = (deps: {
                 workspaceIds: [scope.workspaceId],
                 rules: listedAppRules,
                 acceptedTools: acceptedToolsOf(catalog),
+                acceptedGroups: Object.fromEntries(
+                  catalog.map(({ fingerprint, group }) => [fingerprint, group]),
+                ),
                 catalog,
                 isOnInNewThreads: true,
                 stillAsksInFullAccess: false,
@@ -508,6 +517,9 @@ export const makeConnecting = (deps: {
             },
             acceptedTools: Object.fromEntries(
               seen.map(({ tool }) => [tool.name, tool.fingerprint]),
+            ),
+            acceptedGroups: Object.fromEntries(
+              seen.map(({ tool }) => [tool.fingerprint, tool.group]),
             ),
             catalog,
             isOnInNewThreads: true,

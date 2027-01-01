@@ -82,6 +82,13 @@ export const ConnectionRulesSchema = Schema.Struct({
     delete: ConnectionAccessRuleSchema,
   }),
   tools: Schema.Record(Schema.String, ConnectionAccessRuleSchema),
+  byGroup: Schema.optionalKey(
+    Schema.Struct({
+      read: Schema.optionalKey(Schema.Record(Schema.String, ConnectionAccessRuleSchema)),
+      write: Schema.optionalKey(Schema.Record(Schema.String, ConnectionAccessRuleSchema)),
+      delete: Schema.optionalKey(Schema.Record(Schema.String, ConnectionAccessRuleSchema)),
+    }),
+  ),
 });
 
 /** One tool of a connection as Settings shows it. */

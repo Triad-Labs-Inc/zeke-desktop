@@ -1,4 +1,9 @@
-import { connectionLimits, type ConnectionStatus, type ConnectionToolGroup } from "@zeke/shared";
+import {
+  connectionLimits,
+  type ConnectionStatus,
+  type ConnectionToolGroup,
+  connectionToolGroups,
+} from "@zeke/shared";
 import { Clock, Effect, Fiber } from "effect";
 import type { SeenTool } from "../../../connectionsIpc.ts";
 import type { LocalServerTrouble } from "../../../localServersIpc.ts";
@@ -10,7 +15,7 @@ import type {
   ConnectionChange,
   ConnectionStoreService,
 } from "../ConnectionStore.ts";
-import { canAgentsTake, type OfferedTool } from "../connectionTools.ts";
+import { canAgentsTake, legacyFingerprintOfTool, type OfferedTool } from "../connectionTools.ts";
 import { type KeptTools, toolsFor } from "../keptTools.ts";
 import type { RemoteTool } from "../remote/remoteCalls.ts";
 import type { ConnectionRef } from "../remote/SignInKeeper.ts";
@@ -113,15 +118,17 @@ const catalogIn = (
     : Array.from(tools.values(), ({ tool }) => tool);
 };
 
-type Looked = Required<Pick<Connection, "acceptedTools" | "otherAccepted">>;
+type Looked = Required<Pick<Connection, "acceptedTools" | "otherAccepted" | "acceptedGroups">>;
 
 /**
- * The versions looked at that still count, the newest first. With none left the last one stays, so
- * the tool reads as changed and not as new.
+ * The versions looked at that still count, the newest first, with each fingerprint's reviewed
+ * group kept in `acceptedGroups`. With none left the last one stays, so the tool reads as changed
+ * and not as new.
  */
 const lookedAtNow = (
-  connection: Pick<Connection, "acceptedTools" | "otherAccepted">,
+  connection: Pick<Connection, "acceptedTools" | "otherAccepted" | "acceptedGroups">,
   replaced: ReadonlySet<string>,
+  knownCatalogs: ReadonlyArray<ReadonlyArray<ConnectionCatalogTool>> = [],
 ): Looked => {
   const tools = Object.entries(connection.acceptedTools).map(([name, last]) => {
     const [newest = last, ...others] = acceptedVersions(connection, name).filter(
@@ -129,11 +136,26 @@ const lookedAtNow = (
     );
     return { name, newest, others: others.slice(0, maxOtherVersions) };
   });
+  const liveGroups = new Map<string, ConnectionToolGroup>();
+  for (const [fp, group] of Object.entries(connection.acceptedGroups ?? {})) {
+    liveGroups.set(fp, group);
+  }
+  for (const list of knownCatalogs) {
+    for (const tool of list) liveGroups.set(tool.fingerprint, tool.group);
+  }
+  const keptFps = new Set(tools.flatMap(({ newest, others }) => [newest, ...others]));
+  const acceptedGroups = Object.fromEntries(
+    Array.from(keptFps).flatMap((fp) => {
+      const group = liveGroups.get(fp);
+      return group === undefined ? [] : [[fp, group] as const];
+    }),
+  );
   return {
     acceptedTools: Object.fromEntries(tools.map(({ name, newest }) => [name, newest])),
     otherAccepted: Object.fromEntries(
       tools.filter(({ others }) => others.length > 0).map(({ name, others }) => [name, others]),
     ),
+    acceptedGroups,
   };
 };
 
@@ -245,13 +267,22 @@ export const makeLocalApps = (deps: {
             for (const version of facts.replaced) {
               if (!versions.has(version)) facts.replaced.delete(version);
             }
-            const looked = lookedAtNow(connection, facts.replaced);
+            const catalogsNow = [
+              connection.catalog,
+              ...Array.from(lists.values(), ({ catalog: listCatalog }) => listCatalog),
+            ];
+            const looked = lookedAtNow(connection, facts.replaced, catalogsNow);
             const catalog = catalogIn(lists, looked, lists.get(key)?.catalog ?? []);
             return {
               catalog,
               ...looked,
               ...(isFirstLook && before.length === 0 && Object.keys(acceptedTools).length === 0
-                ? { acceptedTools: acceptedToolsOf(catalog) }
+                ? {
+                    acceptedTools: acceptedToolsOf(catalog),
+                    acceptedGroups: Object.fromEntries(
+                      catalog.map(({ fingerprint, group }) => [fingerprint, group]),
+                    ),
+                  }
                 : {}),
             };
           });
@@ -409,12 +440,20 @@ export const makeLocalApps = (deps: {
         const versions = acceptedVersions(connection, name).filter(
           (version) => version !== fingerprint,
         );
+        const catalogsNow = [
+          connection.catalog,
+          ...Array.from(facts?.lists.values() ?? [], ({ catalog }) => catalog),
+        ];
         const accepted = lookedAtNow(
           {
             acceptedTools: { ...connection.acceptedTools, [name]: fingerprint },
             otherAccepted: { ...connection.otherAccepted, [name]: versions },
+            ...(connection.acceptedGroups === undefined
+              ? {}
+              : { acceptedGroups: connection.acceptedGroups }),
           },
           facts?.replaced ?? new Set(),
+          catalogsNow,
         );
         return facts === undefined || facts.lists.size === 0
           ? accepted
@@ -429,7 +468,7 @@ export const makeLocalApps = (deps: {
         return {
           ...connection.acceptedTools,
           ...Object.fromEntries(
-            (listed?.catalog ?? [])
+            (listed?.catalog ?? connection.catalog)
               .filter((tool) => stateOf(tool, connection) === "known")
               .map(({ name, fingerprint }) => [name, fingerprint]),
           ),
@@ -443,27 +482,43 @@ export const makeLocalApps = (deps: {
         (place === undefined ? undefined : factsOf(connection)?.lists.get(keyOf(place))?.catalog) ??
         connection.catalog,
       /**
-       * All tool variants known across running projects plus the saved catalog, and tool names that
-       * have accepted variants not currently represented in memory (e.g. after a restart).
+       * All tool variants known across running projects, the saved catalog, and persisted
+       * `acceptedGroups`, plus any accepted tool names whose variant group isn't recorded yet.
        */
       toolVariantsOf: (connection: Connection) => {
         const live = Array.from(
           factsOf(connection)?.lists.values() ?? [],
           ({ catalog }) => catalog,
         );
-        const all = [...connection.catalog, ...live.flat()];
-        const seen = new Set(all.map(({ name, fingerprint }) => `${name}\0${fingerprint}`));
+        const all: Array<{ readonly name: string; readonly group: ConnectionToolGroup }> = [
+          ...connection.catalog,
+          ...live.flat(),
+        ];
+        const seen = new Set(
+          [...connection.catalog, ...live.flat()].flatMap((tool) => [
+            `${tool.name}\0${tool.fingerprint}`,
+            `${tool.name}\0${legacyFingerprintOfTool(tool)}`,
+          ]),
+        );
         const unknownVariantNames = new Set<string>();
+        const groups = connection.acceptedGroups ?? {};
         for (const name of Object.keys(connection.otherAccepted ?? {})) {
           for (const fp of acceptedVersions(connection, name)) {
-            if (!seen.has(`${name}\0${fp}`)) unknownVariantNames.add(name);
+            if (seen.has(`${name}\0${fp}`)) continue;
+            const recorded = groups[fp];
+            if (recorded !== undefined) {
+              all.push({ name, group: recorded });
+            } else {
+              unknownVariantNames.add(name);
+            }
           }
         }
         return { all, unknownVariantNames };
       },
       /**
        * Reviewed `(name, group)` pairs from other projects not already shown by `connection.catalog`,
-       * plus conservative `"delete"` entries for accepted variants whose project hasn't listed yet.
+       * using persisted `acceptedGroups` for unloaded variants (and all groups conservatively only
+       * when a legacy vault has no recorded group for an unloaded variant).
        */
       otherReviewedToolsOf: (
         connection: Connection,
@@ -482,23 +537,30 @@ export const makeLocalApps = (deps: {
           ({ catalog }) => catalog,
         );
         const seen = new Set(
-          [...connection.catalog, ...live.flat()].map(
-            ({ name, fingerprint }) => `${name}\0${fingerprint}`,
-          ),
+          [...connection.catalog, ...live.flat()].flatMap((tool) => [
+            `${tool.name}\0${tool.fingerprint}`,
+            `${tool.name}\0${legacyFingerprintOfTool(tool)}`,
+          ]),
         );
+        const add = (name: string, group: ConnectionToolGroup) => {
+          const key = `${name}\0${group}`;
+          if (!shown.has(key)) extra.set(key, { name, group });
+        };
         for (const tool of live.flat()) {
-          const key = `${tool.name}\0${tool.group}`;
-          if (!shown.has(key) && stateOf(tool, connection) === "known" && canAgentsTake(tool)) {
-            extra.set(key, { name: tool.name, group: tool.group });
+          if (stateOf(tool, connection) === "known" && canAgentsTake(tool)) {
+            add(tool.name, tool.group);
           }
         }
+        const groups = connection.acceptedGroups ?? {};
         for (const name of Object.keys(connection.otherAccepted ?? {})) {
-          const hasUnloaded = acceptedVersions(connection, name).some(
-            (fp) => !seen.has(`${name}\0${fp}`),
-          );
-          const key = `${name}\0delete`;
-          if (hasUnloaded && !shown.has(key)) {
-            extra.set(key, { name, group: "delete" });
+          for (const fp of acceptedVersions(connection, name)) {
+            if (seen.has(`${name}\0${fp}`)) continue;
+            const recorded = groups[fp];
+            if (recorded !== undefined) {
+              add(name, recorded);
+            } else {
+              for (const group of connectionToolGroups) add(name, group);
+            }
           }
         }
         return Array.from(extra.values());

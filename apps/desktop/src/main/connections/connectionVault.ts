@@ -84,6 +84,11 @@ const connectionFields = {
    * tool that the person has seen, the newest first. A remote app has one, in `acceptedTools`.
    */
   otherAccepted: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Fingerprint))),
+  /**
+   * Reviewed group per accepted fingerprint, so multi-project variants keep their exact group
+   * across restarts without guessing.
+   */
+  acceptedGroups: Schema.optionalKey(Schema.Record(Fingerprint, ConnectionToolGroupSchema)),
   catalog: Schema.Array(ConnectionCatalogTool).check(
     Schema.isMaxLength(connectionLimits.maxToolsPerConnection),
   ),
@@ -235,48 +240,44 @@ export const connectionFileName = (accountId: string) =>
   `${createHash("sha256").update(`connections\0${accountId}`).digest("hex").slice(0, 32)}.json`;
 
 /**
- * Upgrades legacy 3-field tool fingerprints to 4-field (including `group`) fingerprints when both
- * the saved catalog entry's fingerprint and group match, so unchanged tools keep their saved review
- * while tools whose group or definition actually changed still require review.
+ * Upgrades legacy 3-field tool fingerprints in memory when both the saved catalog entry's
+ * fingerprint and group match. Keeps the legacy 3-field hash in `acceptedTools` and adds the
+ * new 4-field hash to `otherAccepted` (with its group in `acceptedGroups`), and does not rewrite
+ * the vault file on load — so unchanged tools keep their review in this build AND remain valid
+ * if the user rolls back to an earlier build.
  */
-const migrateLegacyFingerprints = (
-  saved: SavedConnection,
-): { readonly saved: SavedConnection; readonly migrated: boolean } => {
-  const remap = new Map<string, { readonly old: string; readonly next: string }>();
+const migrateLegacyFingerprints = (saved: SavedConnection): SavedConnection => {
+  const remap = new Map<
+    string,
+    { readonly old: string; readonly next: string; readonly group: ConnectionCatalogTool["group"] }
+  >();
   const catalog = saved.catalog.map((tool) => {
     const legacy = legacyFingerprintOfTool(tool);
     if (tool.fingerprint !== legacy) return tool;
     const next = fingerprintOfTool(tool);
-    remap.set(tool.name, { old: legacy, next });
+    remap.set(tool.name, { old: legacy, next, group: tool.group });
     return { ...tool, fingerprint: next };
   });
-  if (remap.size === 0) return { saved, migrated: false };
-  const acceptedTools = Object.fromEntries(
-    Object.entries(saved.acceptedTools).map(([name, fp]) => {
-      const entry = remap.get(name);
-      return [name, entry !== undefined && entry.old === fp ? entry.next : fp];
-    }),
+  if (remap.size === 0) return saved;
+  const otherAccepted: Record<string, Array<string>> = Object.fromEntries(
+    Object.entries(saved.otherAccepted ?? {}).map(([name, fps]) => [name, [...fps]]),
   );
-  const otherAccepted =
-    saved.otherAccepted === undefined
-      ? undefined
-      : Object.fromEntries(
-          Object.entries(saved.otherAccepted).map(([name, fps]) => {
-            const entry = remap.get(name);
-            return [
-              name,
-              entry === undefined ? fps : fps.map((fp) => (fp === entry.old ? entry.next : fp)),
-            ];
-          }),
-        );
+  const acceptedGroups: Record<string, ConnectionCatalogTool["group"]> = {
+    ...saved.acceptedGroups,
+  };
+  for (const [name, { old, next, group }] of remap) {
+    const isAccepted =
+      saved.acceptedTools[name] === old || (otherAccepted[name]?.includes(old) ?? false);
+    if (!isAccepted) continue;
+    const list = (otherAccepted[name] ??= []);
+    if (!list.includes(next)) list.unshift(next);
+    acceptedGroups[next] = group;
+  }
   return {
-    migrated: true,
-    saved: {
-      ...saved,
-      catalog,
-      acceptedTools,
-      ...(otherAccepted === undefined ? {} : { otherAccepted }),
-    },
+    ...saved,
+    catalog,
+    ...(Object.keys(otherAccepted).length > 0 ? { otherAccepted } : {}),
+    ...(Object.keys(acceptedGroups).length > 0 ? { acceptedGroups } : {}),
   };
 };
 
@@ -347,16 +348,11 @@ export const openConnectionVault = Effect.gen(function* () {
         );
         return [];
       }
-      let migrated = false;
-      const held = contents.connections.map(({ signIn, ...raw }) => {
-        const next = migrateLegacyFingerprints(raw);
-        if (next.migrated) migrated = true;
-        return {
-          saved: next.saved,
-          signIn: signIn === null ? null : Redacted.make(signIn),
-        };
-      });
-      if (contents.shouldReEncrypt || migrated) {
+      const held = contents.connections.map(({ signIn, ...raw }) => ({
+        saved: migrateLegacyFingerprints(raw),
+        signIn: signIn === null ? null : Redacted.make(signIn),
+      }));
+      if (contents.shouldReEncrypt) {
         // The old text still decrypts, so failing costs nothing.
         yield* save(accountId, held).pipe(
           Effect.catch(() =>

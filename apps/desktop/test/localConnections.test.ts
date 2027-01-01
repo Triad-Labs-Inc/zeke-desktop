@@ -1101,7 +1101,7 @@ describe("the tools of a connection in two projects", () => {
           assert.deepStrictEqual(yield* namesFor(other.tools), []);
           assert.strictEqual(yield* echoIn(other.tools), "not_allowed");
 
-          // Changing the Read group to Allow never unblocks a tool explicitly blocked across projects.
+          // Changing the Read group to Allow allows Read without unblocking Delete.
           const currentView = yield* world.settings.read(scopeA, connectionId);
           const shownEcho = currentView.tools.find(({ name }) => name === "echo");
           assert.isDefined(shownEcho);
@@ -1117,16 +1117,38 @@ describe("the tools of a connection in two projects", () => {
             rule: "allow",
             seen: [shownEcho],
           });
+          assert.isNull(yield* echoIn(one.tools));
           assert.strictEqual(yield* echoIn(other.tools), "not_allowed");
 
-          // Summaries still report delete=ask across projects even when the combined catalog shows read.
+          // Tightening Read to Block blocks Read without blocking Delete's existing Allow.
           yield* world.store.update(scopeA.accountId, connectionId, () => ({
-            rules: { groups: { read: "allow", write: "ask", delete: "ask" }, tools: {} },
+            rules: {
+              groups: { read: "ask", write: "ask", delete: "ask" },
+              tools: { echo: "allow" },
+            },
+          }));
+          yield* world.settings.setRule(scopeA, connectionId, {
+            kind: "group",
+            group: "read",
+            rule: "block",
+            seen: [shownEcho],
+          });
+          assert.strictEqual(yield* echoIn(one.tools), "not_allowed");
+          assert.isNull(yield* echoIn(other.tools));
+
+          // Summaries preserve exact unloaded variant groups via persisted acceptedGroups:
+          // an unloaded Write variant is reported as write=ask even when delete=block.
+          const writeFp = "b".repeat(64);
+          yield* world.store.update(scopeA.accountId, connectionId, (saved) => ({
+            rules: { groups: { read: "allow", write: "ask", delete: "block" }, tools: {} },
+            otherAccepted: { echo: [...(saved.otherAccepted?.["echo"] ?? []), writeFp] },
+            acceptedGroups: { ...saved.acceptedGroups, [writeFp]: "write" },
           }));
           const [listed] = yield* world.settings.list(scopeA);
           assert.isDefined(listed);
           const summary = summaryOf(Schema.encodeSync(ConnectionView)(listed));
-          assert.strictEqual(summary.access.delete, "ask");
+          assert.strictEqual(summary.access.write, "ask");
+          assert.strictEqual(summary.access.delete, "block");
         }),
       ),
   );

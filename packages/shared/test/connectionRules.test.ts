@@ -232,27 +232,45 @@ describe("a group's new rule", () => {
     assert.deepStrictEqual(toolsWith("block"), { open: "allow", gone: "block" });
   });
 
-  it("preserves a stricter override when a tool also exists in another group", () => {
-    const multiRules = {
-      groups: listedAppRules.groups,
-      tools: { echo: "block" as const, dual: "allow" as const },
-    };
+  it("scopes group edits per group when a tool spans known groups or has an unloaded variant", () => {
     const multiOffered = [
       { name: "echo", group: "read" as const },
       { name: "echo", group: "delete" as const },
       { name: "dual", group: "read" as const },
     ];
-    // Allowing Read must not clear echo's Block (it is also Delete in another project).
-    assert.deepStrictEqual(
-      withGroupRule(multiRules, multiOffered, { group: "read", rule: "allow" }, new Set(["dual"]))
-        .tools,
-      { echo: "block", dual: "allow" },
+    // Allowing Read splits echo's Block onto Delete so Delete stays blocked while Read is allowed.
+    const allowedRead = withGroupRule(
+      { groups: listedAppRules.groups, tools: { echo: "block", dual: "block" } },
+      multiOffered,
+      { group: "read", rule: "allow" },
+      new Set(["dual"]),
     );
-    // Tightening Read to Block still tightens dual even when it has an unloaded variant.
-    assert.deepStrictEqual(
-      withGroupRule(multiRules, multiOffered, { group: "read", rule: "block" }, new Set(["dual"]))
-        .tools,
-      { echo: "block", dual: "block" },
+    assert.strictEqual(connectionRuleOf(allowedRead, { name: "echo", group: "read" }), "allow");
+    assert.strictEqual(connectionRuleOf(allowedRead, { name: "echo", group: "delete" }), "block");
+    // Unloaded variant of dual stays blocked when loosening another group.
+    assert.strictEqual(connectionRuleOf(allowedRead, { name: "dual", group: "delete" }), "block");
+
+    // Blocking Read splits echo's Allow onto Delete so Delete is not blocked by editing Read.
+    const blockedRead = withGroupRule(
+      { groups: listedAppRules.groups, tools: { echo: "allow", dual: "allow" } },
+      multiOffered,
+      { group: "read", rule: "block" },
+      new Set(["dual"]),
     );
+    assert.strictEqual(connectionRuleOf(blockedRead, { name: "echo", group: "read" }), "block");
+    assert.strictEqual(connectionRuleOf(blockedRead, { name: "echo", group: "delete" }), "allow");
+    assert.strictEqual(connectionRuleOf(blockedRead, { name: "dual", group: "read" }), "block");
+    assert.strictEqual(connectionRuleOf(blockedRead, { name: "dual", group: "delete" }), "allow");
+
+    // Tightening Delete to Block also tightens an unloaded variant of unknown group, without
+    // changing the known Read variant.
+    const blockedDelete = withGroupRule(
+      { groups: listedAppRules.groups, tools: { dual: "allow" } },
+      [{ name: "dual", group: "read" as const }],
+      { group: "delete", rule: "block" },
+      new Set(["dual"]),
+    );
+    assert.strictEqual(connectionRuleOf(blockedDelete, { name: "dual", group: "read" }), "allow");
+    assert.strictEqual(connectionRuleOf(blockedDelete, { name: "dual", group: "delete" }), "block");
   });
 });

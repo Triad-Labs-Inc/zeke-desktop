@@ -64,6 +64,13 @@ export interface ConnectionRules {
   readonly groups: Readonly<Record<ConnectionToolGroup, ConnectionAccessRule>>;
   /** By the app's own tool name; it goes before the group's rule. */
   readonly tools: Readonly<Record<string, ConnectionAccessRule>>;
+  /**
+   * Optional per-group tool overrides (for multi-project local tools whose same name appears in
+   * different groups); goes before `tools` and `groups` for that group only.
+   */
+  readonly byGroup?: Readonly<
+    Partial<Record<ConnectionToolGroup, Readonly<Record<string, ConnectionAccessRule>>>>
+  >;
 }
 
 /** For an app in Zeke's directory. Nothing starts blocked by default. */
@@ -81,25 +88,31 @@ export const unlistedAppRules: ConnectionRules = {
 export const connectionRuleOf = (
   rules: ConnectionRules,
   tool: { readonly name: string; readonly group: ConnectionToolGroup },
-): ConnectionAccessRule =>
-  Object.hasOwn(rules.tools, tool.name)
+): ConnectionAccessRule => {
+  const scoped = rules.byGroup?.[tool.group];
+  if (scoped !== undefined && Object.hasOwn(scoped, tool.name)) {
+    return scoped[tool.name] ?? "block";
+  }
+  return Object.hasOwn(rules.tools, tool.name)
     ? (rules.tools[tool.name] ?? "block")
     : rules.groups[tool.group];
+};
 
 /** From the loosest to the strictest. */
 const byStrictness = ["allow", "ask", "block"] as const;
 
 /**
- * A group's new rule goes for all its tools, whatever was set for one before. When a tool isn't
- * offered right now, or also has a reviewed variant in another group (such as another project of a
- * local server), what was set for it stays where it is stricter, and is never looser than what the
- * person chose now.
+ * A group's new rule goes for all its tools, whatever was set for one before. When a tool spans
+ * multiple known groups (e.g. a local server whose projects classify the same tool differently),
+ * any name-wide override is split onto the other groups so editing `group` affects only `group`.
+ * When a tool isn't offered right now or has an unloaded variant of unknown group, what was set
+ * for it stays where it is stricter, and is never looser than what the person chose now.
  */
 export const withGroupRule = (
-  { groups, tools }: ConnectionRules,
+  { groups, tools, byGroup = {} }: ConnectionRules,
   offered: ReadonlyArray<{ readonly name: string; readonly group: ConnectionToolGroup }>,
   { group, rule }: { readonly group: ConnectionToolGroup; readonly rule: ConnectionAccessRule },
-  alsoInOtherGroup: ReadonlySet<string> = new Set(),
+  unknownVariantNames: ReadonlySet<string> = new Set(),
 ): ConnectionRules => {
   const groupsOf = new Map<string, Set<ConnectionToolGroup>>();
   for (const tool of offered) {
@@ -107,20 +120,55 @@ export const withGroupRule = (
     set.add(tool.group);
     groupsOf.set(tool.name, set);
   }
+  const nextByGroup: Partial<Record<ConnectionToolGroup, Record<string, ConnectionAccessRule>>> =
+    {};
+  for (const otherGroup of connectionToolGroups) {
+    if (otherGroup === group) continue;
+    const existing = byGroup[otherGroup];
+    if (existing !== undefined && Object.keys(existing).length > 0) {
+      nextByGroup[otherGroup] = { ...existing };
+    }
+  }
+  const nextTools: Record<string, ConnectionAccessRule> = {};
+  for (const [name, own] of Object.entries(tools)) {
+    const its = groupsOf.get(name);
+    const isUnknown = unknownVariantNames.has(name);
+    const otherGroups = its === undefined ? [] : Array.from(its).filter((other) => other !== group);
+    if (its !== undefined && its.has(group) && otherGroups.length === 0 && !isUnknown) {
+      continue;
+    }
+    if (otherGroups.length > 0 && !isUnknown) {
+      if (its?.has(group)) {
+        for (const otherGroup of otherGroups) {
+          const map = (nextByGroup[otherGroup] ??= {});
+          if (!Object.hasOwn(map, name)) map[name] = own;
+        }
+        continue;
+      }
+      nextTools[name] = own;
+      continue;
+    }
+    if (isUnknown) {
+      nextTools[name] = own;
+      const isLooser = byStrictness.indexOf(own) < byStrictness.indexOf(rule);
+      if ((its?.has(group) === true || isLooser) && own !== rule) {
+        (nextByGroup[group] ??= {})[name] = rule;
+      }
+      continue;
+    }
+    const isLooser = byStrictness.indexOf(own) < byStrictness.indexOf(rule);
+    const appliesHere = its === undefined || its.has(group);
+    nextTools[name] = appliesHere && isLooser ? rule : own;
+  }
+  const cleanedByGroup = Object.fromEntries(
+    Object.entries(nextByGroup).filter(
+      ([, map]) => map !== undefined && Object.keys(map).length > 0,
+    ),
+  );
   return {
     groups: { ...groups, [group]: rule },
-    tools: Object.fromEntries(
-      Object.entries(tools).flatMap(([name, own]) => {
-        const its = groupsOf.get(name);
-        const hasOther =
-          alsoInOtherGroup.has(name) ||
-          (its !== undefined && Array.from(its).some((other) => other !== group));
-        if (its !== undefined && its.has(group) && !hasOther) return [];
-        const isLooser = byStrictness.indexOf(own) < byStrictness.indexOf(rule);
-        const appliesHere = its === undefined || its.has(group);
-        return [[name, appliesHere && isLooser ? rule : own]];
-      }),
-    ),
+    tools: nextTools,
+    ...(Object.keys(cleanedByGroup).length > 0 ? { byGroup: cleanedByGroup } : {}),
   };
 };
 

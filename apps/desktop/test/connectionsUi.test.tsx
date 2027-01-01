@@ -1188,6 +1188,26 @@ describe("One connection", () => {
     expect(focused()).toBe(ruleIn("Delete", "Ask"));
   });
 
+  it("shows and edits groups whose reviewed tools are only in other projects", async () => {
+    const multiProject = fakeConnection({
+      rules: { groups: { read: "allow", write: "ask", delete: "ask" }, tools: {} },
+      tools: [fakeTool("echo", "read")],
+      otherReviewedTools: [{ name: "echo", group: "delete" }],
+    });
+    const { answers } = mainWith([multiProject]);
+    const { user, callsTo } = await openLinear(answers);
+    expect(screen.getByText("1 tool in other projects")).toBeTruthy();
+    expect(chosenIn("Delete")).toBe("Ask");
+    await user.click(ruleIn("Delete", "Block"));
+    expect(chosenIn("Delete")).toBe("Block");
+    expect(callsTo("setConnectionRule")[0]?.args[3]).toEqual({
+      kind: "group",
+      group: "delete",
+      rule: "block",
+      seen: [],
+    });
+  });
+
   it("keeps new tools blocked until the person answers, Block as well", async () => {
     const fresh = fakeTool("archive_project", "write", { state: "new" });
     const changed = fakeTool("get_issue", "read", {

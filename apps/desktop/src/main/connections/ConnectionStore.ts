@@ -220,8 +220,15 @@ const checked = <A>(decoded: Option.Option<A>): Effect.Effect<A, ConnectionInval
 /** The one name a decoded record silently drops: a tool blocked under it would not be. */
 const lostName = "__proto__";
 
+const hasLostName = (record: Readonly<Record<string, unknown>> | undefined) =>
+  record !== undefined && Object.hasOwn(record, lostName);
+
 const checkedSaved = (value: SavedConnection): Effect.Effect<SavedConnection, ConnectionInvalid> =>
-  Object.hasOwn(value.rules.tools, lostName) || Object.hasOwn(value.acceptedTools, lostName)
+  hasLostName(value.rules.tools) ||
+  hasLostName(value.rules.byGroup?.read) ||
+  hasLostName(value.rules.byGroup?.write) ||
+  hasLostName(value.rules.byGroup?.delete) ||
+  hasLostName(value.acceptedTools)
     ? Effect.fail(new ConnectionInvalid())
     : checked(decodeSaved(asJson(value)));
 

@@ -442,7 +442,9 @@ function Choices({
     setReviewing(new Map([...reviewing, ...waiting]));
   }
   const newTools = shown.tools.filter((tool) => reviewing.has(tool.name) && !tool.isUnusable);
-  const hasKnownTools = shown.tools.some((tool) => !isWaitingTool(tool));
+  const otherReviewed = shown.otherReviewedTools ?? [];
+  const hasKnownTools =
+    shown.tools.some((tool) => !isWaitingTool(tool)) || otherReviewed.length > 0;
 
   const saveWorkspaces = (workspaceIds: ReadonlyArray<string>) =>
     save(() =>
@@ -486,7 +488,7 @@ function Choices({
       )}
 
       <ConnectionGroup title="What agents may do">
-        {shown.tools.length === 0 ? (
+        {shown.tools.length === 0 && otherReviewed.length === 0 ? (
           <p className="text-muted-foreground">
             {!isLocal
               ? "This app has nothing for agents to use."
@@ -511,6 +513,7 @@ function Choices({
                     tools={shown.tools.filter(
                       (tool) => tool.group === group && !isWaitingTool(tool),
                     )}
+                    otherTools={otherReviewed.filter((tool) => tool.group === group)}
                     onGroup={setGroup}
                     onTool={setTool}
                   />
@@ -739,22 +742,46 @@ function GroupRules({
   group,
   rules,
   tools,
+  otherTools,
   onGroup,
   onTool,
 }: {
   group: ConnectionToolGroup;
   rules: ConnectionEncoded["rules"];
   tools: ReadonlyArray<ConnectionToolEncoded>;
+  otherTools: ReadonlyArray<{ readonly name: string; readonly group: ConnectionToolGroup }>;
   onGroup: (group: ConnectionToolGroup, rule: ConnectionAccessRule) => void;
   onTool: (tool: ConnectionToolEncoded, rule: ConnectionAccessRule) => void;
 }) {
   const [isOpen, setOpen] = useState(false);
   const listId = useId();
-  const access = groupAccessOf({ rules, tools }, group);
-  if (tools.length === 0) {
+  const access = groupAccessOf({ rules, tools, otherReviewedTools: otherTools }, group);
+  const totalCount = tools.length + otherTools.length;
+  if (totalCount === 0) {
     return null;
   }
-  const count = toolCountWords(tools.length);
+  const count = toolCountWords(totalCount);
+  if (tools.length === 0) {
+    return (
+      <div className="flex items-center gap-3 py-3.5">
+        <RowWords
+          title={groupTitles[group]}
+          detail={
+            access === "mixed"
+              ? `${count} in other projects, set one by one`
+              : `${count} in other projects`
+          }
+        />
+        {access === "none" ? null : (
+          <AccessPicker
+            label={groupTitles[group]}
+            value={access === "mixed" ? null : access}
+            onChoose={(rule) => onGroup(group, rule)}
+          />
+        )}
+      </div>
+    );
+  }
   return (
     <div>
       <div className="flex items-center gap-3 py-3.5">
