@@ -21,11 +21,15 @@ import type { JsonRpcTransport } from "./jsonRpcTransport.ts";
  * `list_changed` is behind an unfinished feature of its own. So a loaded thread whose tools
  * changed since is forked (`codexAdapter.ts`), and a change during a turn is seen in the
  * next. Main refuses a tool that is gone meanwhile.
+ *
+ * So Codex is given the very list its thread's key was made from. Main could answer otherwise
+ * a moment later, and the thread would then go on without tools that its key says it has.
  */
 
 /** What a run offers, and what a thread must have been loaded with to have the same. */
 export interface CodexConnectionOffer {
   readonly bridge: AdapterConnectionToolsBridge;
+  readonly tools: ConnectionCatalog["tools"];
   readonly serverName: string;
   readonly toolNames: ReadonlySet<string>;
   readonly key: string;
@@ -90,6 +94,7 @@ export const readCodexConnectionOffer = async (
     taken === undefined && current !== undefined ? current.serverName : freeGatewayName(taken);
   return {
     bridge,
+    tools,
     serverName,
     toolNames: new Set(tools.map(({ name }) => name)),
     key: keyOf(serverName, tools),
@@ -98,15 +103,15 @@ export const readCodexConnectionOffer = async (
 
 /** `existing` is the gateway Codex loaded the thread with, whose address it goes on calling. */
 export const serveCodexConnections = async (
-  { bridge, serverName }: CodexConnectionOffer,
+  { bridge, tools, serverName }: CodexConnectionOffer,
   existing: CodexConnectionGateway | undefined,
   options: { readonly signal: AbortSignal; readonly refusalFor: ConnectionCallRefusal },
 ): Promise<CodexConnectionGateway> => {
   if (existing !== undefined) {
-    existing.handle.serveRun(bridge, options);
+    existing.handle.serveRun(bridge, { ...options, tools });
     return existing;
   }
-  const handle = await startConnectionGateway(bridge, { ...options, serverName });
+  const handle = await startConnectionGateway(bridge, { ...options, tools, serverName });
   return {
     handle,
     serverName,

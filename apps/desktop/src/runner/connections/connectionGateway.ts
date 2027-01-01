@@ -43,6 +43,8 @@ export type ConnectionCallRefusal = (meta: unknown) => Promise<string | null>;
 export interface ConnectionGatewayOptions {
   readonly signal?: AbortSignal;
   readonly refusalFor?: ConnectionCallRefusal;
+  /** The list to give for as long as the run is served, instead of asking main each time. */
+  readonly tools?: ConnectionCatalog["tools"] | undefined;
 }
 
 export interface ConnectionGatewayHandle {
@@ -208,13 +210,20 @@ export const startConnectionGateway = async (
     run = undefined;
   };
 
-  const serveRun: ConnectionGatewayHandle["serveRun"] = (bridge, { signal, refusalFor } = {}) => {
+  /** `undefined` while main is asked for the list. */
+  let fixedTools: ConnectionCatalog["tools"] | undefined;
+  const serveRun: ConnectionGatewayHandle["serveRun"] = (
+    bridge,
+    { signal, refusalFor, tools } = {},
+  ) => {
     letGo();
+    fixedTools = tools;
     run = { bridge, signal, refusalFor, stopListening: bridge.onChanged(tellListChanged) };
   };
   serveRun(firstBridge, firstOptions);
 
   const listTools = async () => {
+    if (fixedTools !== undefined) return fixedTools;
     const asked = run;
     if (asked !== undefined) {
       const { tools } = await asked.bridge.catalog();
