@@ -33,11 +33,11 @@ import {
  * - Reference-counted borrows keep the daemon alive while turns are active and
  *   tear it down automatically after `idleCloseMillis` (default 30s) with zero
  *   borrowers.
- * - Tracks per-directory active runs and `studio_documents` MCP ownership:
- *   OpenCode 2 scopes `mcp.add` to `location.directory`, so if another run is
- *   already active in the same `workDir` and either run requires Document MCP,
- *   the incoming run uses an isolated one-shot v2 server so per-run Bearer
- *   tokens and `documentOps` bridges are never shared or overwritten.
+ * - Tracks per-directory active runs and ownership of the run's own MCP servers
+ *   (`studio_documents` and the connected apps' gateway): OpenCode 2 scopes
+ *   `mcp.add` to `location.directory`, so if another run is already active in the
+ *   same `workDir` and either run has such a server, the incoming run uses an
+ *   isolated one-shot v2 server so no run sees or overwrites another's.
  */
 
 export const defaultOpenCode2IdleCloseMillis = 30_000;
@@ -69,7 +69,11 @@ export interface BorrowedOpenCode2Server {
   readonly client: OpenCodeClient;
   readonly info: OpenCode2Info;
   readonly shared: boolean;
-  readonly release: () => Promise<void>;
+  /**
+   * `isClean: false` says that something of the run may still be registered. The server is then
+   * lent to nobody again, and ends with its last run.
+   */
+  readonly release: (options?: { readonly isClean: boolean }) => Promise<void>;
 }
 
 export const canonicalizeOpenCode2Path = (rawPath: string): string => {
@@ -234,7 +238,7 @@ export interface OpenCode2ServerPool {
     readonly configDir: string | null;
     readonly credentialGeneration: number;
     readonly workDir: string;
-    readonly needsDocumentMcp: boolean;
+    readonly needsOwnMcp: boolean;
     readonly processHost: AdapterRunInput["processHost"];
     readonly signal: AbortSignal;
     readonly requestTimeoutMillis: number;
@@ -529,10 +533,8 @@ export const createOpenCode2ServerPool = (
       let server = await awaitSlotForBorrow(slot, borrowOpts.signal);
       assertBorrowAllowed();
 
-      if (server.exited || server.retirePromise !== undefined) {
-        if (slots.get(slot.key) === slot) {
-          slots.delete(slot.key);
-        }
+      // No longer lent: it ended, or a run left something in it, maybe while this one waited.
+      if (slots.get(slot.key) !== slot) {
         slot = getOrCreateSlot({
           binaryPath: borrowOpts.binaryPath,
           configDir: borrowOpts.configDir,
@@ -542,18 +544,18 @@ export const createOpenCode2ServerPool = (
         });
         server = await awaitSlotForBorrow(slot, borrowOpts.signal);
         assertBorrowAllowed();
-        if (server.exited || server.retirePromise !== undefined) {
+        if (slots.get(slot.key) !== slot) {
           throw new Error("opencode_server_startup_failed");
         }
       }
 
       // OpenCode 2 scopes `mcp.add` to `location.directory` (all sessions in that workDir).
       // Isolate onto a dedicated one-shot server whenever another run is active in the same
-      // `workDir` and either run has `studio_documents` MCP, so per-run Bearer tokens and
-      // `documentOps` bridges are never shared or overwritten across concurrent runs.
+      // `workDir` and either run has MCP servers of its own, so per-run Bearer tokens and
+      // bridges are never shared or overwritten across concurrent runs.
       const dirHasActiveRuns = (server.activeRunCountByDir.get(canonicalWorkDir) ?? 0) > 0;
       const dirHasMcpOwner = server.mcpOwnersByDir.has(canonicalWorkDir);
-      if ((borrowOpts.needsDocumentMcp && dirHasActiveRuns) || dirHasMcpOwner) {
+      if ((borrowOpts.needsOwnMcp && dirHasActiveRuns) || dirHasMcpOwner) {
         const isolated = await spawnAndVerify({
           runId: borrowOpts.runId,
           binaryPath: borrowOpts.binaryPath,
@@ -595,7 +597,7 @@ export const createOpenCode2ServerPool = (
         canonicalWorkDir,
         (server.activeRunCountByDir.get(canonicalWorkDir) ?? 0) + 1,
       );
-      if (borrowOpts.needsDocumentMcp) {
+      if (borrowOpts.needsOwnMcp) {
         server.mcpOwnersByDir.set(canonicalWorkDir, borrowOpts.runId);
       }
 
@@ -606,9 +608,10 @@ export const createOpenCode2ServerPool = (
         client: server.client,
         info: server.info,
         shared: true,
-        release: async () => {
+        release: async ({ isClean } = { isClean: true }) => {
           if (released) return;
           released = true;
+          if (!isClean && slots.get(server.key) === server.slot) slots.delete(server.key);
           const nextDirCount = Math.max(
             0,
             (server.activeRunCountByDir.get(canonicalWorkDir) ?? 0) - 1,
@@ -619,7 +622,7 @@ export const createOpenCode2ServerPool = (
             server.activeRunCountByDir.set(canonicalWorkDir, nextDirCount);
           }
           if (
-            borrowOpts.needsDocumentMcp &&
+            borrowOpts.needsOwnMcp &&
             server.mcpOwnersByDir.get(canonicalWorkDir) === borrowOpts.runId
           ) {
             server.mcpOwnersByDir.delete(canonicalWorkDir);
@@ -627,6 +630,7 @@ export const createOpenCode2ServerPool = (
           server.borrowers = Math.max(0, server.borrowers - 1);
           if (server.borrowers === 0) {
             if (
+              slots.get(server.key) !== server.slot ||
               disposeEpoch !== startDisposeEpoch ||
               isGenerationRetired(canonicalConfigDir, borrowOpts.credentialGeneration)
             ) {

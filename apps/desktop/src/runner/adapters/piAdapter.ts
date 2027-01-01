@@ -11,6 +11,8 @@ import type {
   HarnessAdapter,
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
+import { connectionGatewayServerName } from "../connections/connectionGateway.ts";
+import { canPiUseConnectedApps } from "../../studio/agentsWithApps.ts";
 import { piInstallCommand } from "../../studio/providerSetup.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
@@ -44,6 +46,9 @@ import { withParagraphBreaks } from "./paragraphBreaks.ts";
 import {
   type MaterializedPiExtension,
   materializeZekePiExtension,
+  piMinimumVersionForApps,
+  zekeGatewayTokenEnv,
+  zekeGatewayUrlEnv,
   zekePiGateNonceEnv,
   zekeStudioMcpTokenEnv,
   zekeStudioMcpUrlEnv,
@@ -65,6 +70,7 @@ import {
   resolvePiModelSlug,
   resolvePiTurnThinkingLevel,
 } from "./piProtocol.ts";
+import { makeTurnClock, type RunGateway, startRunGateway, withPlainGateway } from "./runGateway.ts";
 import {
   startStudioDocumentMcpHttpServer,
   type StudioDocumentMcpHttpServerHandle,
@@ -126,6 +132,8 @@ export const piDescriptor: HarnessAdapterDescriptor = {
 };
 
 export interface PiAdapterOptions {
+  /** `canPiUseConnectedApps` unless a test says otherwise. */
+  readonly canUseConnectedApps?: boolean;
   readonly discoveryDeps?: CliDiscoveryDeps;
   readonly probeInventory?: (options: {
     readonly binaryPath: string;
@@ -300,6 +308,7 @@ const handleExtensionUiRequest = async (options: {
 };
 
 export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter => {
+  const canUseConnectedApps = options.canUseConnectedApps ?? canPiUseConnectedApps;
   const credentialLock = options.credentialLock ?? makeCredentialLock();
   const rpcTimeoutMillis = options.rpcTimeoutMillis ?? 30_000;
   const promptTimeoutMillis = options.promptTimeoutMillis ?? defaultPromptTimeoutMillis;
@@ -478,7 +487,17 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
       }
     },
 
-    startRun: async (input: AdapterRunInput): Promise<AdapterRunHandle> => {
+    startRun: async (givenInput: AdapterRunInput): Promise<AdapterRunHandle> => {
+      let gateway: RunGateway | undefined;
+      const turnClock = makeTurnClock(promptTimeoutMillis);
+      const input: AdapterRunInput = {
+        ...givenInput,
+        emitter: withPlainGateway(
+          givenInput.emitter,
+          connectionGatewayServerName,
+          () => gateway?.token,
+        ),
+      };
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
@@ -627,6 +646,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
         await sendBestEffortAbort();
         transport?.close(reason);
         void docMcpServer?.close().catch(() => undefined);
+        void gateway?.close().catch(() => undefined);
         await terminateProc?.(graceMillis).catch(() => undefined);
       };
 
@@ -699,6 +719,18 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
           if (hasStudioTools(input)) {
             docMcpServer = await startStudioDocumentMcpHttpServer(input, cancelController.signal);
           }
+          if (
+            canUseConnectedApps &&
+            capability.version !== null &&
+            semver.gte(capability.version, piMinimumVersionForApps)
+          ) {
+            gateway = await startRunGateway(
+              input,
+              connectionGatewayServerName,
+              turnClock,
+              cancelController.signal,
+            );
+          }
 
           const extraEnv: Record<string, string | undefined> = {
             [zekePiGateNonceEnv]: materializedExt.gateNonce,
@@ -707,6 +739,9 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
                   [zekeStudioMcpUrlEnv]: docMcpServer.url,
                   [zekeStudioMcpTokenEnv]: docMcpServer.token,
                 }
+              : {}),
+            ...(gateway !== undefined
+              ? { [zekeGatewayUrlEnv]: gateway.url, [zekeGatewayTokenEnv]: gateway.token }
               : {}),
           };
 
@@ -969,7 +1004,6 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
             }
 
             // Wait for `agent_end` / `agent_settled`, transport close, abort, or prompt deadline.
-            let promptTimer: ReturnType<typeof setTimeout> | undefined;
             const turnOutcome = await Promise.race([
               turnEndedPromise,
               new Promise<"aborted">((resolve) => {
@@ -981,15 +1015,8 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
                   once: true,
                 });
               }),
-              new Promise<"timeout">((resolve) => {
-                promptTimer = setTimeout(() => resolve("timeout"), promptTimeoutMillis);
-                promptTimer.unref();
-              }),
-            ]).finally(() => {
-              if (promptTimer !== undefined) {
-                clearTimeout(promptTimer);
-              }
-            });
+              turnClock.start(),
+            ]).finally(turnClock.stop);
 
             if (turnOutcome === "aborted" || cancelController.signal.aborted) {
               emitAbortedTerminal("Pi stopped before completing the turn.");
@@ -1045,6 +1072,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
           }
           transport?.close("run_finished");
           await docMcpServer?.close().catch(() => undefined);
+          await gateway?.close().catch(() => undefined);
           await terminateProc?.(disposeGraceMillis).catch(() => undefined);
           await materializedExt?.cleanup();
           emitTerminalOnce({

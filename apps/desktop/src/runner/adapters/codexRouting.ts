@@ -23,7 +23,7 @@ import {
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import { codexLimitOf, makeCodexRateLimits } from "./agentLimits.ts";
-import type { CodexConnectionOffer } from "./codexConnectionGateway.ts";
+import type { CodexConnectionGateway } from "./codexConnectionGateway.ts";
 import { acceptMcpRequest } from "./codexMcpRequests.ts";
 import { tryHandleStudioToolRpcRequest } from "./documentOpsTools.ts";
 import {
@@ -71,8 +71,8 @@ export interface ActiveTurnController {
   readonly isUserCancelled: () => boolean;
   readonly fileChangePathsByItemId: Map<string, ReadonlyArray<string>>;
   readonly streamedAgentMessageIds: Set<string>;
-  /** What this turn's gateway to the person's connected apps offers, if it has one. */
-  readonly connections?: Pick<CodexConnectionOffer, "serverName" | "toolNames"> | undefined;
+  /** This turn's gateway to the person's connected apps, if it has one. */
+  readonly connections?: Pick<CodexConnectionGateway, "serverName" | "handle"> | undefined;
   hasUnkeyedAgentDelta: boolean;
   turnId: string | undefined;
   readonly settle: (result: TurnTerminalResult) => void;
@@ -307,7 +307,7 @@ const isAboutGatewayCall = (
     params.serverName === connections.serverName &&
     meta.codex_approval_kind === "mcp_tool_call" &&
     typeof meta.tool_name === "string" &&
-    connections.toolNames.has(meta.tool_name)
+    connections.handle.givenTools.has(meta.tool_name)
   );
 };
 

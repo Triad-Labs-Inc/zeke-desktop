@@ -52,6 +52,7 @@ import {
   sanitizeModelText,
 } from "./modelDiscovery.ts";
 import { extractShellCommandText, isTraversalOrAbsoluteGlobPattern } from "./toolCallText.ts";
+import type { RunGateway } from "./runGateway.ts";
 import type { StudioDocumentMcpHttpServerHandle } from "./studioDocumentMcpHttp.ts";
 
 /**
@@ -1008,6 +1009,15 @@ const isStudioToolPermission = (
   return permission.startsWith(prefix) && isStudioToolOf(input, permission.slice(prefix.length));
 };
 
+/**
+ * Whether a request is for a tool of this run's gateway, whichever session of the run asks:
+ * a sub-agent has one of its own. No other run on a shared server has a gateway of this name.
+ */
+export const namesOpenCodeGateway = (
+  { permission }: OpenCodePermissionRequestPayload,
+  gateway: Pick<RunGateway, "name"> | undefined,
+): boolean => gateway !== undefined && permission.startsWith(`${gateway.name}_`);
+
 const mapOpenCodeApprovalKind = (permission: string): StudioApprovalKind => {
   const lower = permission.toLowerCase();
   if (lower === "bash" || lower === "shell" || lower === "powershell") {
@@ -1037,13 +1047,22 @@ export const evaluateOpenCodePermissionRequest = async (options: {
   readonly signal: AbortSignal;
   readonly request: OpenCodePermissionRequestPayload;
   readonly studioMcpActive: boolean;
+  readonly gateway?: Pick<RunGateway, "name" | "givenTools"> | undefined;
 }): Promise<"once" | "reject"> => {
-  const { input, signal, request, studioMcpActive } = options;
+  const { input, signal, request, studioMcpActive, gateway } = options;
   if (signal.aborted || input.abortSignal.aborted) {
     return "reject";
   }
 
   if (isStudioToolPermission(input, request.permission, studioMcpActive)) {
+    return "once";
+  }
+  // Main asks the person about these itself.
+  if (
+    gateway !== undefined &&
+    namesOpenCodeGateway(request, gateway) &&
+    gateway.givenTools.has(request.permission.slice(gateway.name.length + 1))
+  ) {
     return "once";
   }
 

@@ -31,7 +31,6 @@ export interface CodexConnectionOffer {
   readonly bridge: AdapterConnectionToolsBridge;
   readonly tools: ConnectionCatalog["tools"];
   readonly serverName: string;
-  readonly toolNames: ReadonlySet<string>;
   readonly key: string;
 }
 
@@ -96,7 +95,6 @@ export const readCodexConnectionOffer = async (
     bridge,
     tools,
     serverName,
-    toolNames: new Set(tools.map(({ name }) => name)),
     key: keyOf(serverName, tools),
   };
 };

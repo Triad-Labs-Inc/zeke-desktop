@@ -27,6 +27,7 @@ import {
 import { extractAcpTargetPaths, pickAcpOptionId } from "./antigravityProtocol.ts";
 import { isStudioToolOf, withPlainServerName } from "./documentOpsTools.ts";
 import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
+import type { RunGateway } from "./runGateway.ts";
 import { extractShellCommandText, hasExecuteCommandInput } from "./toolCallText.ts";
 
 /**
@@ -41,6 +42,9 @@ import { extractShellCommandText, hasExecuteCommandInput } from "./toolCallText.
  *   the name THIS run registered that server under (never plain
  *   `studio_documents`, nor another run's) and one of the tools this run offers
  *   through it with zero filesystem/command targets.
+ * - Lets a call to the run's own connected apps' gateway through in every mode, as main
+ *   asks about those itself. It is held to the names alone: an app's tool may well take a
+ *   path or a command.
  * - Refuses direct edits targeting or enclosing `readOnlyRoots` across ALL
  *   permission modes (including `full_access`) whenever `agy` asks Studio.
  * - In `auto`, `agy` reviews its own actions and sends only what it wants a person to see.
@@ -52,6 +56,7 @@ import { extractShellCommandText, hasExecuteCommandInput } from "./toolCallText.
 export interface AcpPermissionContext {
   readonly studioMcpActive: boolean;
   readonly registeredMcpServerName: string | null;
+  readonly gateway?: Pick<RunGateway, "name" | "givenTools">;
 }
 
 type StudioToolBridges = Pick<AdapterRunInput, "documentOps" | "zekeTools">;
@@ -84,7 +89,7 @@ const readNonEmptyString = (value: unknown): string | null => {
 };
 
 /**
- * Parses a strictly server-qualified MCP tool identifier for `expectedServer`
+ * What follows `expectedServer` in a strictly server-qualified MCP tool identifier
  * (e.g., `mcp(<server>/studio_document_read)`, `<server>/studio_document_read`,
  * `mcp__<server>__studio_document_read`, `<server>:studio_document_read`,
  * `<server>.studio_document_read`, or, from `agy` 1.5.8 on,
@@ -93,8 +98,7 @@ const readNonEmptyString = (value: unknown): string | null => {
  * That last, flat form cannot show where the server's name ends, so another
  * server could spell the same name. `allowFlatName` says whether to take it.
  */
-const parseQualifiedStudioTool = (
-  input: StudioToolBridges,
+const parseQualifiedTool = (
   raw: string,
   expectedServer: string,
   allowFlatName: boolean,
@@ -120,15 +124,21 @@ const parseQualifiedStudioTool = (
       `${expectedServer}.`,
     ]) {
       if (candidate.startsWith(prefix)) {
-        const toolName = candidate.slice(prefix.length).trim();
-        if (isStudioToolOf(input, toolName)) {
-          return toolName;
-        }
-        return null;
+        return candidate.slice(prefix.length).trim();
       }
     }
   }
   return null;
+};
+
+const parseQualifiedStudioTool = (
+  input: StudioToolBridges,
+  raw: string,
+  expectedServer: string,
+  allowFlatName: boolean,
+): string | null => {
+  const toolName = parseQualifiedTool(raw, expectedServer, allowFlatName);
+  return toolName !== null && isStudioToolOf(input, toolName) ? toolName : null;
 };
 
 const extractStructuredMcpMetadata = (
@@ -208,9 +218,9 @@ const proxiedMcpInputKeys: ReadonlySet<string> = new Set(["ServerName", "ToolNam
  * `null` unless every field describes the same MCP call and nothing else.
  */
 const unwrapProxiedMcpCall = (
-  input: StudioToolBridges,
   params: Record<string, unknown>,
   expectedServer: string,
+  isTool: (name: string) => boolean,
 ): Record<string, unknown> | null => {
   const toolCall = isRecord(params.toolCall) ? params.toolCall : {};
   const titled = /^MCP Tool (\S+?)\??$/.exec(readNonEmptyString(toolCall.title) ?? "")?.[1];
@@ -223,7 +233,7 @@ const unwrapProxiedMcpCall = (
   if (
     rawInput.ServerName !== expectedServer ||
     rawInput.ToolName !== titled ||
-    !isStudioToolOf(input, titled) ||
+    !isTool(titled) ||
     !Object.keys(rawInput).every((key) => proxiedMcpInputKeys.has(key)) ||
     (name !== undefined && name !== "call_mcp_tool") ||
     (args !== undefined && !isDeepStrictEqual(args, rawInput))
@@ -259,7 +269,9 @@ export const isVerifiedStudioMcpCall = (
     return false;
   }
 
-  const params = unwrapProxiedMcpCall(input, rawParams, expectedServer);
+  const params = unwrapProxiedMcpCall(rawParams, expectedServer, (name) =>
+    isStudioToolOf(input, name),
+  );
   if (params === null) {
     return false;
   }
@@ -362,6 +374,47 @@ export const isVerifiedStudioMcpCall = (
   );
 };
 
+const isEmpty = (value: unknown): boolean =>
+  value === undefined || value === null || (Array.isArray(value) && value.length === 0);
+
+/** `agy` asks its own questions as permission requests, so allowing one would answer it. */
+const isAgentsQuestion = ({ toolCallId }: Record<string, unknown>): boolean =>
+  typeof toolCallId === "string" && toolCallId.startsWith("interaction_");
+
+/**
+ * Verifies that a request is a call to one of `tools` on this run's own gateway. Every name in
+ * it must say so, and one must name the server. That may be `mcp_<server>_<tool>`: see
+ * `newGatewayName` for why no other server can spell it.
+ */
+export const isVerifiedGatewayCall = (
+  rawParams: Record<string, unknown>,
+  server: string,
+  tools: ReadonlySet<string>,
+): boolean => {
+  const params = unwrapProxiedMcpCall(rawParams, server, (name) => tools.has(name));
+  if (params === null) return false;
+  const toolCall = isRecord(params.toolCall) ? params.toolCall : {};
+  const kind = readNonEmptyString(toolCall.kind)?.toLowerCase() ?? "other";
+  // A command's title is the model's own words, and so is a question's.
+  if (!allowedStudioDocMcpKinds.has(kind) || isAgentsQuestion(toolCall)) return false;
+  // A file tool's request carries these. `agy` sends a call to an MCP tool without them.
+  if ([toolCall.locations, toolCall.content].some((value) => !isEmpty(value))) return false;
+
+  const { serverNames, explicitNames } = extractStructuredMcpMetadata(params, toolCall);
+  const title = readNonEmptyString(toolCall.title);
+  const names = (title === null ? explicitNames : [...explicitNames, title]).map((given) => ({
+    given,
+    qualified: parseQualifiedTool(given, server, true),
+  }));
+  const named = new Set(names.map(({ given, qualified }) => qualified ?? given));
+  return (
+    serverNames.every((name) => name === server) &&
+    (serverNames.length > 0 || names.some(({ qualified }) => qualified !== null)) &&
+    named.size === 1 &&
+    Array.from(named).every((name) => tools.has(name))
+  );
+};
+
 const mapAcpApprovalKind = (toolKind: string, isFileWrite: boolean): StudioApprovalKind => {
   if (toolKind === "execute") {
     return "command";
@@ -443,6 +496,11 @@ export const handleAcpPermissionRequest = async (
     return allowResult();
   }
 
+  const { gateway } = context;
+  if (gateway !== undefined && isVerifiedGatewayCall(params, gateway.name, gateway.givenTools)) {
+    return allowResult();
+  }
+
   if (
     targetPaths.some((candidate) =>
       toolKind === "search"
@@ -521,9 +579,6 @@ export const handleAcpPermissionRequest = async (
         ? `Antigravity wants permission to ${title.toLowerCase()} (${primaryPath}).`
         : `Antigravity wants permission: ${title}.`;
 
-  // `agy` asks its own questions as permission requests, so allowing one would answer it.
-  const isQuestion =
-    typeof toolCall.toolCallId === "string" && toolCall.toolCallId.startsWith("interaction_");
   const mediated = await requestMediatedApproval({
     input,
     signal,
@@ -532,7 +587,7 @@ export const handleAcpPermissionRequest = async (
     plainSummary,
     technicalDetails: params,
     targetPath: primaryPath,
-    inFullAccess: isQuestion ? "ask" : "allow",
+    inFullAccess: isAgentsQuestion(toolCall) ? "ask" : "allow",
     ...(gitPath !== null
       ? gitFolderQuestion("Antigravity", gitPath, outsidePaths)
       : outsidePaths.length > 0

@@ -41,6 +41,7 @@ import {
   createOpenCodeStreamState,
   evaluateOpenCodePermissionRequest,
   handleOpenCodeSseEvent,
+  namesOpenCodeGateway,
   opencodeDiscoveryTimeoutMillis,
   opencodeMinimumVersion,
   type OpenCodeDiscoveredInventory,
@@ -57,7 +58,7 @@ import {
   startedByOpenCode,
 } from "./opencodeOwnSetup.ts";
 import {
-  attachOpenCode2DocumentMcp,
+  attachOpenCode2Mcp,
   buildOpenCode2Env,
   buildOpenCode2PermissionRuleset,
   consumeOpenCode2SseStream,
@@ -69,6 +70,7 @@ import {
   OpenCode2SilentStreamError,
   parseOpenCode2PermissionRequest,
   probeOpenCode2Inventory,
+  type RemoveOpenCode2Mcp,
   runOpenCode2Effect,
 } from "./opencodeV2Protocol.ts";
 import {
@@ -77,6 +79,15 @@ import {
   createOpenCode2ServerPool,
 } from "./opencodeV2Server.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
+import {
+  longestTimerMillis,
+  makeTurnClock,
+  newGatewayName,
+  type RunGateway,
+  startRunGateway,
+  tellAppsUnavailable,
+  withPlainGateway,
+} from "./runGateway.ts";
 import {
   startStudioDocumentMcpHttpServer,
   type StudioDocumentMcpHttpServerHandle,
@@ -839,7 +850,14 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       );
     },
 
-    startRun: async (input: AdapterRunInput): Promise<AdapterRunHandle> => {
+    startRun: async (givenInput: AdapterRunInput): Promise<AdapterRunHandle> => {
+      let gateway: RunGateway | undefined;
+      const gatewayName = newGatewayName();
+      const turnClock = makeTurnClock(promptTimeoutMillis);
+      const input: AdapterRunInput = {
+        ...givenInput,
+        emitter: withPlainGateway(givenInput.emitter, gatewayName, () => gateway?.token),
+      };
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
@@ -938,7 +956,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       let serverHandle: SpawnedOpenCodeServer | undefined;
       let borrowedV2Server: BorrowedOpenCode2Server | undefined;
       let v2McpSetupPromise: Promise<void> | undefined;
-      let detachV2DocumentMcp: (() => Promise<void>) | undefined;
+      const v2McpRemovals: Array<RemoveOpenCode2Mcp> = [];
       let v2ResourcesCleanupPromise: Promise<void> | undefined;
       let v2TurnReachedTerminalEvent = false;
       let activeSessionId: string | undefined;
@@ -1021,10 +1039,21 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
         return abortRequest;
       };
 
+      const closeMcpServers = async (): Promise<void> => {
+        await Promise.allSettled([docMcpServer?.close(), gateway?.close()]);
+      };
+
+      const goOnWithoutApps = async (): Promise<void> => {
+        const unreachable = gateway;
+        gateway = undefined;
+        tellAppsUnavailable(input, "OpenCode");
+        await unreachable?.close().catch(() => undefined);
+      };
+
       /**
        * Serialized, once-only teardown for OpenCode 2.x resources: waits for any
-       * in-flight Document MCP setup to settle BEFORE snapshotting `detachV2DocumentMcp`,
-       * then strictly detaches Document MCP BEFORE releasing the shared server borrow so
+       * in-flight MCP setup to settle, then strictly removes the run's MCP servers BEFORE
+       * releasing the shared server borrow so
        * a subsequent run in the same directory can never inherit a stale registration or
        * have its MCP deleted by a late `mcp.remove`.
        */
@@ -1033,27 +1062,25 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           return v2ResourcesCleanupPromise;
         }
         // If neither a server borrow nor MCP setup has started yet, close the local
-        // Document MCP HTTP server if present without caching an empty cleanup promise
+        // MCP HTTP servers if present without caching an empty cleanup promise
         // so `done`'s `finally` still releases any borrow that resolves later.
         if (
           borrowedV2Server === undefined &&
           v2McpSetupPromise === undefined &&
-          detachV2DocumentMcp === undefined
+          v2McpRemovals.length === 0
         ) {
-          return docMcpServer?.close().catch(() => undefined) ?? Promise.resolve();
+          return closeMcpServers();
         }
         v2ResourcesCleanupPromise = (async () => {
           const setupInFlight = v2McpSetupPromise;
           if (setupInFlight !== undefined) {
             await setupInFlight.catch(() => undefined);
           }
-          const detach = detachV2DocumentMcp;
-          detachV2DocumentMcp = undefined;
           const borrowed = borrowedV2Server;
           borrowedV2Server = undefined;
-          await detach?.().catch(() => undefined);
-          await docMcpServer?.close().catch(() => undefined);
-          await borrowed?.release().catch(() => undefined);
+          const removed = await Promise.all(v2McpRemovals.map((remove) => remove()));
+          await closeMcpServers();
+          await borrowed?.release({ isClean: !removed.includes(false) }).catch(() => undefined);
         })();
         return v2ResourcesCleanupPromise;
       };
@@ -1066,7 +1093,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
         if (runGeneration === "v2") {
           await cleanupV2Resources();
         } else {
-          void docMcpServer?.close().catch(() => undefined);
+          void closeMcpServers();
           await serverHandle?.terminate(graceMillis).catch(() => undefined);
         }
       };
@@ -1140,6 +1167,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           if (hasStudioTools(input)) {
             docMcpServer = await startStudioDocumentMcpHttpServer(input, cancelController.signal);
           }
+          gateway = await startRunGateway(input, gatewayName, turnClock, cancelController.signal);
 
           const parsedModel = parseOpenCodeModelSlug(input.target.model);
           const modelSlug =
@@ -1169,7 +1197,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               configDir: opencodeConfigDir,
               credentialGeneration: runCredentialGeneration,
               workDir: input.workDir,
-              needsDocumentMcp: studioMcpActive,
+              needsOwnMcp: studioMcpActive || gateway !== undefined,
               processHost: input.processHost,
               signal: cancelController.signal,
               requestTimeoutMillis,
@@ -1181,17 +1209,36 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               return;
             }
 
-            if (studioMcpActive && docMcpServer !== undefined) {
-              const activeDocMcpServer = docMcpServer;
-              const setupPromise = attachOpenCode2DocumentMcp({
+            if (docMcpServer !== undefined || gateway !== undefined) {
+              const attach = {
                 client: v2Server.client,
                 directory: path.resolve(input.workDir),
-                docMcpServer: activeDocMcpServer,
+                onAdding: (remove: RemoveOpenCode2Mcp) => {
+                  v2McpRemovals.push(remove);
+                },
                 signal: cancelController.signal,
                 timeoutMillis: requestTimeoutMillis,
-              }).then((remove) => {
-                detachV2DocumentMcp = remove;
-              });
+              };
+              const setupPromise = (async () => {
+                if (docMcpServer !== undefined) {
+                  await attachOpenCode2Mcp({
+                    ...attach,
+                    server: docMcpServer.mcpServerConfig,
+                    label: "Studio Document MCP",
+                  });
+                }
+                if (gateway !== undefined) {
+                  await attachOpenCode2Mcp({
+                    ...attach,
+                    server: gateway.mcpServerConfig,
+                    label: "connected apps",
+                    executionTimeoutMillis: longestTimerMillis,
+                  }).catch(async (error: unknown) => {
+                    if (cancelController.signal.aborted) throw error;
+                    await goOnWithoutApps();
+                  });
+                }
+              })();
               v2McpSetupPromise = setupPromise;
               try {
                 await setupPromise;
@@ -1366,7 +1413,8 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                   const permReq = parseOpenCode2PermissionRequest(event.data);
                   if (
                     permReq !== null &&
-                    permReq.sessionID === boundSessionId &&
+                    (permReq.sessionID === boundSessionId ||
+                      namesOpenCodeGateway(permReq, gateway)) &&
                     !handledPermissions.has(permReq.id)
                   ) {
                     handledPermissions.add(permReq.id);
@@ -1376,6 +1424,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                         signal: cancelController.signal,
                         request: permReq,
                         studioMcpActive,
+                        gateway,
                       }).catch((): "reject" => "reject");
                       // Passing a message on reject lets OpenCode recover instead of
                       // aborting the entire turn.
@@ -1389,7 +1438,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                       const sendReply = () =>
                         runOpenCode2Effect(
                           v2Server.client.permission.reply({
-                            sessionID: boundSessionId,
+                            sessionID: decodeV2SessionId(permReq.sessionID),
                             requestID: parsedPermId.value,
                             decision,
                             ...(decision === "reject"
@@ -1483,7 +1532,6 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               { signal: cancelController.signal, timeoutMillis: requestTimeoutMillis },
             );
 
-            let promptTimer: ReturnType<typeof setTimeout> | undefined;
             const outcome = await Promise.race([
               turnOutcomePromise,
               new Promise<"aborted">((resolve) => {
@@ -1495,15 +1543,8 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                   once: true,
                 });
               }),
-              new Promise<"timeout">((resolve) => {
-                promptTimer = setTimeout(() => resolve("timeout"), promptTimeoutMillis);
-                promptTimer.unref();
-              }),
-            ]).finally(() => {
-              if (promptTimer !== undefined) {
-                clearTimeout(promptTimer);
-              }
-            });
+              turnClock.start(),
+            ]).finally(turnClock.stop);
 
             if (outcome === "aborted" || cancelController.signal.aborted) {
               emitAbortedTerminal("OpenCode stopped before completing the turn.");
@@ -1642,6 +1683,41 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             }
           }
 
+          // Not in the config above: that is in OpenCode's environment, which the commands it
+          // runs inherit, token and all.
+          if (gateway !== undefined) {
+            const { name, url, token } = gateway;
+            const attached = await fetchOpenCodeJson({
+              baseUrl: serverHandle.baseUrl,
+              pathname: "/mcp",
+              method: "POST",
+              password: serverHandle.password,
+              directory: input.workDir,
+              body: {
+                name,
+                config: {
+                  type: "remote",
+                  url,
+                  headers: { Authorization: `Bearer ${token}` },
+                  oauth: false,
+                  enabled: true,
+                  timeout: longestTimerMillis,
+                },
+              },
+              signal: cancelController.signal,
+              timeoutMillis: requestTimeoutMillis,
+            }).catch(() => null);
+            if (cancelController.signal.aborted) {
+              emitAbortedTerminal("OpenCode stopped before the turn could start.");
+              return;
+            }
+            const status =
+              attached?.ok === true && isRecord(attached.data) ? attached.data[name] : undefined;
+            if (!isRecord(status) || status.status !== "connected") {
+              await goOnWithoutApps();
+            }
+          }
+
           // Open or resume OpenCode 1.x session.
           let sessionId: string | undefined;
           let fellBackToFreshSession = false;
@@ -1767,7 +1843,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                 const permReq = parseOpenCodePermissionRequest(event.properties);
                 if (
                   permReq !== null &&
-                  permReq.sessionID === sessionId &&
+                  (permReq.sessionID === sessionId || namesOpenCodeGateway(permReq, gateway)) &&
                   !handledPermissions.has(permReq.id)
                 ) {
                   handledPermissions.add(permReq.id);
@@ -1779,6 +1855,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                         signal: cancelController.signal,
                         request: permReq,
                         studioMcpActive: docMcpServer !== undefined,
+                        gateway,
                       }).catch((): "reject" => "reject");
                       const sendReply = () =>
                         fetchOpenCodeJson({
@@ -1879,7 +1956,6 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             throw new Error(`OpenCode prompt submission failed (${promptResp.status}).`);
           }
 
-          let promptTimer: ReturnType<typeof setTimeout> | undefined;
           const outcome = await Promise.race([
             turnOutcomePromise,
             new Promise<"aborted">((resolve) => {
@@ -1891,15 +1967,8 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                 once: true,
               });
             }),
-            new Promise<"timeout">((resolve) => {
-              promptTimer = setTimeout(() => resolve("timeout"), promptTimeoutMillis);
-              promptTimer.unref();
-            }),
-          ]).finally(() => {
-            if (promptTimer !== undefined) {
-              clearTimeout(promptTimer);
-            }
-          });
+            turnClock.start(),
+          ]).finally(turnClock.stop);
 
           if (outcome === "aborted" || cancelController.signal.aborted) {
             emitAbortedTerminal("OpenCode stopped before completing the turn.");
@@ -1964,7 +2033,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             if (!turnCompleted) {
               await sendBestEffortAbort();
             }
-            await docMcpServer?.close().catch(() => undefined);
+            await closeMcpServers();
             await serverHandle?.terminate(disposeGraceMillis).catch(() => undefined);
             await withoutOwnSetup?.cleanup();
           }

@@ -1215,7 +1215,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             isUserCancelled: isCancelled,
             fileChangePathsByItemId: new Map(),
             streamedAgentMessageIds: new Set(),
-            connections: offer,
+            connections: connectionGateway,
             hasUnkeyedAgentDelta: false,
             turnId: undefined,
             settled: false,
