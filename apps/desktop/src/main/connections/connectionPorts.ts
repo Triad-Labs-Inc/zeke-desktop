@@ -31,6 +31,8 @@ export interface ConnectedApp {
    */
   readonly signInId: string | null;
   readonly status: ConnectionStatus;
+  /** As Settings shows it, which also says that it did not answer last time. No call goes by it. */
+  readonly seenStatus: ConnectionStatus;
   /** The workspaces it may be used in. */
   readonly workspaceIds: ReadonlyArray<string>;
   readonly rules: ConnectionRules;

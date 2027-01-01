@@ -2,6 +2,7 @@ import { GlobeIcon } from "lucide-react";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { DirectoryApp } from "../../../connectionDirectory.ts";
 import type { ConnectionSummary } from "../../../connectionsIpc.ts";
+import { forgetWantedConnectionPage, wantedConnectionPage } from "../../lib/connectionsPlace.ts";
 import type { ConnectionsController, ConnectionsScope } from "../../lib/useConnections.ts";
 import { useOnline } from "../../lib/useOnline.ts";
 import type { LateRefusal } from "../../lib/useLateRefusal.ts";
@@ -58,7 +59,11 @@ export default function ConnectionsSettings({
     setTab(next);
     setQuery("");
   };
-  const [page, setPage] = useState<Page | null>(null);
+  const [page, setPage] = useState<Page | null>(() => {
+    const connectionId = wantedConnectionPage(scope);
+    return connectionId === null ? null : { kind: "connection", connectionId };
+  });
+  useEffect(forgetWantedConnectionPage, []);
   const [subject, setSubject] = useState<ConnectSubject | null>(null);
   const [news, setNews] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);

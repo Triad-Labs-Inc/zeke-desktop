@@ -7,13 +7,14 @@ import { newChatDraftKey, type StudioStoreState } from "./studioStoreTypes.ts";
 /** Starts a new thread as the sidebar's button does, ready to type. */
 export const studioNewThreadShortcut = "mod+n";
 
+export const studioMessageBox = () =>
+  document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Studio"]');
+
 /** Puts the caret at the end of Studio's message box, where there is one. */
 export const focusStudioMessageBox = () => {
   // The message box is in the page on the next frame.
   requestAnimationFrame(() => {
-    const box = document.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Message Studio"]',
-    );
+    const box = studioMessageBox();
     if (box !== null) {
       box.focus();
       box.setSelectionRange(box.value.length, box.value.length);

@@ -34,6 +34,8 @@ export interface ConnectionActivityCursor {
 export interface ListConnectionActivityOptions {
   /** Every connection's when missing. */
   readonly connectionId?: string;
+  /** Only one thread's. */
+  readonly chatId?: string;
   /** The last entry of the page before. */
   readonly before?: ConnectionActivityCursor;
   readonly limit: number;
@@ -125,6 +127,10 @@ export const makeConnectionOps = (args: {
      WHERE activity_id = ? AND finished_at IS NULL`);
   const listAllActivityStmt = db.prepare(pageSql(""));
   const listActivityStmt = db.prepare(pageSql("connection_id = ? AND"));
+  const listChatActivityStmt = db.prepare(pageSql("chat_id = ? AND"));
+  const listChatConnectionActivityStmt = db.prepare(
+    pageSql("chat_id = ? AND connection_id = ? AND"),
+  );
   const pruneActivityStmt = db.prepare("DELETE FROM connection_activity WHERE started_at < ?");
   const deleteActivityStmt = db.prepare("DELETE FROM connection_activity WHERE connection_id = ?");
   const listConnectionIdsStmt = db.prepare(
@@ -335,7 +341,7 @@ export const makeConnectionOps = (args: {
         readonly next: ConnectionActivityCursor | null;
       } =>
         runOp("list_connection_activity", () => {
-          const { connectionId, before } = options;
+          const { chatId, connectionId, before } = options;
           if (!Number.isInteger(options.limit) || options.limit < 1) {
             invalid("connection_activity", "limit");
           }
@@ -351,9 +357,13 @@ export const makeConnectionOps = (args: {
             limit + 1,
           ] as const;
           const rows =
-            connectionId === undefined
-              ? listAllActivityStmt.all(...page)
-              : listActivityStmt.all(connectionId, ...page);
+            chatId === undefined
+              ? connectionId === undefined
+                ? listAllActivityStmt.all(...page)
+                : listActivityStmt.all(connectionId, ...page)
+              : connectionId === undefined
+                ? listChatActivityStmt.all(chatId, ...page)
+                : listChatConnectionActivityStmt.all(chatId, connectionId, ...page);
           const entries = rows.slice(0, limit).map(decode);
           const last = entries.at(-1);
           return {

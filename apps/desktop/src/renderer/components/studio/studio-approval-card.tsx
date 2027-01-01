@@ -2,6 +2,7 @@ import type { StudioApproval, StudioApprovalDecision, StudioRun } from "@zeke/sh
 import { ChevronRightIcon, RotateCcwIcon, ShieldAlertIcon } from "lucide-react";
 import { useState } from "react";
 import type { StudioRecoverMode } from "../../../studioIpc.ts";
+import { withHiddenShown } from "../../lib/shownText.ts";
 import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
@@ -51,11 +52,13 @@ export function StudioApprovalCard({
     runId: string,
     approvalId: string,
     decision: StudioApprovalDecision,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  // An app's name and its tool's, which both come from its server, when connections are off.
+  const title = withHiddenShown(approval.title);
   const isSettled = useStudioStore((s) => isStudioThreadSettled(s, approval.chatId));
   const isPending = approval.status === "pending" && !isSettled;
   const hasTechnicalDetails =
@@ -72,7 +75,7 @@ export function StudioApprovalCard({
 
   return (
     <section
-      aria-label={`Approval: ${approval.title}`}
+      aria-label={`Approval: ${title}`}
       className={cn(
         "flex flex-col gap-3 px-4 py-3.5 @max-2xs:px-3",
         isPending ? studioStrongCardClass : studioCardClass,
@@ -85,8 +88,10 @@ export function StudioApprovalCard({
             className="mt-0.5 size-4 shrink-0 text-muted-foreground"
           />
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <h2 className={cn("wrap-anywhere", studioCardTitleClass)}>{approval.title}</h2>
-            <p className={cn("wrap-anywhere", studioCardDetailClass)}>{approval.plainSummary}</p>
+            <h2 className={cn("wrap-anywhere", studioCardTitleClass)}>{title}</h2>
+            <p className={cn("wrap-anywhere", studioCardDetailClass)}>
+              {withHiddenShown(approval.plainSummary)}
+            </p>
             {approval.targetPath !== null ? (
               <p className="font-mono text-xs break-all text-muted-foreground">
                 {approval.targetPath}
@@ -141,7 +146,7 @@ export function StudioApprovalCard({
           </CollapsibleTrigger>
           <CollapsiblePanel>
             <pre className="max-h-48 overflow-auto rounded-lg bg-card-fill p-3 font-mono text-xs text-muted-foreground">
-              {JSON.stringify(approval.technicalDetails, null, 2)}
+              {withHiddenShown(JSON.stringify(approval.technicalDetails, null, 2))}
             </pre>
           </CollapsiblePanel>
         </Collapsible>

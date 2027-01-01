@@ -6,10 +6,10 @@ import {
   useAccounts,
 } from "../lib/useAccounts.ts";
 import { useConnectedAgents } from "../lib/useConnectedAgents.ts";
-import { useConnections } from "../lib/useConnections.ts";
+import { ConnectionsContext, useConnections } from "../lib/useConnections.ts";
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
-import { useLateRefusal } from "../lib/useLateRefusal.ts";
+import { LateRefusalContext, useLateRefusal } from "../lib/useLateRefusal.ts";
 import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
 import { useDocs } from "../lib/useDocs.ts";
 import { useStudioSync } from "../lib/studioStore.ts";
@@ -437,26 +437,30 @@ export function AppShell() {
                       <ComposerChoicesContext value={composerChoices}>
                         <SlackInviteContext value={inviteFromSlack}>
                           <OpenSettingsContext value={settings.open}>
-                            <DocsSidebarOverlayContext value={docsOverlay}>
-                              <MainArea
-                                accounts={accounts}
-                                workspaces={workspaces}
-                                members={members}
-                                channels={channels}
-                                messages={messages}
-                                live={live}
-                                unread={unread}
-                                inbox={inbox}
-                                savedItems={savedItems}
-                                docs={docs}
-                                pages={pages}
-                                slack={slack}
-                                coveredBySettings={settingsOpen}
-                                openSlackSettings={openSlackSettings}
-                                openNotificationSettings={openNotificationSettings}
-                                notices={notices}
-                              />
-                            </DocsSidebarOverlayContext>
+                            <ConnectionsContext value={connections}>
+                              <LateRefusalContext value={lateRefusal}>
+                                <DocsSidebarOverlayContext value={docsOverlay}>
+                                  <MainArea
+                                    accounts={accounts}
+                                    workspaces={workspaces}
+                                    members={members}
+                                    channels={channels}
+                                    messages={messages}
+                                    live={live}
+                                    unread={unread}
+                                    inbox={inbox}
+                                    savedItems={savedItems}
+                                    docs={docs}
+                                    pages={pages}
+                                    slack={slack}
+                                    coveredBySettings={settingsOpen}
+                                    openSlackSettings={openSlackSettings}
+                                    openNotificationSettings={openNotificationSettings}
+                                    notices={notices}
+                                  />
+                                </DocsSidebarOverlayContext>
+                              </LateRefusalContext>
+                            </ConnectionsContext>
                           </OpenSettingsContext>
                         </SlackInviteContext>
                       </ComposerChoicesContext>

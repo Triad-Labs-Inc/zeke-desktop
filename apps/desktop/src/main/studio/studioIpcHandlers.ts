@@ -1,5 +1,6 @@
 import {
   AccountId,
+  ConnectionId,
   isSafeModelOptionToken,
   runnerModelOptionLimits,
   type RunnerProviderCapability,
@@ -64,6 +65,7 @@ import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
 import { downloadFormats } from "../../downloadFormats.ts";
 import { Effect, Option, Schema } from "effect";
 import {
+  type StudioAllowedConnectionTool,
   type StudioAnswer,
   type StudioAnswerQuestionResult,
   type StudioCreateRepositoryResult,
@@ -103,6 +105,7 @@ import {
   type StudioSaveLibraryFileCopyResult,
   type StudioSnapshot,
   type StudioStartNewChatWithFileResult,
+  type StudioThreadConnections,
 } from "../../studioIpc.ts";
 import { Studio } from "./Studio.ts";
 import { ExpectedScope, SafeStudioFileId } from "./studioCallParts.ts";
@@ -522,6 +525,43 @@ const decodeDecideApproval = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeThreadConnections = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: Schema.NullOr(SafeStudioChatId),
+    projectId: Schema.NullOr(SafeStudioProjectId),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeSetThreadConnection = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    connectionId: ConnectionId,
+    isOn: Schema.Boolean,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeAddConnectionToProject = Schema.decodeUnknownOption(
+  Schema.Struct({
+    projectId: SafeStudioProjectId,
+    connectionId: ConnectionId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeAllowConnectionTool = Schema.decodeUnknownOption(
+  Schema.Struct({
+    runId: StudioRunId,
+    approvalId: StudioApprovalId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeLetFullAccessUseApps = Schema.decodeUnknownOption(
+  Schema.Struct({ expectedScope: Schema.optionalKey(ExpectedScope) }),
+);
+
 const decodeRecoverRun = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
@@ -884,6 +924,21 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.decideStudioApproval]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioApproval>>;
+  readonly [StudioIpcChannel.getStudioThreadConnections]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioThreadConnections>>;
+  readonly [StudioIpcChannel.setStudioThreadConnection]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioThreadConnections | null>>;
+  readonly [StudioIpcChannel.addStudioConnectionToProject]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly added: true }>>;
+  readonly [StudioIpcChannel.allowStudioConnectionTool]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioAllowedConnectionTool>>;
+  readonly [StudioIpcChannel.letStudioFullAccessUseApps]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioSettings>>;
   readonly [StudioIpcChannel.answerStudioQuestion]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioAnswerQuestionResult>>;
@@ -1223,6 +1278,36 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeDecideApproval,
       "approval decision",
       (req) => studio.decideApproval(req),
+    ),
+
+    [StudioIpcChannel.getStudioThreadConnections]: onValid(
+      decodeThreadConnections,
+      "thread",
+      (req) => studio.getThreadConnections(req),
+    ),
+
+    [StudioIpcChannel.setStudioThreadConnection]: onValid(
+      decodeSetThreadConnection,
+      "app choice",
+      (req) => studio.setThreadConnection(req),
+    ),
+
+    [StudioIpcChannel.addStudioConnectionToProject]: onValid(
+      decodeAddConnectionToProject,
+      "project choice",
+      (req) => studio.addConnectionToProject(req),
+    ),
+
+    [StudioIpcChannel.allowStudioConnectionTool]: onValid(
+      decodeAllowConnectionTool,
+      "approval decision",
+      (req) => studio.allowConnectionToolForThread(req),
+    ),
+
+    [StudioIpcChannel.letStudioFullAccessUseApps]: onValid(
+      decodeLetFullAccessUseApps,
+      "consent",
+      (req) => studio.letFullAccessUseApps(req),
     ),
 
     [StudioIpcChannel.recoverStudioRun]: onValid(decodeRecoverRun, "recover run request", (req) =>

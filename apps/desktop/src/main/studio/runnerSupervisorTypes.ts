@@ -68,8 +68,11 @@ export interface MainQuestion {
   readonly technicalDetails: Readonly<Record<string, unknown>>;
 }
 
-/** `ended` when the question closed without an answer, as when the run stopped. */
-export type MainQuestionAnswer = StudioApprovalDecision | "ended";
+/**
+ * `ended` when the question closed without an answer, as when the run stopped. `let_go` when it was
+ * approved for another reason than the person's yes to this very question.
+ */
+export type MainQuestionAnswer = StudioApprovalDecision | "let_go" | "ended";
 
 export interface ConnectionCaller extends VerifiedRunCaller {
   /** The run was started to read only. */
@@ -93,6 +96,11 @@ export interface ConnectionCallHandler {
     args: unknown,
   ) => Effect.Effect<ConnectionToolResponse>;
   readonly runEnded: (runId: string) => void;
+  /** Why a question that closes without an answer could no longer be answered, to keep with it. */
+  readonly whyClosed?: (
+    scope: StudioScope,
+    approval: StudioApproval,
+  ) => Effect.Effect<string | null>;
 }
 
 export interface RunnerProcessHandle {
@@ -188,6 +196,8 @@ export interface RunnerSupervisorService {
       readonly approvalId: string;
       readonly decision: StudioApprovalDecision;
       readonly decisionNote?: string | null;
+      /** Of an approval of main's own question: nobody said yes to it, and its call hears that. */
+      readonly isLetGo?: boolean;
     },
   ) => Effect.Effect<StudioApproval, StudioStoreError>;
   readonly probeCapabilities: (

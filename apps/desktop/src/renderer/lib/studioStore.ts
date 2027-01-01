@@ -22,6 +22,7 @@ import type {
   StudioStopThreadResult,
   StudioZekeApi,
 } from "../../studioIpc.ts";
+import { withHiddenShown } from "./shownText.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import { createStudioCodebaseActions } from "./studioCodebaseActions.ts";
 import { createStudioOrganizeActions } from "./studioOrganizeActions.ts";
@@ -100,6 +101,57 @@ const taskOverText = "That task had already ended. Nothing that came after it wa
 const talkChangedText =
   "These threads changed just now, so nothing was decided. Check and press again.";
 
+interface EndedAppChoice {
+  /** How many had ended by then. */
+  readonly count: number;
+  readonly notSaved: string | null;
+}
+
+/** The choices of connected apps that main saves, or has answered, in one opening of a workspace. */
+interface AppChoices {
+  /** By thread and app, only the newest: main answers in the order it is asked. */
+  readonly underWay: Map<string, Map<string, Promise<unknown>>>;
+  /** What became of the last one of each app. */
+  readonly ended: Map<string, Map<string, EndedAppChoice>>;
+  endedCount: number;
+}
+
+const noAppChoices = (): AppChoices => ({
+  underWay: new Map(),
+  ended: new Map(),
+  endedCount: 0,
+});
+
+const choiceNotSaved: StudioAnswer<never> = {
+  ok: false,
+  error: "internal_error",
+  message: "Zeke couldn’t save this. Try again.",
+};
+
+/**
+ * Why the agent would work with other apps than the person chose, or `null`. One that is gone
+ * can't be turned off, and the agent can't have it either.
+ */
+const whyNotAsChosen = (saved: StudioAnswer<unknown>, isOn: boolean): string | null =>
+  !saved.ok && (isOn || saved.error !== "not_found") ? withHiddenShown(saved.message) : null;
+
+/** Waits until the thread has no choice under way, then says why one failed after `since`. */
+const whyNotSaved = async (
+  { underWay, ended }: AppChoices,
+  chatId: string,
+  since: number,
+): Promise<string | null> => {
+  let saving = underWay.get(chatId);
+  while (saving !== undefined) {
+    await Promise.all(saving.values());
+    saving = underWay.get(chatId);
+  }
+  for (const { count, notSaved } of ended.get(chatId)?.values() ?? []) {
+    if (count > since && notSaved !== null) return notSaved;
+  }
+  return null;
+};
+
 const defaultApiProvider: StudioWindowApiProvider = () =>
   typeof window !== "undefined" ? window.zeke : undefined;
 
@@ -117,6 +169,7 @@ export const createStudioStore = (
   getApi: StudioWindowApiProvider = defaultApiProvider,
 ): StoreApi<StudioStoreSlice> => {
   let sendInFlight = false;
+  let appChoices = noAppChoices();
   let lastReportedVisibleChat: string | null | undefined = undefined;
   let lastReportedScope: StudioScope | null = null;
   const setupAttempts = new Map<StudioProvider, number>();
@@ -261,6 +314,8 @@ export const createStudioStore = (
       previewAndSearch.resetTrackers();
       codebaseActions.resetTrackers();
       sendInFlight = false;
+      // What main never answered in the workspace before must not hold a message here.
+      appChoices = noAppChoices();
       lastReportedVisibleChat = undefined;
       lastReportedScope = null;
       capabilitiesRequestSeq += 1;
@@ -1207,6 +1262,8 @@ export const createStudioStore = (
         };
 
         sendInFlight = true;
+        const choices = appChoices;
+        const choicesEnded = choices.endedCount;
         // Optimistically clear ONLY the submitted draft and attachments right away so
         // anything added while `createStudioChat`/`startStudioRun` is pending is kept.
         const lastModels = rememberModel(target.provider, target.model);
@@ -1293,6 +1350,15 @@ export const createStudioStore = (
                   ...(fromMessageBox ? { [sourceDraftKey]: "" } : {}),
                   ...(typedWhileCreating.length > 0 ? { [nextChatId]: typedWhileCreating } : {}),
                 },
+                ...(fromMessageBox && sourceDraftKey in prev.appChoicesByDraft
+                  ? {
+                      appChoicesByDraft: {
+                        ...prev.appChoicesByDraft,
+                        [sourceDraftKey]: {},
+                        [nextChatId]: prev.appChoicesByDraft[sourceDraftKey] ?? {},
+                      },
+                    }
+                  : {}),
                 ...(attachedWhileCreating.length > 0
                   ? {
                       pendingAttachmentsByChat: {
@@ -1314,6 +1380,42 @@ export const createStudioStore = (
             }
           }
 
+          // Each time round, as another app may be switched while one is waited for.
+          const sentChoices = new Set<string>();
+          while (true) {
+            const notSaved = await whyNotSaved(choices, activeChatId, choicesEnded);
+            if (get().scopeGeneration !== gen) {
+              return false;
+            }
+            if (notSaved !== null) {
+              restoreSubmittedDraft(activeChatId);
+              set({ sending: false, actionError: notSaved });
+              return false;
+            }
+            const next = Object.entries(get().appChoicesByDraft[activeChatId] ?? {}).find(
+              ([connectionId]) => !sentChoices.has(connectionId),
+            );
+            if (next === undefined) break;
+            const [connectionId, isOn] = next;
+            sentChoices.add(connectionId);
+            const saved = await api.setStudioThreadConnection({
+              chatId: activeChatId,
+              connectionId,
+              isOn,
+              expectedScope,
+            });
+            if (get().scopeGeneration !== gen) {
+              return false;
+            }
+            const notTaken = whyNotAsChosen(saved, isOn);
+            if (notTaken !== null) {
+              // Main may never take it, and the next try must not fail for it again.
+              if (isOn) actions.forgetAppChoice(activeChatId, connectionId);
+              restoreSubmittedDraft(activeChatId);
+              set({ sending: false, actionError: notTaken });
+              return false;
+            }
+          }
           const answer = await api.startStudioRun({
             chatId: activeChatId,
             clientRequestId: makeClientRequestId(),
@@ -1331,6 +1433,11 @@ export const createStudioStore = (
             return false;
           }
           set({ sending: false, actionError: null });
+          // Until the task runs, these say what is on: the thread may have been read before them.
+          if (activeChatId in get().appChoicesByDraft) {
+            const { [activeChatId]: _saved, ...appChoicesByDraft } = get().appChoicesByDraft;
+            set({ appChoicesByDraft });
+          }
           return true;
         } catch {
           if (get().scopeGeneration === gen) {
@@ -1391,6 +1498,9 @@ export const createStudioStore = (
           state.selectedPermissionMode,
           state.capabilities,
         );
+        // Noted now, as one could fail while the preview is made, before the message is on its way.
+        const choices = appChoices;
+        const choicesEnded = choices.endedCount;
         set({ loadingHandoffPreview: true, actionError: null });
         try {
           const answer = await api.previewStudioHandoff({
@@ -1399,6 +1509,7 @@ export const createStudioStore = (
             prompt,
             expectedScope,
           });
+          const notSaved = await whyNotSaved(choices, chatId, choicesEnded);
           const latest = get();
           if (
             handoffPreviewSeq !== reqSeq ||
@@ -1413,6 +1524,10 @@ export const createStudioStore = (
           }
           if (!answer.ok) {
             set({ loadingHandoffPreview: false, actionError: answer.message });
+            return false;
+          }
+          if (notSaved !== null) {
+            set({ loadingHandoffPreview: false, actionError: notSaved });
             return false;
           }
           if (!answer.data.required) {
@@ -1519,11 +1634,84 @@ export const createStudioStore = (
       },
 
       decideApproval: async (runId, approvalId, decision) => {
+        let isSaved = false;
         await runScopedAction({
           fallbackError: "Could not record approval decision.",
           run: (api, scope) =>
             api.decideStudioApproval({ runId, approvalId, decision, expectedScope: scope }),
+          onSuccess: () => {
+            isSaved = true;
+          },
         });
+        return isSaved;
+      },
+
+      chooseAppForDraft: (draftKey, connectionId, isOn) => {
+        set((prev) => ({
+          appChoicesByDraft: {
+            ...prev.appChoicesByDraft,
+            [draftKey]: { ...prev.appChoicesByDraft[draftKey], [connectionId]: isOn },
+          },
+        }));
+      },
+
+      saveAppChoice: async (request) => {
+        const { chatId, connectionId, isOn } = request;
+        const api = getApi();
+        if (api === undefined) return choiceNotSaved;
+        const choices = appChoices;
+        const inThread = choices.underWay.get(chatId) ?? new Map<string, Promise<unknown>>();
+        const saving = api.setStudioThreadConnection(request).catch(() => choiceNotSaved);
+        choices.underWay.set(chatId, inThread.set(connectionId, saving));
+        const answer = await saving;
+        // One from before the first message, which would hide what main has now.
+        if (answer.ok && choices === appChoices) actions.forgetAppChoice(chatId, connectionId);
+        if (inThread.get(connectionId) === saving) {
+          inThread.delete(connectionId);
+          if (inThread.size === 0) choices.underWay.delete(chatId);
+          choices.endedCount += 1;
+          const ended = choices.ended.get(chatId) ?? new Map<string, EndedAppChoice>();
+          ended.set(connectionId, {
+            count: choices.endedCount,
+            notSaved: whyNotAsChosen(answer, isOn),
+          });
+          choices.ended.set(chatId, ended);
+        }
+        return answer;
+      },
+
+      forgetAppChoice: (draftKey, connectionId) => {
+        const { appChoicesByDraft } = get();
+        const choices = appChoicesByDraft[draftKey];
+        if (choices === undefined || !(connectionId in choices)) return;
+        const { [connectionId]: _forgotten, ...others } = choices;
+        set({ appChoicesByDraft: { ...appChoicesByDraft, [draftKey]: others } });
+      },
+
+      allowAppTool: async (runId, approvalId) => {
+        let isSaved: boolean | null = null;
+        await runScopedAction({
+          fallbackError: "Could not record approval decision.",
+          run: (api, scope) =>
+            api.allowStudioConnectionTool({ runId, approvalId, expectedScope: scope }),
+          onSuccess: ({ isAllowedForThread }) => {
+            isSaved = isAllowedForThread;
+          },
+        });
+        return isSaved;
+      },
+
+      letFullAccessUseApps: async () => {
+        let isSaved = false;
+        await runScopedAction({
+          fallbackError: "Could not save that. Try again.",
+          run: (api, scope) => api.letStudioFullAccessUseApps({ expectedScope: scope }),
+          onSuccess: (studioSettings) => {
+            isSaved = true;
+            set({ studioSettings });
+          },
+        });
+        return isSaved;
       },
 
       tryHeldRunNow: async (runId) => {

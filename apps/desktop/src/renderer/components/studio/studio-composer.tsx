@@ -23,6 +23,7 @@ import { MentionButton } from "../mention-picker.tsx";
 import { Button } from "../ui/button.tsx";
 import { Textarea } from "../ui/textarea.tsx";
 import { TriggerMenu, TriggerMenuInput } from "../ui/trigger-menu.tsx";
+import { StudioAppPicker } from "./studio-app-picker.tsx";
 import { studioCardClass } from "./studio-card.tsx";
 import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
 import { StudioThreadPlace } from "./studio-codebase-picker.tsx";
@@ -452,6 +453,7 @@ export const StudioComposer = memo(function StudioComposer() {
               disabled={sending}
               label="Mention something"
             />
+            <StudioAppPicker anchor={box} />
             <StudioPermissionControl
               mode={selectedPermissionMode}
               provider={selectedProvider}

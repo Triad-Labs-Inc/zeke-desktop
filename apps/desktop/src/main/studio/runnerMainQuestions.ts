@@ -1,3 +1,4 @@
+import type { StudioApproval, StudioScope } from "@zeke/shared";
 import { Deferred, Effect } from "effect";
 import { commitRunPayload } from "./runnerEventCommitter.ts";
 import type {
@@ -28,6 +29,11 @@ export const makeRunnerMainQuestions = (deps: {
   readonly runPromise: <A, E>(effect: Effect.Effect<A, E>) => Promise<A>;
   readonly enqueueCommit: (work: () => Promise<void>) => Promise<void>;
   readonly notify: (event: SupervisedStudioEvent) => void;
+  /** Asked at that very moment: later it could name something that changed since. */
+  readonly whyClosed: (
+    scope: StudioScope,
+    approval: StudioApproval,
+  ) => Effect.Effect<string | null>;
 }) => {
   const { store, runPromise, enqueueCommit, notify } = deps;
   /** Until its row is closed: one that is answered, or that nobody waits for, may still be here. */
@@ -72,7 +78,7 @@ export const makeRunnerMainQuestions = (deps: {
         asked.status === "decided"
           ? yield* store.settleApproval(scope, approvalId)
           : asked.status === "pending"
-            ? yield* store.expireApproval(scope, approvalId)
+            ? yield* store.expireApproval(scope, approvalId, yield* deps.whyClosed(scope, asked))
             : asked;
       const working = yield* Effect.gen(function* () {
         const others = yield* store.listApprovals(scope, { runId, pendingOnly: true });

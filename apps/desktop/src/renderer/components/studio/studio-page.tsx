@@ -81,7 +81,8 @@ import { StudioSentToWorkspace } from "./studio-workspace-send.tsx";
 import { StudioCopyWords } from "./studio-copy-words.tsx";
 import { StudioReplyProse } from "./studio-reply-prose.tsx";
 import { StudioFoldedText } from "./studio-folded-text.tsx";
-import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
+import { StudioAppApprovals } from "./studio-app-approvals.tsx";
+import { StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
 import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
 import { StudioRunCodebaseReceipts } from "./studio-codebase-receipt.tsx";
@@ -245,7 +246,7 @@ function StudioTurn({
     runId: string,
     approvalId: string,
     decision: StudioApprovalDecision,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly resolveLocalLink: (
     filePath: string,
     label: string,
@@ -354,13 +355,7 @@ function StudioTurn({
           }
         />
       ) : null}
-      {approvals.map((approval) => (
-        <StudioApprovalCard
-          key={approval.approvalId}
-          approval={approval}
-          onDecide={onDecideApproval}
-        />
-      ))}
+      <StudioAppApprovals run={run} approvals={approvals} onDecide={onDecideApproval} />
       {run !== undefined ? <StudioRunFailure run={run} /> : null}
       {run?.status === "cancelled" ? (
         <p className="text-detail text-muted-foreground">Task stopped.</p>
@@ -490,7 +485,7 @@ const StudioTimelineMessage = memo(function StudioTimelineMessage({
     runId: string,
     approvalId: string,
     decision: StudioApprovalDecision,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onPreviewFile: (fileId: string) => void;
   readonly onOpenFilesPanel: () => void;
@@ -724,7 +719,7 @@ function StudioMessageTimeline({
     runId: string,
     approvalId: string,
     decision: StudioApprovalDecision,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onPreviewFile: (fileId: string) => void;
@@ -952,7 +947,7 @@ function StudioChatViewportInner({
     runId: string,
     approvalId: string,
     decision: StudioApprovalDecision,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onPreviewFile: (fileId: string) => void;

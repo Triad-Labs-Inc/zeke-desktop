@@ -75,15 +75,20 @@ const accessWords = ({
   return reads ? `${read === "ask" ? "asks to look up" : "looks up"}, ${changing}` : changing;
 };
 
+/** The same as a line of its own: "Looks up, asks before changes". */
+export const accessLine = (connection: Pick<ConnectionSummary, "appId" | "access">): string => {
+  const access = accessWords(connection);
+  return `${access.charAt(0).toUpperCase()}${access.slice(1)}`;
+};
+
 /** Where an unlisted app is, who is signed in and what agents may do, under a connection's name. */
 export const connectionLine = (
   connection: Pick<ConnectionSummary, "accountLabel" | "appId" | "access" | "host">,
 ): string => {
-  const access = accessWords(connection);
   const known = [connection.host, connection.accountLabel].filter((words) => words !== null);
   return known.length === 0
-    ? `${access.charAt(0).toUpperCase()}${access.slice(1)}`
-    : [...known, access].join(" · ");
+    ? accessLine(connection)
+    : [...known, accessWords(connection)].join(" · ");
 };
 
 /** Why a connection waits for the person; `null` while it works. */

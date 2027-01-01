@@ -1,4 +1,5 @@
 import type {
+  ConnectionActivityEntry,
   ProviderSetupResult,
   RunnerProviderCapability,
   RunTarget,
@@ -43,6 +44,7 @@ import type {
   StudioSheetsWorkbook,
   StudioSlidesDeck,
 } from "@zeke/shared";
+import type { ConnectionStatus } from "@zeke/shared/connectionRules";
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
 import type { StudioBoardJobId } from "@zeke/shared/studioBoardJobs";
@@ -86,6 +88,11 @@ export const StudioIpcChannel = {
   moveStudioThread: "studio:move-thread",
   tryHeldStudioRunNow: "studio:try-held-run-now",
   decideStudioApproval: "studio:decide-approval",
+  getStudioThreadConnections: "studio:get-thread-connections",
+  setStudioThreadConnection: "studio:set-thread-connection",
+  addStudioConnectionToProject: "studio:add-connection-to-project",
+  allowStudioConnectionTool: "studio:allow-connection-tool",
+  letStudioFullAccessUseApps: "studio:let-full-access-use-apps",
   recoverStudioRun: "studio:recover-run",
   continueStudioChatWithMail: "studio:continue-with-mail",
   answerStudioQuestion: "studio:answer-question",
@@ -188,6 +195,11 @@ export const studioChannels = [
   StudioIpcChannel.moveStudioThread,
   StudioIpcChannel.tryHeldStudioRunNow,
   StudioIpcChannel.decideStudioApproval,
+  StudioIpcChannel.getStudioThreadConnections,
+  StudioIpcChannel.setStudioThreadConnection,
+  StudioIpcChannel.addStudioConnectionToProject,
+  StudioIpcChannel.allowStudioConnectionTool,
+  StudioIpcChannel.letStudioFullAccessUseApps,
   StudioIpcChannel.recoverStudioRun,
   StudioIpcChannel.continueStudioChatWithMail,
   StudioIpcChannel.answerStudioQuestion,
@@ -1072,6 +1084,68 @@ export interface StudioDecideApprovalRequest extends StudioExpectedScopeGuard {
   readonly decisionNote?: string | null;
 }
 
+export interface StudioThreadConnectionsRequest extends StudioExpectedScopeGuard {
+  /** `null` for a thread that is yet to start. */
+  readonly chatId: string | null;
+  /** Of the thread that is yet to start; a thread that exists has its own. */
+  readonly projectId: string | null;
+}
+
+export interface StudioThreadConnectionActivity extends ConnectionActivityEntry {
+  /** The person blocks this tool now, which need not be why a call of before was refused. */
+  readonly isBlockedNow: boolean;
+}
+
+/** An app in one thread, for the composer's picker. */
+export interface ThreadConnection {
+  readonly connectionId: string;
+  readonly appId: string | null;
+  readonly name: string;
+  readonly status: ConnectionStatus;
+  /** On in the thread, wherever else it may be kept from. */
+  readonly isOn: boolean;
+  /** Off in a thread above, or gone with the one that started this: it can't be put on here. */
+  readonly isOffAbove: boolean;
+  readonly isOutsideWorkspace: boolean;
+  /** The connection is not used in this thread's project. */
+  readonly isOutsideProject: boolean;
+  /** "Still ask in Full access". */
+  readonly stillAsksInFullAccess: boolean;
+  /** The tools an agent would be given, as far as this computer knows. */
+  readonly toolCount: number;
+}
+
+/** The person's apps in one thread, those that can't be used there too. */
+export interface StudioThreadConnections {
+  /** The thread may only read, so it has no apps at all. */
+  readonly isReadOnly: boolean;
+  readonly connections: ReadonlyArray<ThreadConnection>;
+  /** What its agents did with them, the newest first. */
+  readonly activity: ReadonlyArray<StudioThreadConnectionActivity>;
+}
+
+export interface StudioSetThreadConnectionRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  readonly connectionId: string;
+  readonly isOn: boolean;
+}
+
+export interface StudioAddConnectionToProjectRequest extends StudioExpectedScopeGuard {
+  readonly projectId: string;
+  readonly connectionId: string;
+}
+
+export interface StudioAllowConnectionToolRequest extends StudioExpectedScopeGuard {
+  readonly runId: string;
+  readonly approvalId: string;
+}
+
+export interface StudioAllowedConnectionTool {
+  readonly approval: StudioApproval;
+  /** `false` when only this call was let through, as the rest could not be saved. */
+  readonly isAllowedForThread: boolean;
+}
+
 export interface StudioRecoverRunRequest extends StudioExpectedScopeGuard {
   readonly chatId: string;
   readonly runId: string;
@@ -1544,6 +1618,28 @@ export interface StudioZekeApi {
   readonly decideStudioApproval: (
     request: StudioDecideApprovalRequest,
   ) => Promise<StudioAnswer<StudioApproval>>;
+  /** The person's connected apps in a thread. */
+  readonly getStudioThreadConnections: (
+    request: StudioThreadConnectionsRequest,
+  ) => Promise<StudioAnswer<StudioThreadConnections>>;
+  /**
+   * On or off in this thread only, at once, also for an agent at work. `null` when it was saved,
+   * and how the apps are now could not be read.
+   */
+  readonly setStudioThreadConnection: (
+    request: StudioSetThreadConnectionRequest,
+  ) => Promise<StudioAnswer<StudioThreadConnections | null>>;
+  readonly addStudioConnectionToProject: (
+    request: StudioAddConnectionToProjectRequest,
+  ) => Promise<StudioAnswer<{ readonly added: true }>>;
+  /** "Allow this for the thread", for an open question about an app's tool. */
+  readonly allowStudioConnectionTool: (
+    request: StudioAllowConnectionToolRequest,
+  ) => Promise<StudioAnswer<StudioAllowedConnectionTool>>;
+  /** Full access covers the apps from now on, in every thread of this workspace. */
+  readonly letStudioFullAccessUseApps: (
+    request: StudioExpectedScopeGuard,
+  ) => Promise<StudioAnswer<StudioSettings>>;
   readonly answerStudioQuestion: (
     request: StudioAnswerQuestionRequest,
   ) => Promise<StudioAnswer<StudioAnswerQuestionResult>>;

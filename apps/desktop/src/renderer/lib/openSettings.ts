@@ -6,4 +6,12 @@ import type { SettingsSection } from "./settingsSections.ts";
  * as the message box's storage notice; `null` outside the app shell (a
  * lone box in a test), where nothing opens.
  */
-export const OpenSettingsContext = createContext<((section: SettingsSection) => void) | null>(null);
+export const OpenSettingsContext = createContext<
+  | ((
+      section: SettingsSection,
+      subpage?: undefined,
+      /** Gets the focus back, when what has it now is about to go. */
+      returnTo?: HTMLElement | null,
+    ) => void)
+  | null
+>(null);

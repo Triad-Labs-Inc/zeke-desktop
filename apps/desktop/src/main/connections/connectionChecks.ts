@@ -17,6 +17,7 @@ import {
 } from "@zeke/shared";
 import { Data, Effect } from "effect";
 import { createHash } from "node:crypto";
+import type { ConnectionApprovalDetails, ConnectionQuestionEnd } from "../../connectionApproval.ts";
 import type { StudioStoreService } from "../studio/store/StudioStore.ts";
 import type {
   ConnectedApp,
@@ -147,7 +148,7 @@ const namesOf = (apps: ReadonlyArray<ConnectedApp>, onClash?: (agentName: string
   );
 
 /** Without a sign-in to name, a call could reach any account, whatever the app is said to be. */
-const statusOf = ({ status, signInId }: ConnectedApp) =>
+export const statusOf = ({ status, signInId }: ConnectedApp) =>
   status === "ready" && signInId === null ? "signed_out" : status;
 
 const stateNow = (offered: ReadonlyArray<OfferedTool>, tool: ReviewedTool) => {
@@ -155,17 +156,40 @@ const stateNow = (offered: ReadonlyArray<OfferedTool>, tool: ReviewedTool) => {
   return now === undefined ? undefined : toolStateOf(now, tool);
 };
 
-/** Where a run stands: its thread, and all it may not go beyond. */
-interface Standing {
-  readonly chat: StudioChat;
-  readonly provider: StudioProvider;
+/** All that a thread may not go beyond. */
+interface ThreadLimits {
   readonly isReadOnly: boolean;
-  readonly permissionMode: StudioPermissionMode;
+  /** The narrowest mode of the threads from which agents started it. */
+  readonly widestMode: StudioPermissionMode;
   /** Every thread above it, and the ones whose agents started it or one of those. */
   readonly above: ReadonlyArray<string>;
   /** An agent started it from a thread that is gone, so nobody can say what that one had. */
   readonly isStarterGone: boolean;
 }
+
+/** Where a run stands: its thread, and all it may not go beyond. */
+interface Standing extends Omit<ThreadLimits, "widestMode"> {
+  readonly chat: StudioChat;
+  readonly provider: StudioProvider;
+  readonly permissionMode: StudioPermissionMode;
+}
+
+/** An app of the account, as it stands in one thread. */
+export interface AppInThread {
+  readonly app: ConnectedApp;
+  readonly isOn: boolean;
+  readonly isOffAbove: boolean;
+  readonly isOutsideWorkspace: boolean;
+  readonly isOutsideProject: boolean;
+  readonly toolCount: number;
+}
+
+const newThreadLimits: ThreadLimits = {
+  isReadOnly: false,
+  widestMode: "full_access",
+  above: [],
+  isStarterGone: false,
+};
 
 export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
   const { store, directory } = deps;
@@ -177,26 +201,13 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
    * counts of all threads from which agents started this one. This is also what keeps a run
    * without its own setup (`runsWithoutOwnSetup`) from doing more here than its starter may.
    */
-  const standingOf = (caller: CheckedRun) =>
+  const limitsOf = (scope: StudioScope, chat: StudioChat) =>
     Effect.gen(function* () {
-      const { scope } = caller;
-      const run = yield* store.getRun(scope, caller.runId);
-      const chat = yield* store.getChat(scope, caller.chatId);
-      if (
-        run === undefined ||
-        run.chatId !== caller.chatId ||
-        run.status === "cancelling" ||
-        isTerminalRunStatus(run.status) ||
-        chat === undefined ||
-        chat.deletedAt !== null
-      ) {
-        return null;
-      }
-      let isReadOnly = caller.isReadOnly || chat.access === "read_only";
-      let permissionMode = run.target.options.permissionMode;
+      let isReadOnly = chat.access === "read_only";
+      let widestMode: StudioPermissionMode = "full_access";
       let isStarterGone = false;
       const narrowTo = (mode: StudioPermissionMode) => {
-        if (permissionModeRank[mode] < permissionModeRank[permissionMode]) permissionMode = mode;
+        if (permissionModeRank[mode] < permissionModeRank[widestMode]) widestMode = mode;
       };
       const above = new Set<string>();
       const seen = new Set<string>();
@@ -236,13 +247,42 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
           open.push({ chat: thread, isByAgents });
         }
       }
+      const limits: ThreadLimits = {
+        isReadOnly,
+        widestMode,
+        above: Array.from(above),
+        isStarterGone,
+      };
+      return limits;
+    });
+
+  const standingOf = (caller: CheckedRun) =>
+    Effect.gen(function* () {
+      const { scope } = caller;
+      const run = yield* store.getRun(scope, caller.runId);
+      const chat = yield* store.getChat(scope, caller.chatId);
+      if (
+        run === undefined ||
+        run.chatId !== caller.chatId ||
+        run.status === "cancelling" ||
+        isTerminalRunStatus(run.status) ||
+        chat === undefined ||
+        chat.deletedAt !== null
+      ) {
+        return null;
+      }
+      const limits = yield* limitsOf(scope, chat);
+      const ownMode = run.target.options.permissionMode;
       const standing: Standing = {
         chat,
         provider: run.target.provider,
-        isReadOnly,
-        permissionMode,
-        above: Array.from(above),
-        isStarterGone,
+        isReadOnly: caller.isReadOnly || limits.isReadOnly,
+        permissionMode:
+          permissionModeRank[limits.widestMode] < permissionModeRank[ownMode]
+            ? limits.widestMode
+            : ownMode,
+        above: limits.above,
+        isStarterGone: limits.isStarterGone,
       };
       return standing;
     });
@@ -267,30 +307,33 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
         Effect.map((choices) => new Map(choices.map((each) => [each.connectionId, each.isOn]))),
       );
 
-  /** Whether an app is on in the thread and used in its project. */
-  const makeIsOn = (scope: StudioScope, { chat, above, isStarterGone }: Standing) =>
+  /** Whether an app is on in a thread; without `chatId`, in one that is yet to start. */
+  const makeOnInThread = (
+    scope: StudioScope,
+    chatId: string | null,
+    { above, isStarterGone }: Pick<ThreadLimits, "above" | "isStarterGone">,
+  ) =>
     Effect.gen(function* () {
-      const own = yield* choicesIn(scope, chat.chatId);
-      const choicesAbove = yield* Effect.forEach(above, (chatId) => choicesIn(scope, chatId));
+      const own = chatId === null ? new Map<string, boolean>() : yield* choicesIn(scope, chatId);
+      const choicesAbove = yield* Effect.forEach(above, (id) => choicesIn(scope, id));
       return ({ connectionId, isOnInNewThreads }: ConnectedApp) => {
         const choice = own.get(connectionId);
-        return (
-          (!isStarterGone || choice === true) &&
-          isConnectionOnInThread({
-            choice,
-            isOnInNewThreads,
-            isOnInThreadsAbove: choicesAbove.every(
-              (choices) => choices.get(connectionId) ?? isOnInNewThreads,
-            ),
-          })
+        const isOnInThreadsAbove = choicesAbove.every(
+          (choices) => choices.get(connectionId) ?? isOnInNewThreads,
         );
+        return {
+          isOffAbove: !isOnInThreadsAbove,
+          isOn:
+            (!isStarterGone || choice === true) &&
+            isConnectionOnInThread({ choice, isOnInNewThreads, isOnInThreadsAbove }),
+        };
       };
     });
 
-  const isInProject = (scope: StudioScope, { chat }: Standing, app: ConnectedApp) =>
+  const isInProject = (scope: StudioScope, projectId: string | null, app: ConnectedApp) =>
     directory
       .getConnectionProjects(scope, app.connectionId)
-      .pipe(Effect.map((projectIds) => isConnectionInProject(projectIds, chat.projectId)));
+      .pipe(Effect.map((projectIds) => isConnectionInProject(projectIds, projectId)));
 
   /** Everything that this computer knows by itself, so it never waits for an app. */
   const checkKnown = (caller: CheckedRun, agentToolName: string) =>
@@ -308,13 +351,13 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
       if (named === undefined) return no(unknownTool);
       const { connection: app, tool } = named;
       const called: CalledTool = { app, tool, provider: standing.provider };
-      if (!(yield* isInProject(scope, standing, app))) {
+      if (!(yield* isInProject(scope, standing.chat.projectId, app))) {
         return no(
           refuse("not_allowed", `${app.name} isn't used in this project. Nothing was done.`),
           called,
         );
       }
-      if (!(yield* makeIsOn(scope, standing))(app)) {
+      if (!(yield* makeOnInThread(scope, caller.chatId, standing))(app).isOn) {
         return no(
           refuse("not_allowed", `${app.name} is off in this thread. Nothing was done.`),
           called,
@@ -366,9 +409,64 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
       }),
     );
 
+  /** Every app of the account as it stands in a thread; without `chat`, in one yet to start. */
+  const inThread = (
+    scope: StudioScope,
+    chat: StudioChat | null,
+    projectId: string | null = chat?.projectId ?? null,
+  ) =>
+    Effect.gen(function* () {
+      const limits = chat === null ? newThreadLimits : yield* limitsOf(scope, chat);
+      const onInThread = yield* makeOnInThread(scope, chat?.chatId ?? null, limits);
+      const apps = yield* Effect.forEach(yield* directory.list(scope.accountId), (app) =>
+        isInProject(scope, projectId, app).pipe(
+          Effect.map((isUsedInProject): AppInThread => ({
+            app,
+            ...onInThread(app),
+            isOutsideWorkspace: !app.workspaceIds.includes(scope.workspaceId),
+            isOutsideProject: !isUsedInProject,
+            toolCount: reviewedToolsOf(app).filter(
+              (tool) => connectionRuleOf(app.rules, tool) !== "block",
+            ).length,
+          })),
+        ),
+      );
+      return { isReadOnly: limits.isReadOnly, apps };
+    }).pipe(inTime);
+
   return {
     /** Ends what a port was asked for when it takes too long, in an uninterruptible region too. */
     inTime,
+
+    inThread,
+
+    /** Why a question can't be answered any more, by how things are at this moment. */
+    whyClosed: (
+      scope: StudioScope,
+      chatId: string,
+      asked: Pick<ConnectionApprovalDetails, "connection" | "tool">,
+    ): Effect.Effect<ConnectionQuestionEnd | null> =>
+      Effect.gen(function* () {
+        const chat = yield* store.getChat(scope, chatId);
+        // Without Zeke's own session every question closes, and no app is the reason.
+        if (chat === undefined || !(yield* deps.isSignedIn(scope.accountId))) return null;
+        const { isReadOnly, apps } = yield* inThread(scope, chat);
+        const found = apps.find(({ app }) => app.connectionId === asked.connection.id);
+        if (found === undefined) return "disconnected";
+        const { app } = found;
+        if (found.isOutsideWorkspace || found.isOutsideProject) return "not_used_here";
+        if (!found.isOn) return "off_in_thread";
+        const status = statusOf(app);
+        if (status === "signed_out") return "signed_out";
+        if (status !== "ready") return "unavailable";
+        const tool = reviewedToolsOf(app).find(({ name }) => name === asked.tool.name);
+        if (tool?.fingerprint !== asked.tool.fingerprint) return "tool_changed";
+        if (connectionRuleOf(app.rules, tool) === "block") return "blocked";
+        return isReadOnly ? "only_reads" : "stopped_waiting";
+      }).pipe(
+        inTime,
+        Effect.orElseSucceed(() => null),
+      ),
 
     /** Every check but whether the app still offers the tool as it was: for a change meanwhile. */
     recheck: (caller: CheckedRun, agentToolName: string): Effect.Effect<CheckedCall> =>
@@ -418,12 +516,12 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
         const standing = (yield* isLive(caller)) ? yield* standingOf(caller) : null;
         if (standing === null || standing.isReadOnly) return { tools: [], notice: null };
         const apps = yield* inTime(appsOf(scope));
-        const isOn = yield* inTime(makeIsOn(scope, standing));
+        const onInThread = yield* inTime(makeOnInThread(scope, caller.chatId, standing));
         const usable = yield* Effect.forEach(
-          apps.filter((app) => statusOf(app) === "ready" && isOn(app)),
+          apps.filter((app) => statusOf(app) === "ready" && onInThread(app).isOn),
           (app) =>
             Effect.gen(function* () {
-              if (!(yield* inTime(isInProject(scope, standing, app)))) return [];
+              if (!(yield* inTime(isInProject(scope, standing.chat.projectId, app)))) return [];
               const offered = (yield* listTools(scope, app, "show")) ?? [];
               return [{ connectionId: app.connectionId, rules: app.rules, offered }];
             }).pipe(Effect.orElseSucceed(() => [])),
