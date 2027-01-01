@@ -1,3 +1,4 @@
+import type { StudioProvider } from "@zeke/shared";
 import type { ThreadConnection } from "../../../studioIpc.ts";
 import { PlugIcon, PlusIcon, TriangleAlertIcon } from "lucide-react";
 import {
@@ -6,6 +7,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -22,8 +24,10 @@ import {
 import { studioProviderLabels } from "../../lib/studioModels.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
+import { useOwnCopies } from "../../lib/useOwnCopies.ts";
 import { ConnectionMark } from "../connections/connection-mark.tsx";
 import { RowWords } from "../connections/connection-parts.tsx";
+import { OwnCopiesInThread } from "../connections/own-copies.tsx";
 import { Button } from "../ui/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
 import { Switch } from "../ui/switch.tsx";
@@ -135,6 +139,7 @@ function Picker({
               />
             )}
             <Rows apps={apps} trigger={trigger} close={() => setIsOpen(false)} />
+            <OwnCopiesNote apps={apps} provider={provider} />
             <div className="mt-1 border-t py-1.5">
               <Button
                 type="button"
@@ -153,6 +158,46 @@ function Picker({
         )}
       </PopoverContent>
     </Popover>
+  );
+}
+
+/**
+ * Says so when the thread's agent also has one of these apps by itself, where turning it off
+ * here changes nothing. Read only while the list is open.
+ */
+function OwnCopiesNote({
+  apps: { scope, project, thread },
+  provider,
+}: {
+  readonly apps: StudioApps;
+  readonly provider: StudioProvider;
+}) {
+  const chatId = useStudioStore((s) => s.selectedChatId);
+  const codebaseId = useStudioStore((s) => s.newChatCodebaseId);
+  const projectId = project?.projectId ?? null;
+  // Main looks only for those of this workspace, and the person can add one to it from elsewhere.
+  const lookedFor = (thread?.connections ?? [])
+    .flatMap((one) => (one.isOutsideWorkspace ? [] : [one.connectionId]))
+    .toSorted()
+    .join(" ");
+  const place = useMemo(
+    () =>
+      lookedFor === ""
+        ? null
+        : chatId === null
+          ? { kind: "new_thread" as const, provider, projectId, codebaseId }
+          : { kind: "thread" as const, provider, chatId },
+    [lookedFor, provider, chatId, projectId, codebaseId],
+  );
+  const copies = useOwnCopies(scope, place);
+  const nameOf = (connectionId: string) =>
+    thread?.connections.find((one) => one.connectionId === connectionId)?.name;
+  return (
+    <OwnCopiesInThread
+      scope={scope}
+      copies={copies.filter(({ connectionId }) => nameOf(connectionId) !== undefined)}
+      nameOf={nameOf}
+    />
   );
 }
 

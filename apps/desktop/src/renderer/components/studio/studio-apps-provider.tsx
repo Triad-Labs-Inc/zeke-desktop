@@ -245,9 +245,9 @@ function OpenThreadApps({
     );
   }, [show, key, scope, chatId, projectId]);
   /** The thread's apps are read once the connections are, which may have failed. */
-  const reload = useCallback(() => {
+  const reload = useCallback(async () => {
     show({ notDone: null });
-    return hasOverview ? readThread() : reloadConnections();
+    await (hasOverview ? readThread() : reloadConnections());
   }, [show, hasOverview, readThread, reloadConnections]);
   useEffect(() => {
     visit.current = { key, latest: 0, saving: 0, actions: new Map() };

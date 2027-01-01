@@ -85,6 +85,8 @@ export interface StudioServiceHarness {
     options?: { readonly removeEntry?: boolean },
   ) => Effect.Effect<void>;
   readonly signInAccount: (accountId: string, workspaceId?: string) => Effect.Effect<void>;
+  /** The workspace was deleted, or the person taken out of it. */
+  readonly loseWorkspace: (accountId: string, workspaceId: string) => Effect.Effect<void>;
   readonly layer: Layer.Layer<
     | Studio
     | StudioStore
@@ -133,7 +135,13 @@ export const makeStudioHarness = (options?: {
   readonly connectionsLayer?: Layer.Layer<
     StudioConnections,
     never,
-    Accounts | ConnectionStore | RunnerSupervisor | StudioFileShell | StudioStore | Workspaces
+    | Accounts
+    | ConnectionStore
+    | RunnerSupervisor
+    | StudioDirectories
+    | StudioFileShell
+    | StudioStore
+    | Workspaces
   >;
 }): StudioServiceHarness => {
   const storageRoot = options?.storageRoot ?? makeTempDir("zeke-studio-svc-db-");
@@ -415,6 +423,7 @@ export const makeStudioHarness = (options?: {
         fakeAccountsLayer,
         fakeWorkspacesLayer,
         connectionStoreLayer,
+        directoriesLayer,
         fakeShellLayer,
         supervisorLayer,
       ]),
@@ -550,6 +559,23 @@ export const makeStudioHarness = (options?: {
     signOutAccount: (accountId, opts) =>
       beginSignOutAccount(accountId).pipe(Effect.andThen(finishSignOutAccount(accountId, opts))),
     signInAccount,
+    loseWorkspace: (accountId, workspaceId) =>
+      Effect.gen(function* () {
+        const { selected, ...others } = workspacesView;
+        workspacesView = {
+          ...others,
+          accounts: others.accounts.map((one) =>
+            one.accountId === accountId && one.status === "loaded"
+              ? { ...one, workspaces: one.workspaces.filter(({ id }) => id !== workspaceId) }
+              : one,
+          ),
+          selected:
+            selected?.accountId === accountId && selected.workspaceId === workspaceId
+              ? null
+              : selected,
+        };
+        yield* notifyWorkspaces;
+      }),
     layer: studioLayer,
   };
 };

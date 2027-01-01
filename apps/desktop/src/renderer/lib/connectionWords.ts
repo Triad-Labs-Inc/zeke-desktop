@@ -98,9 +98,16 @@ export const connectionLine = (
     : [...known, accessWords(connection)].join(" · ");
 };
 
+/** It never ran, or nothing came of it: then there is nothing it changed from. */
+const hasNoTools = ({ access, waitingTools }: Pick<ConnectionSummary, "access" | "waitingTools">) =>
+  waitingTools === 0 && Object.values(access).every((one) => one === "none");
+
 /** Why a connection waits for the person; `null` while it works. */
 export const needsYouWords = (
-  connection: Pick<ConnectionSummary, "status" | "waitingTools" | "changedTools" | "isLocal">,
+  connection: Pick<
+    ConnectionSummary,
+    "status" | "waitingTools" | "changedTools" | "isLocal" | "access"
+  >,
 ): string | null => {
   switch (connection.status) {
     case "signed_out":
@@ -110,7 +117,9 @@ export const needsYouWords = (
         ? "It didn’t start on this computer. Open it to see why."
         : "Didn’t answer. You may need your company network.";
     case "needs_trust":
-      return "Its command changed. Agents can’t use it until you check it again.";
+      return hasNoTools(connection)
+        ? "Check its command before agents can use it."
+        : "Its command changed. Agents can’t use it until you check it again.";
     case "ready":
       return connection.waitingTools === 0 ? null : waitingWords(connection);
   }

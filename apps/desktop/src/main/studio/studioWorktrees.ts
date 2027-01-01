@@ -130,6 +130,30 @@ export interface OwnedWorktree {
 }
 
 /**
+ * Where a thread's saved worktree is, if that is a real folder in the thread's own place. For
+ * reading there only: whether Git knows it as well is `verifyOwnedWorktree`'s to say.
+ */
+export const savedWorktreeFolder = (args: {
+  readonly scopeDir: string;
+  readonly chatId: string;
+  readonly codebaseId: string;
+  readonly worktreePath: string;
+}): string | null => {
+  const root = realpathOrNull(worktreesRootDir(args.scopeDir));
+  if (
+    root === null ||
+    !isSafeIdSegment(args.chatId) ||
+    !isSafeIdSegment(args.codebaseId) ||
+    !isRealDirectory(args.worktreePath)
+  ) {
+    return null;
+  }
+  const folder = realpathOrNull(args.worktreePath);
+  const own = path.join(root, args.chatId);
+  return folder === own || folder === path.join(own, args.codebaseId) ? folder : null;
+};
+
+/**
  * Proves `worktreePath` is this thread's linked worktree of `codebase`: a real
  * folder at exactly `<worktreesRoot>/<chatId>`, listed by `git worktree list`
  * in the codebase's own checkout (and not that checkout itself), sharing the

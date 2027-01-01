@@ -1,8 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { ConnectionToolResponse, StudioScope } from "@zeke/shared";
-import { Clock, Deferred, Effect, Fiber, Logger, Redacted } from "effect";
+import { Clock, Deferred, Effect, Fiber, Logger, Predicate, Redacted } from "effect";
 import {
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -12,6 +13,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
+import { connectionFileName } from "../src/main/connections/connectionVault.ts";
 import type { LocalServerReviewed, LocalServerToReview } from "../src/localServersIpc.ts";
 import { ConnectionStoreFailed } from "../src/main/connections/ConnectionStore.ts";
 import type { AdapterConnectionToolsBridge } from "../src/runner/HarnessAdapter.ts";
@@ -1764,4 +1766,356 @@ describe("the projects of a connection", () => {
       }),
     ),
   );
+});
+
+/** Agents' settings with the tool for the person, and in the folder of each of two projects. */
+const makeSetups = () => {
+  const { folder } = makeTool();
+  const write = (name: string) => {
+    const root = path.join(folder, name);
+    mkdirSync(path.join(root, ".codex"), { recursive: true });
+    writeFileSync(
+      path.join(root, ".codex", "config.toml"),
+      `[mcp_servers.${name}]\ncommand = "npx"\nargs = ["${name}@1.0.0"]\n`,
+    );
+    return root;
+  };
+  return { agentsHome: write("everywhere"), roots: ["checkout", "website"].map(write) };
+};
+
+/** The two projects, each with its folder, and what there is to bring in. */
+const linkProjects = (world: LiveWorld, roots: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const projectIds = yield* Effect.forEach(roots, (rootPath) =>
+      Effect.gen(function* () {
+        const projectId = yield* makeProject(world, path.basename(rootPath));
+        yield* world.studioStore.attachCodebase(scopeA, {
+          projectId,
+          name: path.basename(rootPath),
+          rootPath,
+          isGitRepo: false,
+          defaultBranch: null,
+          gitCommonDir: null,
+        });
+        return projectId;
+      }),
+    );
+    const { candidates } = yield* world.settings.imports.review(scopeA);
+    return { projectIds, idOf: new Map(candidates.map((one) => [one.name, one.candidateId])) };
+  });
+
+/** Brings `names` in while `meanwhile` happens as the second project's folder is looked up. */
+const bringInWhile = (
+  names: ReadonlyArray<string>,
+  meanwhile: (
+    world: LiveWorld,
+    projectIds: ReadonlyArray<string>,
+  ) => Effect.Effect<unknown, unknown>,
+  after: (world: LiveWorld, lookedUp: ReadonlyArray<string>) => Effect.Effect<unknown, unknown>,
+) => {
+  const { agentsHome, roots } = makeSetups();
+  const lookedUp: Array<string> = [];
+  let interfere: Effect.Effect<void> | undefined;
+  return inLive(
+    (world) =>
+      Effect.gen(function* () {
+        const { projectIds, idOf } = yield* linkProjects(world, roots);
+        interfere = meanwhile(world, projectIds).pipe(Effect.orDie, Effect.asVoid);
+        yield* world.settings.imports
+          .bringIn(
+            scopeA,
+            names.map((name) => idOf.get(name) ?? ""),
+          )
+          .pipe(Effect.exit);
+        yield* after(world, lookedUp);
+      }),
+    {
+      agentsHome,
+      wrapStore: (real) => ({
+        listCodebases: (scope, filter) =>
+          Effect.suspend(() => {
+            const first = interfere;
+            interfere = undefined;
+            if (first !== undefined) lookedUp.length = 0;
+            lookedUp.push(filter?.projectId ?? "");
+            return (first ?? Effect.void).pipe(Effect.andThen(real.listCodebases(scope, filter)));
+          }),
+      }),
+    },
+  );
+};
+
+describe("bringing tools in while something else happens", () => {
+  it.live("touches nothing of a workspace that closed", () =>
+    bringInWhile(
+      ["everywhere", "checkout"],
+      (world) => portsOf(world).workspaces.closing(scopeA),
+      (world, lookedUp) =>
+        Effect.gen(function* () {
+          assert.lengthOf(lookedUp, 1);
+          assert.deepStrictEqual(yield* world.store.list(scopeA.accountId), []);
+        }),
+    ),
+  );
+
+  /** `after`: the last thing that is done before what has to notice it. */
+  it.live.each([
+    {
+      what: "a closed workspace",
+      name: "everywhere",
+      after: "listCodebases",
+      goAway: (world: LiveWorld) => portsOf(world).workspaces.closing(scopeA),
+    },
+    ...[
+      { name: "everywhere", after: "listProjects" },
+      { name: "checkout", after: "setConnectionProjects" },
+    ].flatMap((moment) => [
+      {
+        ...moment,
+        what: "an account that is signed out",
+        goAway: ({ harness }: LiveWorld) => harness.finishSignOutAccount(scopeA.accountId),
+      },
+      {
+        ...moment,
+        what: "a workspace that is not the person's any more",
+        goAway: ({ harness }: LiveWorld) =>
+          harness.loseWorkspace(scopeA.accountId, scopeA.workspaceId),
+      },
+    ]),
+  ])("adds nothing to $what, for $name", ({ name, after, goAway }) => {
+    const { agentsHome, roots } = makeSetups();
+    let leave: Effect.Effect<void> | undefined;
+    let areFoldersKnown = false;
+    const leaveAfter = (step: string) =>
+      Effect.suspend(() => {
+        if (step !== after || !areFoldersKnown || leave === undefined) return Effect.void;
+        const now = leave;
+        leave = undefined;
+        return now;
+      });
+    return inLive(
+      (world) =>
+        Effect.gen(function* () {
+          const { idOf } = yield* linkProjects(world, roots);
+          areFoldersKnown = false;
+          leave = goAway(world);
+          const results = yield* world.settings.imports.bringIn(scopeA, [idOf.get(name) ?? ""]);
+          assert.isUndefined(leave);
+          assert.deepStrictEqual(
+            results.map((one) => (Predicate.isTagged(one, "refused") ? one.reason : "added")),
+            ["failed"],
+          );
+          assert.deepStrictEqual(yield* world.store.list(scopeA.accountId), []);
+        }),
+      {
+        agentsHome,
+        wrapStore: (real) => ({
+          listCodebases: (scope, filter) =>
+            real.listCodebases(scope, filter).pipe(
+              Effect.tap(() => {
+                // Personal's are the last to be read.
+                areFoldersKnown ||= filter?.projectId === null;
+                return leaveAfter("listCodebases");
+              }),
+            ),
+          listProjects: (...args) =>
+            real.listProjects(...args).pipe(Effect.tap(() => leaveAfter("listProjects"))),
+          setConnectionProjects: (...args) =>
+            real
+              .setConnectionProjects(...args)
+              .pipe(Effect.tap(() => leaveAfter("setConnectionProjects"))),
+        }),
+      },
+    );
+  });
+
+  it.live("shows the project of one also while the workspace can't say it", () => {
+    const { agentsHome, roots } = makeSetups();
+    let mayBeRead = true;
+    return inLive(
+      (world) =>
+        Effect.gen(function* () {
+          const { projectIds, idOf } = yield* linkProjects(world, roots);
+          mayBeRead = false;
+          yield* world.settings.imports.bringIn(scopeA, [idOf.get("checkout") ?? ""]);
+          const [added] = yield* world.store.list(scopeA.accountId);
+          const view = yield* world.settings.setOnInNewThreads(
+            scopeA,
+            added?.connectionId ?? "",
+            false,
+          );
+          assert.deepStrictEqual(view.projectIds, projectIds.slice(0, 1));
+        }),
+      { agentsHome, mayProjectsBeRead: () => mayBeRead },
+    );
+  });
+
+  it.live("adds nothing for a project that was archived", () => {
+    const { agentsHome, roots } = makeSetups();
+    let archive: Effect.Effect<unknown, unknown> = Effect.void;
+    return inLive(
+      (world) =>
+        Effect.gen(function* () {
+          const { projectIds, idOf } = yield* linkProjects(world, roots);
+          const [checkout = "", website = ""] = projectIds;
+          archive = world.studioStore.archiveProject(scopeA, checkout);
+          const results = yield* world.settings.imports.bringIn(scopeA, [
+            idOf.get("checkout") ?? "",
+            idOf.get("website") ?? "",
+          ]);
+          assert.deepStrictEqual(
+            results.map((one) => (Predicate.isTagged(one, "refused") ? one.reason : "added")),
+            ["changed", "added"],
+          );
+          const [added, ...others] = yield* world.store.list(scopeA.accountId);
+          assert.lengthOf(others, 0);
+          assert.deepStrictEqual(
+            yield* world.studioStore.getConnectionProjects(scopeA, added?.connectionId ?? ""),
+            [website],
+          );
+        }),
+      {
+        agentsHome,
+        wrapStore: (real) => ({
+          // Once both folders are known.
+          listCodebases: (scope, filter) =>
+            real.listCodebases(scope, filter).pipe(
+              Effect.tap((found) => {
+                const now = archive;
+                if (found[0]?.name !== "website") return Effect.void;
+                archive = Effect.void;
+                return now.pipe(Effect.orDie);
+              }),
+            ),
+        }),
+      },
+    );
+  });
+
+  it.live("leaves nothing behind of one that can't be saved", () => {
+    const { agentsHome, roots } = makeSetups();
+    const storageRoot = makeTempDir();
+    let isBroken = false;
+    return inLive(
+      (world) =>
+        Effect.gen(function* () {
+          const { idOf } = yield* linkProjects(world, roots);
+          isBroken = true;
+          const results = yield* world.settings.imports.bringIn(scopeA, [
+            idOf.get("checkout") ?? "",
+          ]);
+          assert.deepInclude(results[0], { _tag: "refused", reason: "failed" });
+          assert.deepStrictEqual(yield* world.store.list(scopeA.accountId), []);
+          assert.deepStrictEqual(yield* world.studioStore.listKnownConnectionIds(scopeA), []);
+        }),
+      {
+        agentsHome,
+        storageRoot,
+        mayProjectsBeSaved: () => {
+          // From here on a folder is in the place of the connections' file.
+          if (isBroken) {
+            const file = path.join(
+              storageRoot,
+              "connections",
+              connectionFileName(scopeA.accountId),
+            );
+            rmSync(file, { recursive: true, force: true });
+            mkdirSync(path.join(file, "in the way"), { recursive: true });
+          }
+          return true;
+        },
+      },
+    );
+  });
+
+  it.live("keeps one to its project when the workspace is cleaned up meanwhile", () => {
+    const { agentsHome, roots } = makeSetups();
+    let clean: Effect.Effect<void> = Effect.void;
+    return inLive(
+      (world) =>
+        Effect.gen(function* () {
+          const { projectIds, idOf } = yield* linkProjects(world, roots);
+          clean = portsOf(world).workspaces.opened(scopeA);
+          yield* world.settings.imports.bringIn(scopeA, [idOf.get("checkout") ?? ""]);
+          yield* Effect.sleep(50);
+          const [added] = yield* world.store.list(scopeA.accountId);
+          assert.deepStrictEqual(
+            yield* world.studioStore.getConnectionProjects(scopeA, added?.connectionId ?? ""),
+            projectIds.slice(0, 1),
+          );
+        }),
+      {
+        agentsHome,
+        wrapStore: (real) => ({
+          setConnectionProjects: (...args) =>
+            real
+              .setConnectionProjects(...args)
+              .pipe(Effect.tap(() => clean.pipe(Effect.andThen(Effect.yieldNow)))),
+        }),
+      },
+    );
+  });
+});
+
+describe("a tool brought in from an agent", () => {
+  it.live("is only looked at and added, and waits for the person's yes", () => {
+    const tool = makeTool();
+    const agentsHome = tool.folder;
+    mkdirSync(path.join(agentsHome, ".codex"));
+    const settingsFile = path.join(agentsHome, ".codex", "config.toml");
+    writeFileSync(
+      settingsFile,
+      `[mcp_servers.Tokens]\ncommand = "./run"\ncwd = ${JSON.stringify(agentsHome)}\n`,
+    );
+    const before = readFileSync(settingsFile, "utf8");
+    return inLive(
+      (world) =>
+        Effect.gen(function* () {
+          const { imports, local } = world.settings;
+          const [found, ...others] = (yield* imports.review(scopeA)).candidates;
+          assert.lengthOf(others, 0);
+          assert.isDefined(found);
+          assert.isTrue(found.canImport);
+          world.events.length = 0;
+          const [added] = yield* imports.bringIn(scopeA, [found.candidateId]);
+          assert(added !== undefined && Predicate.isTagged(added, "added"));
+          const { connectionId } = added;
+          yield* eventually(() => world.events.some(({ kind }) => kind === "changed"));
+
+          const { tools } = yield* startAgent(world);
+          assert.deepStrictEqual(yield* namesFor(tools), []);
+          assert.deepInclude(yield* world.settings.read(scopeA, connectionId), {
+            status: "needs_trust",
+            workspaceIds: [scopeA.workspaceId],
+          });
+          const { untrusted } = yield* local.read(scopeA, connectionId);
+          assert.isString(untrusted?.reviewId);
+          assert.deepStrictEqual(tool.log(), []);
+
+          yield* local.trust(scopeA, untrusted?.reviewId ?? "", noValues);
+          yield* eventually(() => isIdle(world, connectionId));
+          assert.isAbove(tool.log().length, 0);
+          assert.strictEqual((yield* world.settings.read(scopeA, connectionId)).status, "ready");
+
+          const copies = yield* imports.ownCopies(scopeA, {
+            kind: "new_thread",
+            provider: "codex",
+            projectId: null,
+            codebaseId: null,
+          });
+          assert.deepStrictEqual(
+            copies.map((one) => [one.connectionId, one.source.file]),
+            [[connectionId, "~/.codex/config.toml"]],
+          );
+          yield* imports.showFile(scopeA, "~/.codex/config.toml");
+          assert.deepStrictEqual(world.harness.revealedPaths, [settingsFile]);
+          assert.strictEqual(
+            (yield* Effect.flip(imports.showFile(scopeA, "/etc/hosts"))).reason,
+            "gone",
+          );
+          assert.strictEqual(readFileSync(settingsFile, "utf8"), before);
+        }),
+      { agentsHome },
+    );
+  });
 });

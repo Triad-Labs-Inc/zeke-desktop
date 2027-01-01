@@ -204,6 +204,61 @@ describe("the apps of a thread", () => {
     expect(row("Stripe").getByRole("button", { name: "Sign in" })).toBeTruthy();
   });
 
+  it("says which of them the agent also has by itself, and looks only once it is open", async () => {
+    const source = {
+      provider: "claude-code",
+      level: "user",
+      projectId: null,
+      codebaseId: null,
+      file: "~/.claude.json",
+      name: "linear",
+      isOff: false,
+    } as const;
+    const { zeke, user } = await openThread(
+      {},
+      {
+        connections: {
+          findOwnCopies: () =>
+            answered([
+              { connectionId: "connection-linear", source },
+              { connectionId: "connection-of-no-thread", source },
+            ]),
+          showAgentSetup: () => ({ status: "error", message: "It is gone." }),
+        },
+      },
+    );
+    const asked = () => zeke.connectionCalls.filter(({ name }) => name === "findOwnCopies");
+    const button = await trigger();
+    expect(asked()).toHaveLength(0);
+    await user.click(button);
+    const picker = within(await screen.findByRole("dialog"));
+    expect(await picker.findByText("Claude Code also has its own Linear")).toBeTruthy();
+    expect(picker.getByText("Zeke’s rules don’t count there.")).toBeTruthy();
+    expect(asked()).toHaveLength(1);
+    expect(asked()[0]?.args[2]).toEqual({ kind: "thread", provider: "claude-code", chatId });
+    await user.click(picker.getByRole("button", { name: /^Show ~\/\.claude/ }));
+    expect((await picker.findByRole("alert")).textContent).toBe("It is gone.");
+  });
+
+  it("looks for the agent's own again once an app was added to this workspace", async () => {
+    const [linear, sentry] = connected;
+    if (!linear || !sentry) throw new Error("no apps");
+    const threadWith = (isOutsideWorkspace: boolean) =>
+      threadApps({ connections: [inThread(linear), inThread(sentry, { isOutsideWorkspace })] });
+    const { zeke, main } = await openPicker({}, { thread: threadWith(true) });
+    const asked = () => zeke.connectionCalls.filter(({ name }) => name === "findOwnCopies");
+    await waitFor(() => expect(asked()).toHaveLength(1));
+    main.thread = threadWith(false);
+    act(() =>
+      zeke.pushConnectionsNotice({
+        accountId: adaAccount.id,
+        workspaceId: appsScope.workspaceId,
+        kind: "changed",
+      }),
+    );
+    await waitFor(() => expect(asked()).toHaveLength(2));
+  });
+
   it("turns an app off with the keyboard, for this thread, while the agent works", async () => {
     const { user, callsTo } = await openThread({ runs: [makeRun({ status: "running" })] });
     const button = await trigger();

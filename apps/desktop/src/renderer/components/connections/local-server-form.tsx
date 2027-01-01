@@ -1,9 +1,14 @@
-import { CheckIcon, PlusIcon, TriangleAlertIcon } from "lucide-react";
+import { CheckIcon, LockIcon, PlusIcon, TriangleAlertIcon } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 import type { LocalServerDraft, LocalValue } from "../../../localServersIpc.ts";
 import type { ConnectionEncoded } from "../../../connectionsIpc.ts";
 import { answerOf, noAnswer } from "../../lib/connectionAnswers.ts";
-import { nameProblem, refusalWords, valueWords } from "../../lib/localServerWords.ts";
+import {
+  nameProblem,
+  projectsWords,
+  refusalWords,
+  valueWords,
+} from "../../lib/localServerWords.ts";
 import { useConnectionProjects, useCurrentProjectId } from "../../lib/useConnectionProjects.ts";
 import type { ConnectionsScope } from "../../lib/useConnections.ts";
 import {
@@ -17,13 +22,23 @@ import { Notice } from "../notice.tsx";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
 import { RadioGroup, RadioGroupItem } from "../ui/radio-group.tsx";
-import { BackButton, ConnectionGroup, FactRow, RowsCard, RowWords } from "./connection-parts.tsx";
+import {
+  BackButton,
+  ConnectionGroup,
+  FactRow,
+  QuietNotice,
+  RowsCard,
+  RowWords,
+} from "./connection-parts.tsx";
 import { LocalServerReview } from "./local-server-review.tsx";
 
 const mono = "font-mono text-xs";
 
-/** Only in the project the person is in, or in every one. */
-export type LocalServerPlaces = "one" | "all";
+/**
+ * Only in the project the person is in, only in `own` ones that its agent has it in, or in every
+ * one. A yes to the second is none to the first, should those projects go meanwhile.
+ */
+export type LocalServerPlaces = "one" | "own" | "all";
 
 /** A new tool on this computer (board b10K). Nothing runs from here. */
 export function AddLocalServer({
@@ -31,6 +46,8 @@ export function AddLocalServer({
   setup,
   chosen,
   onChoose,
+  onlyInIds,
+  leftOut,
   onCancel,
 }: {
   scope: ConnectionsScope;
@@ -38,22 +55,45 @@ export function AddLocalServer({
   /** Where agents can use it; `null` until the person says so. */
   chosen: LocalServerPlaces | null;
   onChoose: (places: LocalServerPlaces) => void;
+  /** The only projects that an agent has it in; `null` for everywhere, and for a new one. */
+  onlyInIds: ReadonlyArray<string> | null;
+  /** What was not taken from the agent's settings, in words. */
+  leftOut: string | null;
   onCancel: () => void;
 }) {
   const { projects, error, reload } = useConnectionProjects(scope);
   const currentId = useCurrentProjectId();
   const current = projects?.find(({ projectId }) => projectId === currentId) ?? projects?.[0];
+  // Not wider than where its agent had it, unless the person says so.
+  const own = projects?.filter(({ projectId }) => onlyInIds?.includes(projectId)) ?? [];
+  const some = own.length > 0 ? own : current === undefined ? [] : [current];
+  const few = own.length > 0 ? "own" : "one";
+  // None of its own is left, and no other project takes their place by itself.
+  const isUnplaced = onlyInIds !== null && few === "one" && chosen !== "one";
   // Without a project there is only everywhere, and that the person says themselves. What was
   // chosen before a look at the command counts only while it shows here.
   const place =
-    projects === undefined ? null : chosen === "all" ? "all" : current === undefined ? null : "one";
-  const projectIds = place === "one" && current !== undefined ? [current.projectId] : null;
+    projects === undefined
+      ? null
+      : chosen === "all"
+        ? "all"
+        : some.length === 0 || isUnplaced
+          ? null
+          : few;
+  const projectIds = place === few ? some.map(({ projectId }) => projectId) : null;
   const baseId = useId();
   return (
     <div className="flex flex-col gap-7">
       <p className="text-muted-foreground">
         For a tool that runs as a program here. Its help page shows the command to use.
       </p>
+      {leftOut === null ? null : (
+        <QuietNotice
+          icon={LockIcon}
+          title="Something is missing in this command"
+          detail={leftOut}
+        />
+      )}
       <LocalServerForm
         scope={scope}
         setup={setup}
@@ -77,16 +117,22 @@ export function AddLocalServer({
                 aria-label="Where agents can use it"
                 disabled={setup.isChecking}
                 value={place}
-                onValueChange={(next) => onChoose(next === "one" ? "one" : "all")}
+                onValueChange={(next) => onChoose(next === few ? few : "all")}
                 className="gap-0 divide-y"
               >
-                {current === undefined ? null : (
+                {some.length === 0 ? null : (
                   <label className="flex items-center gap-3 py-3.5">
-                    <RadioGroupItem value="one" aria-labelledby={`${baseId}-one`} />
+                    <RadioGroupItem value={few} aria-labelledby={`${baseId}-one`} />
                     <RowWords
                       titleId={`${baseId}-one`}
-                      title={`Only in ${current.name}`}
-                      detail="Threads in this project"
+                      title={
+                        some.length === 1
+                          ? `Only in ${some[0]?.name ?? ""}`
+                          : `Only in ${projectsWords(some.map(({ name }) => name))}`
+                      }
+                      detail={
+                        some.length === 1 ? "Threads in this project" : "Threads in these projects"
+                      }
                     />
                   </label>
                 )}

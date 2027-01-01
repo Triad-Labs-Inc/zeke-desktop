@@ -294,6 +294,10 @@ export const makeStudioConnectionPorts = (deps: {
         projectIds: ReadonlyArray<string> | null,
       ) => inOpen(scope, studio.setConnectionProjects(scope, connectionId, projectIds)),
       projectsOf: ports.directory.getConnectionProjects,
+      /** `null` for those linked to Personal. */
+      codebasesOf: (scope: StudioScope, projectId: string | null) =>
+        inOpen(scope, studio.listCodebases(scope, { projectId })),
+      chatOf: (scope: StudioScope, chatId: string) => inOpen(scope, studio.getChat(scope, chatId)),
       /**
        * Makes a connection for these projects only, or for all with `null`. They are saved first,
        * so that whatever goes wrong it is never open to more of them; a crash in between leaves

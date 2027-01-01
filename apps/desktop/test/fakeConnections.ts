@@ -135,6 +135,22 @@ export function fakeConnectionsApi({ connections = {} }: FakeConnectionsOptions)
       record("showLocalScript", args);
       return (await connections.showLocalScript?.(...args)) ?? off;
     },
+    reviewAgentSetups: async (...args) => {
+      record("reviewAgentSetups", args);
+      return (await connections.reviewAgentSetups?.(...args)) ?? off;
+    },
+    bringInFromAgents: async (...args) => {
+      record("bringInFromAgents", args);
+      return (await connections.bringInFromAgents?.(...args)) ?? off;
+    },
+    findOwnCopies: async (...args) => {
+      record("findOwnCopies", args);
+      return (await connections.findOwnCopies?.(...args)) ?? off;
+    },
+    showAgentSetup: async (...args) => {
+      record("showAgentSetup", args);
+      return (await connections.showAgentSetup?.(...args)) ?? off;
+    },
     onConnectionsNotice: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);

@@ -239,6 +239,15 @@ across workspaces or run in background sweeps/queues:
 - **Signing out of Zeke deletes that account's connections, names and rules too:** they are useless
   without the sign-ins. A session that ended by itself deletes nothing, as nobody chose that, so
   whatever uses a connection must check that its account is signed in.
+- **Zeke reads the settings files of a person's agents for their MCP servers, and only that**
+  ([agentSetups.ts](../../apps/desktop/src/main/connections/imports/agentSetups.ts)). They hold keys,
+  so only what its form or its place proves harmless goes on from where a file is parsed; the rest is
+  left out, and named only if the name looks like one. Never list what a secret looks like instead:
+  the next one looks different. Never ask the agent's CLI instead:
+  listing its servers starts them. A pick's id is made with a key that only this run of the app
+  knows, since a plain hash of an entry would let a short password in it be guessed. Zeke never
+  changes those files, so an agent may have an app twice, and its own copy skips Zeke's rules: the
+  person is told, by address or command, as a name proves nothing.
 
 ## Roles and guests
 

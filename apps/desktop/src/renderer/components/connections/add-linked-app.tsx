@@ -6,6 +6,7 @@ import type {
   ConnectionToolEncoded,
   FoundApp,
 } from "../../../connectionsIpc.ts";
+import { type FromSetup, setupChangedWords } from "../../lib/agentSetupWords.ts";
 import { type ConnectingStage, useConnecting } from "../../lib/useConnecting.ts";
 import { answerOf, noAnswer } from "../../lib/connectionAnswers.ts";
 import type { ConnectionsScope } from "../../lib/useConnections.ts";
@@ -35,16 +36,23 @@ const nameFor = (given: string): string =>
 /** An app by its link (board 5): found first, then added with its rules. */
 export function AddLinkedApp({
   scope,
+  firstLink,
+  from,
   onAdded,
   onCancel,
 }: {
   scope: ConnectionsScope;
+  /** What stands in the field already; the person still asks Zeke to look at it. */
+  firstLink: string;
+  /** Set when an agent has it already. */
+  from: FromSetup | null;
   onAdded: (connection: ConnectionEncoded) => void;
   onCancel: () => void;
 }) {
+  const onlyIn = from?.onlyIn ?? null;
   const connecting = useConnecting(scope);
   const { stage, start, cancel } = connecting;
-  const [link, setLink] = useState("");
+  const [link, setLink] = useState(firstLink);
   const [hasChecked, setHasChecked] = useState(false);
   const linkId = useId();
   const linkInput = useRef<HTMLInputElement>(null);
@@ -60,7 +68,11 @@ export function AddLinkedApp({
 
   const check = () => {
     setHasChecked(true);
-    return start({ kind: "link", url: link.trim() });
+    return start({
+      kind: "link",
+      url: link.trim(),
+      ...(from === null ? {} : { candidateId: from.candidateId }),
+    });
   };
   const progress = progressOf(stage);
   const said =
@@ -74,6 +86,7 @@ export function AddLinkedApp({
     <div className="flex flex-col gap-7">
       <p className="text-muted-foreground">
         Paste the link from the app’s help page. It’s often called an MCP server link.
+        {onlyIn === null ? null : ` Agents will use it ${onlyIn.words}.`}
       </p>
 
       <form
@@ -183,6 +196,8 @@ const progressOf = (stage: ConnectingStage): { title: string; detail: string } |
             title: "This app isn’t added",
             detail: "It didn’t get your agreement. Nothing was saved.",
           };
+        case "setup_changed":
+          return { title: "This app isn’t added", detail: setupChangedWords };
         case "needs_admin":
           return {
             title: "This app isn’t added",

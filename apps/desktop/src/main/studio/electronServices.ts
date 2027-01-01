@@ -158,18 +158,13 @@ export const startStudioBootstrap = (options: {
     return bootstrap;
   });
 
-export const studioServiceLayer = (options: {
+/** Studio's folders. One layer, which Connections shares to know the folders people linked. */
+export const studioDirectoriesLayer = (options: {
   readonly build: DesktopBuild;
   readonly storageFolder: string;
   readonly storageRoot: string;
-  /** Where Studio's agents read channels and Spaces (`studioWorkspaceLayer.ts`). */
-  readonly serverAddress: string | undefined;
-  readonly appPageUrl: string;
-  /** `board-preview.html` beside the app's page. */
-  readonly boardPreviewPageUrl: string;
-  readonly bootstrap: Pick<StudioBootstrap, "store" | "supervisor" | "enabled">;
-}) => {
-  const studioDirectories = StudioDirectories.layer.pipe(
+}) =>
+  StudioDirectories.layer.pipe(
     Layer.provide([
       Layer.succeed(
         StudioDirectoriesConfig,
@@ -183,6 +178,17 @@ export const studioServiceLayer = (options: {
       electronStudioFileShell,
     ]),
   );
+
+export const studioServiceLayer = (options: {
+  readonly directories: ReturnType<typeof studioDirectoriesLayer>;
+  readonly storageRoot: string;
+  /** Where Studio's agents read channels and Spaces (`studioWorkspaceLayer.ts`). */
+  readonly serverAddress: string | undefined;
+  readonly appPageUrl: string;
+  /** `board-preview.html` beside the app's page. */
+  readonly boardPreviewPageUrl: string;
+  readonly bootstrap: Pick<StudioBootstrap, "store" | "supervisor" | "enabled">;
+}) => {
   const modelCache = makeFileStudioModelCache(
     path.join(options.storageRoot, "studio-model-cache.json"),
   );
@@ -210,7 +216,7 @@ export const studioServiceLayer = (options: {
       electronStudioListener(options.appPageUrl),
       electronSystemBrowser,
       electronClipboard,
-      studioDirectories,
+      options.directories,
       studioWorkspaceLayer({ serverAddress: options.serverAddress }).pipe(
         Layer.provide(DocSocket.layerWith(openNetWebSocket)),
       ),
@@ -228,7 +234,7 @@ export const studioServiceLayer = (options: {
     Layer.provide([
       store,
       supervisor,
-      studioDirectories,
+      options.directories,
       MachineReadings.layer,
       electronStudioMachineLoadListener(options.appPageUrl),
     ]),

@@ -1,7 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { connectionRuleOf, ConnectionView } from "@zeke/shared";
 import { Clock, Deferred, Effect, Fiber, Schema } from "effect";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import { makeConnectedApps } from "../src/main/connections/connectedApps.ts";
@@ -77,6 +78,14 @@ const quietRemote: RemoteAppsService = {
   revoke: () => Effect.void,
 };
 const linearView = Schema.decodeSync(ConnectionView)(fakeConnection());
+const newProject = (world: LiveWorld, name: string) =>
+  Effect.map(world.studioStore.createProject(scopeA, { name }), ({ projectId }) => projectId);
+const projectsOf = (world: LiveWorld, connectionId: string) =>
+  portsOf(world).directory.getConnectionProjects(scopeA, connectionId);
+const noProjects = {
+  placesOf: () => Effect.succeed(null),
+  createInProjects: () => Effect.die(new Error("Nothing here is for some projects only")),
+};
 const isEmpty = (world: LiveWorld) =>
   Effect.gen(function* () {
     assert.deepStrictEqual(yield* world.settings.list(scopeA), []);
@@ -289,6 +298,7 @@ describe("connecting a listed app", () => {
           const told: Array<string> = [];
           const disconnected: Array<string> = [];
           const connecting = yield* makeConnecting({
+            ...noProjects,
             directory: [{ ...linearApp, appId: "desk" }],
             store: {
               ...store,
@@ -376,6 +386,7 @@ describe("connecting a listed app", () => {
         const reading = yield* Deferred.make<void>();
         const go = yield* Deferred.make<void>();
         const connecting = yield* makeConnecting({
+          ...noProjects,
           directory: [{ ...linearApp, appId: "desk" }],
           store: {
             ...store,
@@ -423,6 +434,149 @@ describe("connecting a listed app", () => {
       }).pipe(Effect.scoped),
     ),
   );
+});
+
+/** A project with a folder, and what of the agents' setups the app's address is. */
+const foundInSetup = (world: LiveWorld, root: string) =>
+  Effect.gen(function* () {
+    const projectId = yield* newProject(world, "Checkout");
+    yield* newProject(world, "Other");
+    yield* world.studioStore.attachCodebase(scopeA, {
+      projectId,
+      name: "checkout",
+      rootPath: root,
+      isGitRepo: false,
+      defaultBranch: null,
+      gitCommonDir: null,
+    });
+    const { candidates } = yield* world.settings.imports.review(scopeA);
+    assert.lengthOf(candidates, 1);
+    return { projectId, candidateId: candidates[0]?.candidateId ?? "" };
+  });
+const agentSetup = ({ app }: LiveWorld) => ({
+  mcpServers: { Desk: { type: "http", url: app.serverUrl } },
+});
+const writeSetup = (folder: string, name: string, settings: object) =>
+  writeFileSync(path.join(folder, name), JSON.stringify(settings));
+
+describe("an app that an agent has already", () => {
+  it.live.each(["app", "link"] as const)("is never open to other projects: %s", (kind) => {
+    const root = realpathSync(makeTempDir());
+    /** What the workspace had saved of it at the moment the connection itself was. */
+    const atSaving: Array<unknown> = [];
+    let world: LiveWorld | undefined;
+    return inLive(
+      (live) =>
+        Effect.gen(function* () {
+          world = live;
+          writeSetup(root, ".mcp.json", agentSetup(live));
+          const { projectId, candidateId } = yield* foundInSetup(live, root);
+          const target = { ...(kind === "app" ? desk : link(live)), candidateId };
+          const attemptId = yield* connectUntil(
+            live,
+            target,
+            kind === "app" ? "connected" : "found",
+          );
+          if (kind === "link") {
+            const added = yield* live.settings.addLinkedApp(scopeA, attemptId, {
+              name: "Our desk",
+              tools: [],
+            });
+            assert.deepStrictEqual(added.projectIds, [projectId]);
+          } else {
+            const last = lastStep(live, attemptId);
+            assert(last?.step === "connected");
+            assert.deepStrictEqual(last.connection.projectIds, [projectId]);
+          }
+          const [saved] = yield* live.store.list(scopeA.accountId);
+          assert.deepStrictEqual(yield* projectsOf(live, saved?.connectionId ?? ""), [projectId]);
+          assert.deepStrictEqual(atSaving, [[projectId]]);
+        }),
+      {
+        wrapConnections: (real) => ({
+          create: (accountId, values) =>
+            Effect.gen(function* () {
+              const { connectionId = "" } = values;
+              if (world !== undefined) {
+                atSaving.push(yield* projectsOf(world, connectionId).pipe(Effect.orDie));
+              }
+              return yield* real.create(accountId, values);
+            }),
+        }),
+      },
+    );
+  });
+
+  it.live.each(["app", "link"] as const)(
+    "is not saved, and its sign-in is given back, once it was turned off somewhere: %s",
+    (kind) => {
+      const root = realpathSync(makeTempDir());
+      const agentsHome = makeTempDir();
+      return inLive(
+        (world) =>
+          Effect.gen(function* () {
+            writeSetup(agentsHome, ".claude.json", agentSetup(world));
+            const { candidateId } = yield* foundInSetup(world, root);
+            const target = { ...(kind === "app" ? desk : link(world)), candidateId };
+            const turnOff = () =>
+              writeSetup(agentsHome, ".claude.json", {
+                ...agentSetup(world),
+                projects: { [root]: { disabledMcpServers: ["Desk"] } },
+              });
+            if (kind === "app") {
+              world.onPage = async (page) => {
+                turnOff();
+                return fetch(world.app.agreedAnswer(page));
+              };
+              const attemptId = yield* connectUntil(world, target, "stopped");
+              const last = lastStep(world, attemptId);
+              assert(last?.step === "stopped");
+              assert.strictEqual(last.reason, "setup_changed");
+            } else {
+              const attemptId = yield* connectUntil(world, target, "found");
+              turnOff();
+              assert.strictEqual(
+                yield* reasonOf(
+                  world.settings.addLinkedApp(scopeA, attemptId, { name: "Our desk", tools: [] }),
+                ),
+                "setup_changed",
+              );
+            }
+            yield* eventually(() => world.app.state.revoked.length > 0);
+            yield* isEmpty(world);
+            assert.strictEqual(
+              yield* reasonOf(world.settings.startConnecting(scopeA, randomUUID(), target)),
+              "setup_changed",
+            );
+          }),
+        { agentsHome },
+      );
+    },
+  );
+
+  it.live("is not saved for a project that is archived just before", () => {
+    const root = realpathSync(makeTempDir());
+    let atSaving: Effect.Effect<unknown, unknown> = Effect.void;
+    return inLive(
+      (world) =>
+        Effect.gen(function* () {
+          writeSetup(root, ".mcp.json", agentSetup(world));
+          const { projectId, candidateId } = yield* foundInSetup(world, root);
+          const target = { ...desk, candidateId };
+          atSaving = world.studioStore.archiveProject(scopeA, projectId);
+          const last = lastStep(world, yield* connectUntil(world, target, "stopped"));
+          assert(last?.step === "stopped");
+          assert.strictEqual(last.reason, "setup_changed");
+          yield* isEmpty(world);
+        }),
+      {
+        wrapStore: (real) => ({
+          setConnectionProjects: (...args) =>
+            atSaving.pipe(Effect.ignore, Effect.andThen(real.setConnectionProjects(...args))),
+        }),
+      },
+    );
+  });
 });
 
 describe("an app behind a link", () => {

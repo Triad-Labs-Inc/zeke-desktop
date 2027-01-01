@@ -229,7 +229,7 @@ function Untrusted({
               : "The command changed, so Zeke stopped it"}
         </h3>
         <p className="text-detail leading-5 text-muted-foreground">
-          {`${differences.length === 0 ? "" : changed}Agents can’t use it until you check it again.`}
+          {`${differences.length === 0 ? "" : changed}Agents can’t use it until you check it${trustedAt === null ? "" : " again"}.`}
         </p>
       </div>
       {differences.length > 0 ? (

@@ -10,6 +10,7 @@ import {
   shell,
 } from "electron";
 import { Cause, Effect, Layer } from "effect";
+import { homedir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -265,6 +266,7 @@ import { ServerApi } from "./ServerApi.ts";
 import {
   startStudioBootstrap,
   type StudioBootstrap,
+  studioDirectoriesLayer,
   studioServiceLayer,
 } from "./studio/electronServices.ts";
 import { boardPreviewPageName } from "../studioBoardPreviewPage.ts";
@@ -578,14 +580,17 @@ const servicesLayer = (
   const inbox = Inbox.layer.pipe(Layer.provide([server, electronInboxListener(appPageUrl())]));
   const search = Search.layer.pipe(Layer.provide(server));
   const connectedAgents = ConnectedAgentsCalls.layer.pipe(Layer.provide(server));
+  const studioDirectories = studioDirectoriesLayer({ build, storageFolder, storageRoot: storage });
   // Studio and Settings share this one.
   const connectedApps = connectionsLayer({
     isEnabled: connectionsEnabled && studioBootstrap.enabled,
     directory: readyApps,
     remote: { version: app.getVersion(), clientMetadataUrl: null },
     folder: connectionsFolder,
+    agentSetups: { home: homedir(), environment: process.env },
   }).pipe(
     Layer.provide([
+      studioDirectories,
       Layer.succeed(StudioStore, studioBootstrap.store),
       Layer.succeed(RunnerSupervisor, studioBootstrap.supervisor),
       electronStudioFileShell,
@@ -649,8 +654,7 @@ const servicesLayer = (
   const deckExport = DeckExport.layer(electronDeckExportShell);
   const docExport = DocExport.layer(electronWorkbookSaveCopy);
   const studio = studioServiceLayer({
-    build,
-    storageFolder,
+    directories: studioDirectories,
     storageRoot: storage,
     serverAddress,
     appPageUrl: appPageUrl(),

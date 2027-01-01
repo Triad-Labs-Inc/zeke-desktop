@@ -9,11 +9,21 @@ import {
   StudioIsoTimestamp,
   StudioNonEmptyId,
   EnvironmentName,
+  StudioChatId,
+  StudioCodebaseId,
+  StudioProjectId,
+  StudioProvider,
   WorkspaceId,
 } from "@zeke/shared";
 import { connectionLimits } from "@zeke/shared/connectionRules";
 import { localServerLimits } from "@zeke/shared/localServerRules";
 import { Context, Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
+import {
+  connectionImportLimits,
+  type ConnectionImportResult,
+  type ConnectionImportReview,
+  type NativeConnectionDuplicate,
+} from "../../connectionImportsIpc.ts";
 import type {
   ConnectionActivityPage,
   ConnectionEncoded,
@@ -66,6 +76,8 @@ export const connectionsNotices = {
   notKept: "Zeke can’t keep one of these values. Take it out, and set it before you open Zeke.",
   reviewOver: "Zeke does not have this command in mind any more. Check it once more.",
   projectGone: "One of these projects is gone. Choose again.",
+  setupChanged:
+    "Your agents’ settings for it changed meanwhile. Nothing was saved. Look at it once more.",
   foundChanged: "The app changed its tools meanwhile. Check the link again.",
 } as const;
 
@@ -78,15 +90,23 @@ const most = Schema.isMaxLength(connectionLimits.maxToolsPerConnection);
 
 const isServer = Schema.is(RemoteConnectionServer);
 
+const SomeProjectIds = Schema.Array(
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+).check(Schema.isMinLength(1), Schema.isMaxLength(1_000));
+
+const CandidateId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128));
+
 const Target = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("app"),
     appId: StudioNonEmptyId,
     access: Schema.Literals(["all", "read"]),
+    candidateId: Schema.optionalKey(CandidateId),
   }),
   Schema.Struct({
     kind: Schema.Literal("link"),
     url: Schema.Trim.check(Schema.isMaxLength(2_048)),
+    candidateId: Schema.optionalKey(CandidateId),
   }),
   Schema.Struct({ kind: Schema.Literal("connection"), connectionId: ConnectionId }),
 ]);
@@ -139,12 +159,7 @@ const decodeActivity = Schema.decodeUnknownOption(
     ),
   }),
 );
-const ProjectIds = Schema.NullOr(
-  Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(1_000),
-  ),
-);
+const ProjectIds = Schema.NullOr(SomeProjectIds);
 const EnvironmentNames = Schema.Array(EnvironmentName).check(Schema.isMaxLength(50));
 const Draft = {
   name: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
@@ -182,6 +197,38 @@ const decodeTrust = Schema.decodeUnknownOption(
   }),
 );
 
+const decodePicks = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Named,
+    candidateIds: Schema.Array(StudioNonEmptyId).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(connectionImportLimits.maxPicks),
+    ),
+  }),
+);
+const decodeOwnCopies = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...Named,
+    place: Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literal("thread"),
+        provider: StudioProvider,
+        chatId: StudioChatId,
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("new_thread"),
+        provider: StudioProvider,
+        projectId: Schema.NullOr(StudioProjectId),
+        codebaseId: Schema.NullOr(StudioCodebaseId),
+      }),
+      Schema.Struct({ kind: Schema.Literal("connection"), connectionId: ConnectionId }),
+    ]),
+  }),
+);
+const decodeFile = Schema.decodeUnknownOption(
+  Schema.Struct({ ...Named, file: Schema.String.check(Schema.isMaxLength(32_768)) }),
+);
+
 const encodeView = Schema.encodeSync(ConnectionView);
 
 type Answers<Value> = (input: unknown) => Effect.Effect<ConnectionsAnswer<Value>>;
@@ -210,6 +257,10 @@ export interface ConnectionsIpcHandlers {
   readonly [IpcChannel.readLocalServer]: Answers<LocalServerDetails>;
   readonly [IpcChannel.stopLocalServerStart]: Answers<null>;
   readonly [IpcChannel.showLocalScript]: Answers<null>;
+  readonly [IpcChannel.reviewAgentSetups]: Answers<ConnectionImportReview>;
+  readonly [IpcChannel.bringInFromAgents]: Answers<ReadonlyArray<ConnectionImportResult>>;
+  readonly [IpcChannel.findOwnCopies]: Answers<ReadonlyArray<NativeConnectionDuplicate>>;
+  readonly [IpcChannel.showAgentSetup]: Answers<null>;
 }
 
 const problem = (message: string) => ({ status: "error", message }) as const;
@@ -274,6 +325,8 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
         return problem(connectionsNotices.limit);
       case "not_kept":
         return problem(connectionsNotices.notKept);
+      case "setup_changed":
+        return problem(connectionsNotices.setupChanged);
       case "changed":
       case "not_saved":
         return problem(otherwise);
@@ -491,6 +544,21 @@ const makeConnectionsIpcHandlers = Effect.gen(function* () {
     ),
     [IpcChannel.showLocalScript]: answer(decodeOne, notChosen, (scope, { connectionId }) =>
       connections.local.showScript(scope, connectionId).pipe(nothing),
+    ),
+    [IpcChannel.reviewAgentSetups]: answer(decodeNamed, notLoaded, (scope) =>
+      connections.imports.review(scope).pipe(Effect.map(done)),
+    ),
+    [IpcChannel.bringInFromAgents]: answer(decodePicks, notSaved, (scope, { candidateIds }) =>
+      connections.imports.bringIn(scope, candidateIds).pipe(Effect.map(done)),
+    ),
+    [IpcChannel.findOwnCopies]: answer(decodeOwnCopies, notLoaded, (scope, { place }) =>
+      connections.imports.ownCopies(scope, place).pipe(Effect.map(done)),
+    ),
+    [IpcChannel.showAgentSetup]: answer(decodeFile, notChosen, (scope, { file }) =>
+      connections.imports.showFile(scope, file).pipe(
+        nothing,
+        Effect.catchIf(isGone, () => Effect.succeed(problem(notChosen))),
+      ),
     ),
   };
   return handlers;
