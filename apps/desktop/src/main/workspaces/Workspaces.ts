@@ -1,5 +1,6 @@
 import {
   type AccountsView,
+  type AccountWorkspaces,
   InvalidWorkspaceRequest,
   type MessageRetentionEstimate,
   type MessageRetentionSaveAnswer,
@@ -796,6 +797,7 @@ const makeWorkspaces = Effect.gen(function* () {
   yield* accountsChanged;
 
   return Workspaces.of({
+    listsOfAllAccounts: Ref.get(lists).pipe(Effect.map(listsForView)),
     view,
     refresh,
     reload,
@@ -895,6 +897,11 @@ export class Workspaces extends Context.Service<
      * and its unsent messages are deleted too (the window warned first).
      */
     left(session: SignedInSession, workspaceId: string): Effect.Effect<void>;
+    /**
+     * The lists of every account that is not signed out, where `view` has
+     * only the active one's. For main-process services; never the window.
+     */
+    readonly listsOfAllAccounts: Effect.Effect<ReadonlyArray<AccountWorkspaces>>;
     /**
      * Runs `follower` after every change, right after the window is told,
      * like `Accounts.follow`: for main-process services that follow the

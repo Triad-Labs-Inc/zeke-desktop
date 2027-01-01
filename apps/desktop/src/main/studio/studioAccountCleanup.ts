@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import type { StudioAnswer } from "../../studioIpc.ts";
 import type { Accounts } from "../accounts/Accounts.ts";
+import type { ConnectionStoreService } from "../connections/ConnectionStore.ts";
 import type { Workspaces } from "../workspaces/Workspaces.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
@@ -20,6 +21,7 @@ import { formatStudioStoreError, studioDisabledAnswer } from "./studioProjection
  * Complete removal is serialized against re-authentication: it fences the
  * account out of scope opens, tears down active scopes, re-verifies the
  * account did not concurrently sign back in, clears cached provider state,
+ * deletes its app connections (gone since sign-out, unless that failed),
  * deletes ALL SQLite databases + `-wal`/`-shm`/`-journal` sidecars (including
  * any legacy unprefixed scope DBs for known workspaces), and trashes the
  * account's managed Studio directory tree (including staged previews).
@@ -122,6 +124,7 @@ export const deleteStudioAccountDataOp = (deps: {
   readonly endAccountDeletion?: (accountId: string) => void;
   readonly teardownAccountScopes: (accountId: string, reason: string) => Effect.Effect<void>;
   readonly clearAccountCapabilities: (accountId: string) => Effect.Effect<void>;
+  readonly connections: Pick<ConnectionStoreService, "forgetAccount">;
   readonly accountId: string;
 }): Effect.Effect<StudioAnswer<{ readonly trashedAccount: boolean }>> =>
   Effect.gen(function* () {
@@ -172,6 +175,17 @@ export const deleteStudioAccountDataOp = (deps: {
         };
       }
       yield* deps.clearAccountCapabilities(deps.accountId);
+      const isForgotten = yield* deps.connections.forgetAccount(deps.accountId).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false)),
+      );
+      if (!isForgotten) {
+        return {
+          ok: false as const,
+          error: "storage_error" as const,
+          message: "Zeke could not delete this account's app sign-ins. Try again.",
+        };
+      }
       const durableScopeHashes = yield* deps.directories.listAccountScopeHashes(deps.accountId);
       const allScopeHashes = Array.from(new Set([...knownScopeHashes, ...durableScopeHashes]));
       const deletedStoreFiles = yield* deps.store

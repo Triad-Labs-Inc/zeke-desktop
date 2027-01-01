@@ -424,6 +424,7 @@ const decodeUpdateSettings = Schema.decodeUnknownOption(
     fullAccessMaySend: Schema.optionalKey(Schema.Boolean),
     fullAccessMayEditSpaces: Schema.optionalKey(Schema.Boolean),
     fullAccessMayEditPersonal: Schema.optionalKey(Schema.Boolean),
+    fullAccessMayUseApps: Schema.optionalKey(Schema.Boolean),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );

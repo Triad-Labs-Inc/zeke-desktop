@@ -4,7 +4,10 @@ import { rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { Accounts, type SignedInSession, SystemBrowser } from "../src/main/accounts/Accounts.ts";
+import { ConnectionStore } from "../src/main/connections/ConnectionStore.ts";
+import { nodeConnectionFiles } from "../src/main/connections/connectionVault.ts";
 import { Clipboard } from "../src/main/members/Members.ts";
+import { makeTestCipher } from "./accountsFakes.ts";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore, type StudioStoreService } from "../src/main/studio/store/StudioStore.ts";
 import { Studio, StudioConfig, StudioListener } from "../src/main/studio/Studio.ts";
@@ -225,6 +228,7 @@ export const makeStudioHarness = (options?: {
     Workspaces,
     Workspaces.of({
       view: Effect.sync(() => workspacesView),
+      listsOfAllAccounts: Effect.sync(() => workspacesView.accounts),
       refresh: Effect.sync(() => workspacesView),
       reload: () => Effect.void,
       create: () => Effect.sync(() => workspacesView),
@@ -387,6 +391,12 @@ export const makeStudioHarness = (options?: {
       Layer.mergeAll(
         fakeAccountsLayer,
         fakeWorkspacesLayer,
+        ConnectionStore.layer.pipe(
+          Layer.provide([
+            makeTestCipher().layer,
+            nodeConnectionFiles(path.join(storageRoot, "connections")),
+          ]),
+        ),
         fakeBrowserLayer,
         fakeClipboardLayer,
         supervisorLayer,

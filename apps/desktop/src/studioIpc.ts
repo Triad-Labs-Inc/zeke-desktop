@@ -994,6 +994,7 @@ export interface StudioUpdateSettingsRequest extends StudioExpectedScopeGuard {
   readonly fullAccessMaySend?: boolean | undefined;
   readonly fullAccessMayEditSpaces?: boolean | undefined;
   readonly fullAccessMayEditPersonal?: boolean | undefined;
+  readonly fullAccessMayUseApps?: boolean | undefined;
 }
 
 export interface StudioUpdateDraftRequest extends StudioExpectedScopeGuard {

@@ -61,6 +61,7 @@ import type {
 } from "../../studioIpc.ts";
 import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
 import { Clipboard } from "../members/Members.ts";
+import { ConnectionStore } from "../connections/ConnectionStore.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { RunnerSupervisor } from "./RunnerSupervisor.ts";
 import { StudioStore, type StudioStoreError } from "./store/StudioStore.ts";
@@ -369,6 +370,7 @@ const studioStoppedNotice = "Studio stopped after repeated errors.";
 const makeStudio = Effect.gen(function* () {
   const accounts = yield* Accounts;
   const workspaces = yield* Workspaces;
+  const connections = yield* ConnectionStore;
   const browser = yield* SystemBrowser;
   const signIns: RunningSignIns = new Map();
   const signingOut = new Set<StudioProvider>();
@@ -2173,6 +2175,7 @@ const makeStudio = Effect.gen(function* () {
           },
           teardownAccountScopes,
           clearAccountCapabilities: capabilities.clearAccountState,
+          connections,
           accountId,
         }),
       ),

@@ -69,6 +69,15 @@
   [studioDatabase.ts](../../apps/desktop/src/main/studio/store/studioDatabase.ts)). It is never
   registered with `Cache.forgetAccount` or cache clean-ups; sign-out retains local Studio data and
   only explicit account removal deletes it.
+- **Only a workspace's own part of a connected app is in here**
+  ([studioConnectionOps.ts](../../apps/desktop/src/main/studio/store/studioConnectionOps.ts)): its
+  projects, choices per thread and 30 days of activity. The connection and its sign-in are the
+  account's (see [02_auth-and-isolation.md](02_auth-and-isolation.md)), in a file of their own that,
+  unlike this store, goes at sign-out. An app that hands out a new refresh token ends the old one, so
+  that file must have the new one on the disk before anyone uses what came with it, and a sign-in is
+  saved only over the generation it was read at.
+- **An activity line without an end is a call that left,** so the next start says nobody knows what
+  became of it. Never save one while the person is still being asked.
 - **Scope-owned private library:** Library files, originals, versions, and search entries belong to
   the scope rather than individual chats ([studioLibraryOps.ts](../../apps/desktop/src/main/studio/store/studioLibraryOps.ts)).
   Deleting a chat removes transient chat history and clears the source link while preserving library
