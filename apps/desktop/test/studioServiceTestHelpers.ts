@@ -4,6 +4,7 @@ import { rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { Accounts, type SignedInSession, SystemBrowser } from "../src/main/accounts/Accounts.ts";
+import type { ConnectionPorts } from "../src/main/connections/connectionPorts.ts";
 import { ConnectionStore } from "../src/main/connections/ConnectionStore.ts";
 import { nodeConnectionFiles } from "../src/main/connections/connectionVault.ts";
 import { Clipboard } from "../src/main/members/Members.ts";
@@ -118,6 +119,7 @@ export const makeStudioHarness = (options?: {
   readonly sending?: StudioSending["Service"];
   readonly notices?: StudioNotices["Service"];
   readonly spaceWriting?: StudioSpaceWriting["Service"];
+  readonly connections?: ConnectionPorts;
 }): StudioServiceHarness => {
   const storageRoot = options?.storageRoot ?? makeTempDir("zeke-studio-svc-db-");
   const studioRoot = options?.studioRoot ?? makeTempDir("zeke-studio-svc-root-");
@@ -427,6 +429,7 @@ export const makeStudioHarness = (options?: {
             ...(options?.slidesPreviewRenderer !== undefined
               ? { slidesPreviewRenderer: options.slidesPreviewRenderer }
               : {}),
+            ...(options?.connections !== undefined ? { connections: options.connections } : {}),
             ghBinary: options?.ghBinary ?? null,
             ...(options?.mailboxDelays !== undefined
               ? { mailboxDelays: options.mailboxDelays }

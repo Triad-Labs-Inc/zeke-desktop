@@ -1,4 +1,6 @@
 import {
+  type ConnectionCatalog,
+  type ConnectionToolResponse,
   defaultRunnerLimits,
   type MainToRunnerEnvelope,
   type MainToRunnerMessage,
@@ -13,6 +15,7 @@ import {
   type ZekeToolResponse,
 } from "@zeke/shared";
 import { Context, Effect, Layer, Schema } from "effect";
+import { connectionApprovalOf } from "../../connectionApproval.ts";
 import { makeEpochPgidRegistry } from "./pgidRegistry.ts";
 import { makeDurableAckTracker } from "./runnerAckTracker.ts";
 import {
@@ -23,6 +26,7 @@ import {
   type LimitToSave,
   type ProviderSessionBindingPolicy,
 } from "./runnerEventCommitter.ts";
+import { makeRunnerMainQuestions } from "./runnerMainQuestions.ts";
 import { makeRunnerPowerLifecycle } from "./runnerPowerLifecycle.ts";
 import {
   type LivenessAnswer,
@@ -32,6 +36,8 @@ import {
 } from "./runnerSupervisorControls.ts";
 import {
   type ActiveRunTrack,
+  type ConnectionCaller,
+  type ConnectionCallHandler,
   type InFlightRunCallTracker,
   makeInFlightRunCallTracker,
   type RunnerProcessHandle,
@@ -45,7 +51,11 @@ import {
   type VerifiedRunCaller,
   type ZekeToolCallHandler,
 } from "./runnerSupervisorTypes.ts";
-import { StudioNotFoundError, StudioStore } from "./store/StudioStore.ts";
+import {
+  StudioInvalidTransitionError,
+  StudioNotFoundError,
+  StudioStore,
+} from "./store/StudioStore.ts";
 
 /**
  * Supervises the single long-lived Studio utility process (`runner.js`) from
@@ -90,6 +100,11 @@ const setupInterrupted: ProviderSetupResult = {
   message: "Studio's helper stopped before setup finished. Try again.",
 };
 
+/** A call may wait for the person, so an agent can have many open. The runner holds the same limits. */
+const maxConnectionCallsPerRun = 32;
+const maxConnectionCalls = 512;
+const noConnectionTools: ConnectionCatalog = { tools: [], notice: null };
+
 const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
   Effect.gen(function* () {
     const store = yield* StudioStore;
@@ -127,8 +142,22 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const inFlightForgets = new Map<string, Promise<void>>();
     const docOpTracker = makeInFlightRunCallTracker();
     const zekeToolTracker = makeInFlightRunCallTracker();
+    const connectionTracker = makeInFlightRunCallTracker(
+      maxConnectionCallsPerRun,
+      maxConnectionCalls,
+    );
+    const catalogTracker = makeInFlightRunCallTracker(maxConnectionCallsPerRun, maxConnectionCalls);
+    /** By request; aborting one says that the agent waits no longer. */
+    const connectionRequests = new Map<
+      string,
+      { readonly runId: string; readonly leave: AbortController }
+    >();
     const drainRunCalls = async () => {
-      await Promise.all([docOpTracker.drainAll(), zekeToolTracker.drainAll()]);
+      await Promise.all(
+        [docOpTracker, zekeToolTracker, connectionTracker, catalogTracker].map((tracker) =>
+          tracker.drainAll(),
+        ),
+      );
     };
     const listeners = new Set<(event: SupervisedStudioEvent) => void>();
     const readyWaiters = new Set<(ready: boolean) => void>();
@@ -166,7 +195,22 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
     const emitStateChanged = () => notify({ kind: "state_changed", state: currentState() });
 
+    /** Ends what a run asked connected apps for, with its open questions; every run's without `runId`. */
+    const endConnectionCalls = (runId?: string): void => {
+      mainQuestions.end(runId);
+      for (const [requestId, request] of Array.from(connectionRequests)) {
+        if (runId !== undefined && request.runId !== runId) continue;
+        connectionRequests.delete(requestId);
+        request.leave.abort();
+      }
+      for (const id of runId === undefined ? Array.from(activeRuns.keys()) : [runId]) {
+        connectionHandler?.runEnded(id);
+      }
+    };
+
     const completeRun = (runId: string) => {
+      endConnectionCalls(runId);
+      mainQuestions.forget(runId);
       overflowedRuns.delete(runId);
       if (activeRuns.delete(runId)) {
         emitStateChanged();
@@ -209,6 +253,8 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       return task;
     };
 
+    const mainQuestions = makeRunnerMainQuestions({ store, runPromise, enqueueCommit, notify });
+
     const postToRunner = (payload: MainToRunnerMessage, targetEpoch = epoch): boolean => {
       if (currentProcess === undefined) {
         return false;
@@ -244,6 +290,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     let sessionPolicyProvider:
       ((provider: StudioProvider) => ProviderSessionBindingPolicy) | undefined;
     let zekeToolHandler: ZekeToolCallHandler | undefined;
+    let connectionHandler: ConnectionCallHandler | undefined;
     let documentOpHandler:
       | ((args: {
           readonly scope: StudioScope;
@@ -259,13 +306,22 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       isStopped: isShuttingDownOrStopped,
       commit: (track, payload) =>
         runPromise(
-          commitRunPayload(
-            store,
-            track,
-            payload,
-            sessionPolicyProvider,
-            isPausedByLimit,
-            limitToSave,
+          (payload["_tag"] === "RunTerminal" && payload.status === "completed"
+            ? mainQuestions.beforeCompletion(track)
+            : Effect.succeed(true)
+          ).pipe(
+            Effect.flatMap((isReady) =>
+              isReady
+                ? commitRunPayload(
+                    store,
+                    track,
+                    payload,
+                    sessionPolicyProvider,
+                    isPausedByLimit,
+                    limitToSave,
+                  )
+                : Effect.succeed({ outcome: "retryable_error" as const }),
+            ),
           ),
         ),
       onCommitted: (track, payload, detail) => {
@@ -279,6 +335,9 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           runId: payload.runId,
           ...(detail !== undefined ? { detail } : {}),
         });
+        if (payload["_tag"] === "ApprovalSettled") {
+          void mainQuestions.afterSettled(track);
+        }
       },
       onPermanentError: (track, payload) => {
         if (payload["_tag"] === "ApprovalRequested") {
@@ -377,14 +436,18 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       readonly runId: string;
       readonly tracker: InFlightRunCallTracker;
       readonly tag: RunnerToMainMessage["_tag"];
-      readonly handle: ((caller: VerifiedRunCaller) => Effect.Effect<Response>) | undefined;
+      readonly handle:
+        ((caller: VerifiedRunCaller, track: ActiveRunTrack) => Effect.Effect<Response>) | undefined;
+      /** The run stopped waiting, so the work is interrupted and nothing is answered. */
+      readonly signal?: AbortSignal;
+      readonly onSettled?: () => void;
       readonly reply: (response: Response) => MainToRunnerMessage;
       readonly refusals: Readonly<Record<"inactive" | "busy" | "failed", Response>>;
     }) => {
-      const { messageEpoch, handle, refusals } = call;
+      const { messageEpoch, handle, refusals, signal } = call;
       const isLive = () => messageEpoch === epoch && !isShuttingDownOrStopped();
       const sendReply = (response: Response) => {
-        if (isLive()) {
+        if (isLive() && signal?.aborted !== true) {
           postToRunner(call.reply(response), messageEpoch);
         }
       };
@@ -396,21 +459,69 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         handle === undefined
       ) {
         sendReply(refusals.inactive);
+        call.onSettled?.();
         return;
       }
       const { scope, chatId, runId } = track;
       const isActive = () => isLive() && isRunActiveInEpoch(runId, messageEpoch);
       const accepted = call.tracker.tryTrack(runId, () =>
-        runPromise(Effect.suspend(() => handle({ scope, chatId, runId, isActive })))
+        runPromise(
+          Effect.suspend(() => handle({ scope, chatId, runId, isActive }, track)),
+          signal === undefined ? undefined : { signal },
+        )
           .then(sendReply)
           .catch((err) => {
+            if (signal?.aborted === true) return;
             logSupervisorError(call.tag, err);
             sendReply(refusals.failed);
-          }),
+          })
+          .finally(() => call.onSettled?.()),
       );
       if (!accepted) {
         sendReply(refusals.busy);
+        call.onSettled?.();
       }
+    };
+
+    /** {@link answerRunCall} for connected apps, which the agent can leave (`connection_tool_cancelled`). */
+    const answerConnectionCall = <Response>(
+      call: Omit<
+        Parameters<typeof answerRunCall<Response>>[0],
+        "handle" | "signal" | "onSettled"
+      > & {
+        readonly requestId: string;
+        readonly handle: (
+          handler: ConnectionCallHandler,
+          caller: ConnectionCaller,
+        ) => Effect.Effect<Response>;
+      },
+    ) => {
+      const { requestId, runId } = call;
+      // The first one is answered, and could no longer be cancelled.
+      if (connectionRequests.has(requestId)) return;
+      const handler = connectionHandler;
+      const leave = new AbortController();
+      const request = { runId, leave };
+      connectionRequests.set(requestId, request);
+      answerRunCall<Response>({
+        ...call,
+        signal: leave.signal,
+        onSettled: () => {
+          if (connectionRequests.get(requestId) === request) connectionRequests.delete(requestId);
+        },
+        handle:
+          handler === undefined
+            ? undefined
+            : (caller, track) =>
+                call.handle(handler, {
+                  ...caller,
+                  isReadOnly: track.isReadOnly,
+                  ask: (question) => mainQuestions.ask(track, caller.isActive, question),
+                  takeBack: (approvalId) => {
+                    mainQuestions.answer(approvalId, "ended");
+                  },
+                }),
+      });
     };
 
     const commitRunnerPayload = async (
@@ -564,36 +675,70 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         }
         case "connection_catalog_request":
           ackControl();
-          // Always answered, or the agent would wait for good.
-          postToRunner(
-            {
+          answerConnectionCall<ConnectionCatalog>({
+            messageEpoch,
+            requestId: payload.requestId,
+            runId: payload.runId,
+            tracker: catalogTracker,
+            tag: payload["_tag"],
+            handle: (handler, caller) => handler.catalog(caller),
+            reply: (catalog) => ({
               _tag: "connection_catalog_response",
               requestId: payload.requestId,
               runId: payload.runId,
-              catalog: { tools: [], notice: null },
+              catalog,
+            }),
+            // Always answered, or the agent would wait for good.
+            refusals: {
+              inactive: noConnectionTools,
+              busy: noConnectionTools,
+              failed: noConnectionTools,
             },
-            messageEpoch,
-          );
+          });
           return;
         case "connection_tool_request":
           ackControl();
-          postToRunner(
-            {
+          answerConnectionCall<ConnectionToolResponse>({
+            messageEpoch,
+            requestId: payload.requestId,
+            runId: payload.runId,
+            tracker: connectionTracker,
+            tag: payload["_tag"],
+            handle: (handler, caller) => handler.call(caller, payload.tool, payload.arguments),
+            reply: (response) => ({
               _tag: "connection_tool_response",
               requestId: payload.requestId,
               runId: payload.runId,
-              response: {
+              response,
+            }),
+            refusals: {
+              inactive: {
                 ok: false,
                 error: "unavailable",
                 message: "Connected apps can't be used right now. Nothing was done.",
               },
+              busy: {
+                ok: false,
+                error: "limit_exceeded",
+                message: "Too many calls to apps are open. Wait for one to finish.",
+              },
+              failed: {
+                ok: false,
+                error: "outcome_unknown",
+                message:
+                  "The call broke off part-way. Look in the app whether it went through before you call it again.",
+              },
             },
-            messageEpoch,
-          );
+          });
           return;
-        case "connection_tool_cancelled":
+        case "connection_tool_cancelled": {
           ackControl();
+          const request = connectionRequests.get(payload.requestId);
+          if (request?.runId === payload.runId) {
+            request.leave.abort();
+          }
           return;
+        }
         case "RunnerError": {
           const candidate = payload.runId !== null ? activeRuns.get(payload.runId) : undefined;
           const track =
@@ -641,6 +786,9 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
                 errorMessage: payload.errorMessage ?? overflow.message,
               };
             }
+          }
+          if (track !== undefined && payloadToCommit["_tag"] === "RunTerminal") {
+            endConnectionCalls(track.runId);
           }
           await ackTracker.commitRunEvent(messageEpoch, seq, track, payloadToCommit);
           return;
@@ -787,6 +935,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         const deadEpoch = myEpoch;
         // Advance epoch synchronously so NO new incoming messages from `deadEpoch` are accepted.
         epoch += 1;
+        endConnectionCalls();
         ackTracker.resetEpoch();
 
         if (!isShuttingDownOrStopped()) {
@@ -868,6 +1017,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         return Promise.resolve();
       }
       setPhase("shutting_down");
+      endConnectionCalls();
       crashBackoff.cancelPendingTimer();
 
       shutdownInFlight = (async () => {
@@ -907,6 +1057,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         await drainRunCalls();
         overflowedRuns.clear();
         ackTracker.clearAll();
+        mainQuestions.forget();
         await pgids.killAll();
 
         const remaining = Array.from(activeRuns.values());
@@ -971,6 +1122,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             runId: payload.runId,
             chatId: payload.chatId,
             epoch: targetEpoch,
+            isReadOnly: payload.readOnly === true,
           });
           emitStateChanged();
           if (!postToRunner({ _tag: "StartRun", ...payload }, targetEpoch)) {
@@ -983,6 +1135,8 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
       cancelRun: (runId, reason) =>
         Effect.promise(async () => {
+          // First, so that no call that was just let through still leaves for its app.
+          connectionHandler?.runEnded(runId);
           const track = activeRuns.get(runId);
           if (track !== undefined) {
             const transitioned = await runPromise(
@@ -1000,6 +1154,8 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
               });
             }
           }
+          // After the run is on its way out, so that no question opens behind this.
+          endConnectionCalls(runId);
           postToRunner({ _tag: "CancelRun", runId, reason });
         }),
 
@@ -1048,6 +1204,8 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             await pgids.killForRun(targetEpoch, runId);
             await docOpTracker.drainRun(runId);
             await zekeToolTracker.drainRun(runId);
+            await connectionTracker.drainRun(runId);
+            await catalogTracker.drainRun(runId);
             await drainCommitChain();
             ackTracker.dropRun(runId);
             await pgids.killForRun(targetEpoch, runId);
@@ -1066,13 +1224,25 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           if (existing === undefined || existing.runId !== input.runId) {
             return yield* new StudioNotFoundError({ entity: "approval", id: input.approvalId });
           }
+          const isForMain = connectionApprovalOf(existing.technicalDetails) !== null;
+          const tooLate = new StudioInvalidTransitionError({
+            entity: "approval",
+            id: input.approvalId,
+            from: existing.status,
+            to: "decided",
+            reason: "not_pending",
+          });
+          if (isForMain && !mainQuestions.isOpen(input.approvalId)) return yield* tooLate;
           const updated = yield* store.decideApproval(scope, {
             approvalId: input.approvalId,
             decision: input.decision,
             decisionNote: input.decisionNote ?? null,
           });
           const track = activeRuns.get(updated.runId);
-          if (track !== undefined && track.epoch === epoch) {
+          if (isForMain && !mainQuestions.answer(input.approvalId, input.decision)) {
+            return yield* tooLate;
+          }
+          if (!isForMain && track !== undefined && track.epoch === epoch) {
             postToRunner({
               _tag: "DecideApproval",
               runId: updated.runId,
@@ -1195,6 +1365,18 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
       setZekeToolHandler: (handler) => {
         zekeToolHandler = handler;
+      },
+
+      setConnectionHandler: (handler) => {
+        connectionHandler = handler;
+      },
+
+      tellConnectionCatalogChanged: (accountId) => {
+        for (const track of activeRuns.values()) {
+          if (track.scope.accountId === accountId && track.epoch === epoch) {
+            postToRunner({ _tag: "connection_catalog_changed", runId: track.runId }, epoch);
+          }
+        }
       },
 
       onSuspend: Effect.promise(() => powerLifecycle.onSuspend()),
