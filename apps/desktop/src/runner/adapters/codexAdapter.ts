@@ -1097,9 +1097,12 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
                 )
               : undefined;
           if (input.nativeSessionRef !== null && loadedConfig === undefined) {
-            // A run that is stopped while Codex loads the thread leaves it with that run's config
-            // all the same, and with the address of a gateway that is closed.
-            server.threadConfigs.set(input.nativeSessionRef, unknownThreadConfig);
+            // A run that is stopped while Codex loads the thread may leave it with that run's config
+            // all the same. A gateway that came with it is closed by then, at an address Codex keeps.
+            server.threadConfigs.set(
+              input.nativeSessionRef,
+              offer === undefined ? threadConfigKey : unknownThreadConfig,
+            );
           }
           const opened = await openOrResumeCodexThread({
             transport: server.transport,

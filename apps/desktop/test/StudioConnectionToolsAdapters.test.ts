@@ -1001,6 +1001,20 @@ describe("connected apps' tools in Codex", () => {
     },
   );
 
+  it("leave a thread as it is when a run without them was stopped while Codex loaded it", async () => {
+    const { adapter, requests, turns, runWith } = stoppableRuns();
+    try {
+      await runWith([], "before", true);
+      expect(turns).toEqual([]);
+
+      await runWith([], "before");
+      expect(methodsOf(requests)).toEqual(["thread/resume", "thread/resume"]);
+      expect(turns[0]?.threadId).toBe("before");
+    } finally {
+      adapter.dispose?.();
+    }
+  });
+
   it("keep their name in a thread while Codex can't say which are taken", async () => {
     const threads: Array<string> = [];
     const { adapter, loaded, requests } = longLivedCodex(async ({ threadId }) => {
