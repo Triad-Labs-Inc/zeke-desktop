@@ -9,6 +9,7 @@ import { useConnectedAgents } from "../lib/useConnectedAgents.ts";
 import { useConnections } from "../lib/useConnections.ts";
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
+import { useLateRefusal } from "../lib/useLateRefusal.ts";
 import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
 import { useDocs } from "../lib/useDocs.ts";
 import { useStudioSync } from "../lib/studioStore.ts";
@@ -149,6 +150,7 @@ export function AppShell() {
     [selectedEntry],
   );
   const connections = useConnections(studioScope, settings.section !== undefined);
+  const lateRefusal = useLateRefusal(studioScope?.accountId);
   const hasConnections = connections.status === "on" && studioScope !== null;
   // Narrowed through `settingsOpen` below, so the open section has its type.
   // Without the feature its section does not exist.
@@ -257,6 +259,7 @@ export function AppShell() {
       <Notice text={channels.notice} />
       <Notice text={messages.notice} />
       <Notice text={notificationNotice} />
+      <Notice text={lateRefusal.notice} />
       <MessagesNotSentButton messages={messages} label="See messages not sent" />
     </>
   ) : null;
@@ -479,6 +482,7 @@ export function AppShell() {
                     docs={docs}
                     connectedAgents={connectedAgents}
                     connections={connections}
+                    lateRefusal={lateRefusal}
                     pages={pages}
                     live={live}
                     notices={outlivedNotices}

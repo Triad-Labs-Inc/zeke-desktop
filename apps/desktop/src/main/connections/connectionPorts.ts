@@ -6,7 +6,7 @@ import type {
   ConnectionToolGroup,
   StudioScope,
 } from "@zeke/shared";
-import type { Effect } from "effect";
+import { Context, type Effect } from "effect";
 import type { OfferedTool } from "./connectionTools.ts";
 
 /**
@@ -111,30 +111,41 @@ export type UpstreamAnswer =
   /** The app may have done it. */
   | { readonly kind: "lost" };
 
+/**
+ * To `show` them, a list may be a few minutes old. A call is let through by it, so then it has to be
+ * how things are now: unless the app would have told of a change, it is asked again once the call
+ * began, which is at `since` (`nextMoment`).
+ */
+export type ToolListUse = "show" | { readonly since: number };
+
 /** The apps themselves. */
 export interface UpstreamPort {
   /**
-   * What the app offers now. Asked before each call, so it answers from the open session's own
-   * list, and goes to the app only when there is none. Rejects when the app can't be reached.
+   * What the app offers. Rejects when the app can't be reached. `null` when the answer is no longer
+   * how things are, or from before the call: then it has to be asked again.
    */
   readonly listTools: (
     target: UpstreamTarget,
     signal: AbortSignal,
-  ) => Promise<ReadonlyArray<OfferedTool>>;
+    use: ToolListUse,
+  ) => Promise<ReadonlyArray<OfferedTool> | null>;
   /**
-   * Sends the call once, never again by itself. A rejection counts as `lost`. With any other
-   * sign-in than `signInId` it is `not_sent`, looked at together with the token that goes out.
+   * Sends the call once. Only a tool that Zeke's directory sorts as read may go out again after its
+   * answer was lost. A rejection counts as `lost`. With any other sign-in than `signInId` it is
+   * `not_sent`, looked at together with the token that goes out.
    *
    * Reaching the app can take a while. So `mayLeave` is asked in the very step in which the call
    * goes out, each time it does, and after a no nothing may: the answer is `not_sent`. Until it
-   * said yes the call counts as one that never left.
+   * said yes the call counts as one that never left. It is told what the app offers by the last list
+   * that came, which may be newer than the one the call was checked by and not saved yet; `null`
+   * when the app has said since that its tools changed, or nobody would have heard it say so.
    */
   readonly callTool: (
     call: UpstreamTarget & {
       readonly signInId: string | null;
       readonly tool: string;
       readonly arguments: Readonly<Record<string, unknown>>;
-      readonly mayLeave: () => boolean;
+      readonly mayLeave: (offered?: ReadonlyArray<OfferedTool> | null) => boolean;
     },
     signal: AbortSignal,
   ) => Promise<UpstreamAnswer>;
@@ -163,8 +174,25 @@ export interface ConnectionActivityPort {
   ) => Effect.Effect<unknown, PortError>;
 }
 
+/**
+ * Which workspaces have their database open. Only Studio opens one, and `StudioStore` would open a
+ * closed one for whoever asks, so Studio tells.
+ */
+export interface OpenWorkspacesPort {
+  /** Also drops what the workspace kept about connections that went while it was closed. */
+  readonly opened: (scope: StudioScope) => Effect.Effect<void>;
+  readonly closing: (scope: StudioScope) => Effect.Effect<void>;
+}
+
 export interface ConnectionPorts {
   readonly directory: ConnectionDirectoryPort;
   readonly upstream: UpstreamPort;
   readonly activity: ConnectionActivityPort;
+  readonly workspaces: OpenWorkspacesPort;
 }
+
+/** What Studio gets of the person's connected apps: nothing while connections are off. */
+export class StudioConnections extends Context.Service<
+  StudioConnections,
+  { readonly ports: ConnectionPorts | undefined }
+>()("@zeke/desktop/StudioConnections") {}

@@ -121,6 +121,9 @@ export const toolStateOf = (
       ? "known"
       : "changed";
 
+export const isStillOffered = (offered: ReadonlyArray<OfferedTool>, tool: ReviewedTool): boolean =>
+  offered.some((now) => now.name === tool.name && toolStateOf(now, tool) === "known");
+
 const maxSchemaDepth = 64;
 /** What OpenAI refuses beside the `type` of a tool's schema, and Anthropic in part. */
 const refusedAtRoot = ["oneOf", "anyOf", "allOf", "not", "enum", "const"];

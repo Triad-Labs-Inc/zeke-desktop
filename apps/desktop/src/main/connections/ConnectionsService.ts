@@ -39,6 +39,7 @@ export class ConnectionsService extends Context.Service<
   ConnectionsService,
   {
     readonly isEnabled: Effect.Effect<boolean>;
+    /** All of the account's, also those that don't work in the open workspace. */
     list(scope: ConnectionsScope): Doing<ReadonlyArray<ConnectionView>>;
     read(scope: ConnectionsScope, connectionId: string): Doing<ConnectionView>;
     /** The listed apps the person may connect. */
@@ -68,6 +69,7 @@ export class ConnectionsService extends Context.Service<
       connectionId: string,
       change: ConnectionRuleChange,
     ): Doing<ConnectionView>;
+    /** `workspaceIds` are at least one, all of them the account's. */
     setWorkspaces(
       scope: ConnectionsScope,
       connectionId: string,

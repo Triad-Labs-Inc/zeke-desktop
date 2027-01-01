@@ -22,7 +22,6 @@ import { useMounted } from "../../lib/useMounted.ts";
 import { Notice } from "../notice.tsx";
 import { Button } from "../ui/button.tsx";
 import { Input } from "../ui/input.tsx";
-import { AccessPicker } from "./access-picker.tsx";
 import { ConnectionMark } from "./connection-mark.tsx";
 import {
   BackToConnections,
@@ -32,6 +31,7 @@ import {
   RowsCard,
   RowWords,
 } from "./connection-parts.tsx";
+import { ToolList } from "./tool-list.tsx";
 
 /** How many of an app's tools show before "Show more". */
 const firstTools = 20;
@@ -205,6 +205,11 @@ const progressOf = (stage: ConnectingStage): { title: string; detail: string } |
             title: "Nothing answered there",
             detail: "Check the link, or connect to your company network first.",
           };
+        case "not_an_app":
+          return {
+            title: "No app agents can use there",
+            detail: "Check the link. The app’s own help shows the one for agents, or MCP.",
+          };
         case "declined":
           return {
             title: "This app isn’t added",
@@ -316,13 +321,12 @@ function Found({
   const [name, setName] = useState(foundName);
   const [isRenaming, setRenaming] = useState(false);
   const [rules, setRules] = useState<ReadonlyMap<string, ConnectionAccessRule>>(new Map());
-  const [showsAll, setShowsAll] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useMounted();
   const renameButton = useRef<HTMLButtonElement>(null);
   const setRule = useCallback(
-    (tool: string, rule: ConnectionAccessRule) =>
-      setRules((current) => new Map(current).set(tool, rule)),
+    (tool: ConnectionToolEncoded, rule: ConnectionAccessRule) =>
+      setRules((current) => new Map(current).set(tool.name, rule)),
     [],
   );
 
@@ -358,8 +362,6 @@ function Found({
     }
   };
 
-  const shownTools = showsAll ? app.tools : app.tools.slice(0, firstTools);
-  const more = app.tools.length - shownTools.length;
   return (
     <>
       <ConnectionGroup title="What Zeke found there" isHeld={isAdding}>
@@ -416,23 +418,12 @@ function Found({
         ) : (
           <>
             <RowsCard>
-              <ul className="flex flex-col divide-y">
-                {shownTools.map((tool) => (
-                  <FoundTool
-                    key={tool.name}
-                    tool={tool}
-                    rule={rules.get(tool.name) ?? "ask"}
-                    onChoose={setRule}
-                  />
-                ))}
-              </ul>
-              {more === 0 ? null : (
-                <div className="py-3.5">
-                  <Button variant="link" size="inline" onClick={() => setShowsAll(true)}>
-                    Show {more} more
-                  </Button>
-                </div>
-              )}
+              <ToolList
+                tools={app.tools}
+                first={firstTools}
+                ruleOf={(tool) => rules.get(tool.name) ?? "ask"}
+                onChoose={setRule}
+              />
             </RowsCard>
             <p className="text-detail leading-5 text-muted-foreground">
               Everything starts at Ask. This list comes from the app itself, and Zeke hasn’t checked
@@ -452,28 +443,5 @@ function Found({
         </Button>
       </div>
     </>
-  );
-}
-
-function FoundTool({
-  tool,
-  rule,
-  onChoose,
-}: {
-  tool: ConnectionToolEncoded;
-  rule: ConnectionAccessRule;
-  onChoose: (tool: string, rule: ConnectionAccessRule) => void;
-}) {
-  const title = withHiddenShown(tool.title);
-  return (
-    <li className="flex items-center gap-3 py-3.5">
-      <RowWords
-        title={<bdi>{title}</bdi>}
-        {...(tool.description === ""
-          ? {}
-          : { detail: <bdi>{withHiddenShown(tool.description)}</bdi> })}
-      />
-      <AccessPicker label={title} value={rule} onChoose={(next) => onChoose(tool.name, next)} />
-    </li>
   );
 }

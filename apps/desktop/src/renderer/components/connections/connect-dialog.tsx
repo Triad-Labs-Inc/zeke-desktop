@@ -59,6 +59,7 @@ export function ConnectDialog({
   scope,
   fallbackFocus,
   onConnected,
+  onRefusedLate,
   onClose,
 }: {
   subject: ConnectSubject | null;
@@ -66,6 +67,8 @@ export function ConnectDialog({
   /** Where the focus goes once what opened the dialog is gone. */
   fallbackFocus: RefObject<HTMLElement | null>;
   onConnected: () => void;
+  /** Main refused a rule after the dialog was gone, with the workspace it was in. */
+  onRefusedLate: (app: string, message: string) => void;
   onClose: () => void;
 }) {
   // Kept while the dialog closes, so its words never change under the animation.
@@ -98,6 +101,7 @@ export function ConnectDialog({
             scope={scope}
             leave={leave}
             onConnected={onConnected}
+            onRefusedLate={onRefusedLate}
             onClose={onClose}
           />
         )}
@@ -111,12 +115,14 @@ function Steps({
   scope,
   leave,
   onConnected,
+  onRefusedLate,
   onClose,
 }: {
   subject: ConnectSubject;
   scope: ConnectionsScope;
   leave: RefObject<(() => void) | null>;
   onConnected: () => void;
+  onRefusedLate: (app: string, message: string) => void;
   onClose: () => void;
 }) {
   const { name, appId, canLimitToReading, connectionId } = subject;
@@ -172,6 +178,7 @@ function Steps({
         scope={scope}
         first={stage.connection}
         leave={leave}
+        onRefusedLate={onRefusedLate}
         onClose={onClose}
       />
     );
@@ -333,6 +340,7 @@ function Connected({
   scope,
   first,
   leave,
+  onRefusedLate,
   onClose,
 }: {
   name: string;
@@ -342,18 +350,25 @@ function Connected({
   first: ConnectionEncoded;
   /** Filled with this step's way out, which waits for what is being saved. */
   leave: RefObject<(() => void) | null>;
+  onRefusedLate: (app: string, message: string) => void;
   onClose: () => void;
 }) {
   const [connection, setConnection] = useState(first);
+  const refusedLate = useCallback(
+    (message: string) => onRefusedLate(name, message),
+    [onRefusedLate, name],
+  );
   const { shown, notice, setGroup, saved } = useConnectionChanges({
     scope,
     connection,
     onSaved: setConnection,
     onEnded: onClose,
+    onRefusedLate: refusedLate,
   });
+  // Zeke sorts only the tools of the apps it lists.
   const groups = connectionToolGroups.flatMap((group) => {
     const access = groupAccessOf(shown, group);
-    return access === "none" ? [] : [{ group, access }];
+    return access === "none" || shown.appId === null ? [] : [{ group, access }];
   });
   const { waiting, leave: close } = useLeaveOnceSaved(saved, onClose);
   useImperativeHandle(leave, () => () => void close(), [close]);

@@ -18,6 +18,8 @@ export class RemoteAppFailed extends Schema.TaggedError<
 >()("RemoteAppFailed", {
   reason: Schema.Literals([
     "signed_out",
+    /** Signed in to anew, since whoever asks was let through. */
+    "other_sign_in",
     "unreachable",
     "address_refused",
     /** The app answered, and said no. */
@@ -56,6 +58,8 @@ const isUsable = ({ oauth }: RemoteSignIn, refused: Refused, now: number) =>
 /** A sign-in counts only for the address it was made for, even if the connection has another by now. */
 export interface SignedInApp extends ConnectionRef {
   readonly serverUrl: string;
+  /** The only sign-in that will do: another one may be to another account. */
+  readonly signInId: string;
 }
 
 /** What a sign-in under way will replace: the one there when it began, however often we renew or clear it meanwhile. */
@@ -72,6 +76,7 @@ interface Renewed {
   readonly connection: ConnectionRef;
   /** Of the sign-in that was renewed. */
   readonly generation: number;
+  readonly signInId: string;
   readonly serverUrl: string;
   readonly oauth: OAuthSignIn;
 }
@@ -100,11 +105,14 @@ const sharesTokens = (one: OAuthSignIn, other: OAuthSignIn) =>
 const readFrom = (keeper: SignInKeeper["Service"]) => (app: SignedInApp) =>
   keeper.read(app).pipe(
     Effect.mapError(() => appFailed("not_kept")),
-    Effect.flatMap(({ generation, signIn }) =>
-      signIn === null || signIn.serverUrl !== app.serverUrl
-        ? Effect.fail(appFailed("signed_out"))
-        : Effect.succeed({ generation, signIn }),
-    ),
+    Effect.flatMap(({ generation, signIn }) => {
+      if (signIn === null || signIn.serverUrl !== app.serverUrl) {
+        return Effect.fail(appFailed("signed_out"));
+      }
+      return app.signInId === signIn.signInId
+        ? Effect.succeed({ generation, signIn })
+        : Effect.fail(appFailed("other_sign_in"));
+    }),
   );
 
 /**
@@ -123,7 +131,7 @@ export const makeRemoteTokens = (
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const read = readFrom(keeper);
-    /** By generation, so nobody gets what became of a sign-in that was replaced. */
+    /** By generation, and for its sign-in alone, so nobody gets a token of one that took its place. */
     const shared = makeSharedWork<string | null, RemoteAppFailed>(scope);
     /** Changes go one by one, so each place knows its generation before the next one. Never held over a request. */
     const changing = yield* Semaphore.make(1);
@@ -211,13 +219,13 @@ export const makeRemoteTokens = (
         if (newest === undefined) {
           return Effect.void;
         }
-        const { connection, generation, serverUrl, oauth } = newest;
+        const { connection, generation, signInId, serverUrl, oauth } = newest;
         return revokeLater(older?.oauth, [oauth]).pipe(
           Effect.andThen(
             change(
               connectionId,
               generation,
-              keeper.save(connection, generation, { serverUrl, oauth }),
+              keeper.save(connection, generation, { signInId, serverUrl, oauth }),
             ),
           ),
           Effect.catchTags({
@@ -267,7 +275,7 @@ export const makeRemoteTokens = (
         const { generation, signIn } = yield* read(app);
         const clock = yield* Clock.Clock;
         const now = () => clock.currentTimeMillisUnsafe();
-        const { oauth, serverUrl } = signIn;
+        const { oauth, signInId, serverUrl } = signIn;
         // Someone else's renewal may have ended just before this one began.
         if (isUsable(signIn, refused, now())) {
           return oauth?.accessToken ?? null;
@@ -292,6 +300,7 @@ export const makeRemoteTokens = (
                 keepNewest(app.connectionId, {
                   connection,
                   generation,
+                  signInId,
                   serverUrl,
                   oauth: fresh,
                 }).pipe(Effect.andThen(newestToken(app))),
@@ -324,9 +333,10 @@ export const makeRemoteTokens = (
       Effect.gen(function* () {
         const { generation, signIn } = yield* read(app);
         const now = yield* Clock.currentTimeMillis;
-        return !unsaved.has(app.connectionId) && isUsable(signIn, refused, now)
-          ? (signIn.oauth?.accessToken ?? null)
-          : yield* shared(`${app.connectionId} ${generation}`, renew(app, generation, refused));
+        if (!unsaved.has(app.connectionId) && isUsable(signIn, refused, now)) {
+          return signIn.oauth?.accessToken ?? null;
+        }
+        return yield* shared(`${app.connectionId} ${generation}`, renew(app, generation, refused));
       });
 
     return {

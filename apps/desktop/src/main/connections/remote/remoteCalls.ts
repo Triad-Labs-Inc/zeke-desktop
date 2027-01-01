@@ -41,14 +41,28 @@ export interface RemoteToolList {
   readonly leftOut: number;
 }
 
+export interface SignedInToolList extends RemoteToolList {
+  /** The sign-in that they were listed with. Another one may have others. */
+  readonly signInId: string;
+  /**
+   * Whether the app told of no change since. Not so either once it may have, as its stream of
+   * notices opened or closed. `undefined` when it could not tell then, and can't now.
+   */
+  readonly isStillSo: () => boolean | undefined;
+}
+
 export interface RemoteToolCall {
   readonly connection: ConnectionRef;
+  /** The only sign-in it may go out with: the one it was checked for. */
+  readonly signInId: string | null;
   readonly tool: string;
   /** As Zeke sorted it. Only a `read` tool is ever sent again after its answer was lost. */
   readonly group: ConnectionToolGroup;
   readonly arguments: Readonly<Record<string, unknown>>;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
+  /** Asked each time it goes out, in that very step. After a no it does not. */
+  readonly mayLeave?: (offered?: ReadonlyArray<RemoteTool> | null) => boolean;
 }
 
 const toolCallTimeoutMs = 5 * 60_000;
@@ -77,6 +91,8 @@ const responseOfFailure = ({ reason }: RemoteAppFailed): ConnectionToolResponse 
         "signed_out",
         "Nothing was done: this app is signed out. The person can sign in again in Settings.",
       );
+    case "other_sign_in":
+      return failure("expired", "Nothing was done: the app was signed in to anew. Try again.");
     case "address_refused":
       return failure("not_allowed", "Nothing was done: Zeke does not connect to this address.");
     case "refused":
@@ -139,6 +155,9 @@ const responseOfAnswer = (answer: ToolAnswer): ConnectionToolResponse | undefine
     }),
   });
 };
+
+const isSignedOut = (response: ConnectionToolResponse) =>
+  !response.ok && response.error === "signed_out";
 
 /** How one sending of a call ended. */
 type Attempt =
@@ -219,6 +238,17 @@ const readTools = async (session: McpSession, signal: AbortSignal): Promise<Remo
   throw appFailed("unreadable");
 };
 
+/** One sign-in of a connection in use, and the session it opened, which serves no other. */
+interface Access {
+  readonly connection: ConnectionRef;
+  readonly signInId: string;
+  readonly serverUrl: string;
+  /** The newest it was read at. A renewal raises it. */
+  generation: number;
+  readonly over: AbortController;
+  session: McpSession | undefined;
+}
+
 export const makeRemoteCalls = (options: {
   readonly keeper: SignInKeeper["Service"];
   readonly fetcher: RemoteFetcher;
@@ -233,8 +263,8 @@ export const makeRemoteCalls = (options: {
   ) => Promise<A>;
 }) => {
   const { keeper, fetcher, tokens, scope, runPromise } = options;
-  const sessions = new Map<string, McpSession>();
-  /** By life, so nobody gets the session of a sign-in that has ended. */
+  const accesses = new Map<string, Access>();
+  /** By access, so nobody gets the session of another sign-in, or of one that has ended. */
   const sharedOpening = makeSharedWork<McpSession, RemoteAppFailed>(scope);
   /** Aborted when a connection ends, which stops whatever is still on its way. */
   const lives = new Map<string, AbortController>();
@@ -249,21 +279,42 @@ export const makeRemoteCalls = (options: {
   const closed = new Map<string, number>();
   const isClosed = (connectionId: string) => closed.has(connectionId);
 
-  const forget = (connectionId: string, session: McpSession) => {
-    if (sessions.get(connectionId) === session) {
-      sessions.delete(connectionId);
+  const forget = (access: Access, session: McpSession) => {
+    if (access.session === session) {
+      access.session = undefined;
     }
     void session.close().catch(() => {});
   };
 
-  /** Stops every call and the session of a connection. The next use starts afresh. */
-  const end = (connectionId: string) =>
+  /** Once the app ended the sign-in itself. A call that is still at the app goes on. */
+  const closeSession = (access: Access | undefined) => {
+    if (access?.session !== undefined) {
+      forget(access, access.session);
+    }
+  };
+
+  const endAccess = (access: Access) => {
+    const { connectionId } = access.connection;
+    if (accesses.get(connectionId) === access) {
+      accesses.delete(connectionId);
+    }
+    access.over.abort();
+    closeSession(access);
+  };
+
+  /**
+   * Stops every call and the session of a connection, except those of the sign-in `keeping`. The
+   * next use starts afresh.
+   */
+  const end = (connectionId: string, keeping?: string) =>
     Effect.sync(() => {
-      lives.get(connectionId)?.abort();
-      lives.delete(connectionId);
-      const session = sessions.get(connectionId);
-      if (session !== undefined) {
-        forget(connectionId, session);
+      if (keeping === undefined) {
+        lives.get(connectionId)?.abort();
+        lives.delete(connectionId);
+      }
+      const access = accesses.get(connectionId);
+      if (access !== undefined && access.signInId !== keeping) {
+        endAccess(access);
       }
     });
 
@@ -299,12 +350,12 @@ export const makeRemoteCalls = (options: {
    * the app did not look at the request, so it goes out once more with a new
    * token, and never a third time.
    */
-  const signedFetch = (connection: ConnectionRef, serverUrl: string, life: AbortSignal) => {
-    const app = { ...connection, serverUrl };
+  const signedFetch = ({ connection, serverUrl, signInId, over }: Access) => {
+    const app = { ...connection, serverUrl, signInId };
     let lastToken: string | null = null;
 
     const signalOf = (init: RequestInit) =>
-      AbortSignal.any([life, ...(init.signal ? [init.signal] : [])]);
+      AbortSignal.any([over.signal, ...(init.signal ? [init.signal] : [])]);
 
     const send = (
       token: string | null,
@@ -348,77 +399,145 @@ export const makeRemoteCalls = (options: {
     return { fetch, fetchBeside };
   };
 
-  const serverUrlOf = (connection: ConnectionRef) =>
-    keeper.read(connection).pipe(
+  /**
+   * For a caller that began in `life`: a later one is not theirs, and may be of a disconnect. The
+   * sign-in is read each time, as nobody here hears at once that another took its place.
+   */
+  const accessOf = (
+    connection: ConnectionRef,
+    life: AbortSignal,
+  ): Effect.Effect<Access, RemoteAppFailed> => {
+    return keeper.read(connection).pipe(
       Effect.mapError(() => appFailed("not_kept")),
-      Effect.flatMap(({ signIn }) =>
-        signIn === null ? Effect.fail(appFailed("signed_out")) : Effect.succeed(signIn.serverUrl),
-      ),
+      Effect.flatMap(({ generation, signIn }) => {
+        const there = accesses.get(connection.connectionId);
+        // Another sign-in may have come since the look, and then has a newer generation.
+        if (signIn === null && there !== undefined && there.generation < generation) {
+          closeSession(there);
+        }
+        if (life.aborted || signIn === null) {
+          return Effect.fail(appFailed("signed_out"));
+        }
+        const { signInId, serverUrl } = signIn;
+        if (there?.signInId === signInId) {
+          there.generation = Math.max(there.generation, generation);
+          return Effect.succeed(there);
+        }
+        if (there !== undefined) {
+          if (there.generation > generation) {
+            // Someone else has read a newer one since.
+            return accessOf(connection, life);
+          }
+          endAccess(there);
+        }
+        const access: Access = {
+          connection: { accountId: connection.accountId, connectionId: connection.connectionId },
+          signInId,
+          serverUrl,
+          generation,
+          over: new AbortController(),
+          session: undefined,
+        };
+        accesses.set(connection.connectionId, access);
+        return Effect.succeed(access);
+      }),
     );
+  };
 
-  /** For a caller that began in `life`: a later one is not theirs, and may be of a disconnect. */
-  const sessionOf = (connection: ConnectionRef, life: AbortSignal) =>
+  const sessionOf = (access: Access) =>
     Effect.suspend(() => {
-      const { connectionId } = connection;
-      if (life.aborted) {
-        return Effect.fail(appFailed("signed_out"));
+      const { connection, serverUrl, over } = access;
+      const ended = Effect.fail(appFailed("other_sign_in"));
+      if (over.signal.aborted) {
+        return ended;
       }
-      const open = sessions.get(connectionId);
-      if (open !== undefined) {
-        return Effect.succeed(open);
+      if (access.session !== undefined) {
+        return Effect.succeed(access.session);
       }
       return sharedOpening(
-        life,
+        access,
         Effect.gen(function* () {
-          const serverUrl = yield* serverUrlOf(connection);
           const session = yield* Effect.tryPromise({
             try: (signal) =>
               openMcpSession({
                 serverUrl,
                 version: options.version,
-                fetch: signedFetch(connection, serverUrl, life).fetch,
+                fetch: signedFetch(access).fetch,
                 onToolsChanged: () => {
                   // Whoever hears it lists the tools, which would open a session again.
-                  if (!life.aborted) {
+                  if (!over.signal.aborted) {
                     options.toolsChanged(connection);
                   }
                 },
                 requestTimeoutMs: options.requestTimeoutMs,
-                signal: AbortSignal.any([signal, life]),
+                signal: AbortSignal.any([signal, over.signal]),
               }),
             catch: failedFrom,
           });
-          if (life.aborted) {
-            forget(connectionId, session);
-            return yield* appFailed("signed_out");
+          // Whoever asked for it may be gone, and then nobody else would find out.
+          const isSignedOutNow = yield* keeper.read(connection).pipe(
+            Effect.map(({ signIn }) => signIn === null),
+            Effect.orElseSucceed(() => false),
+          );
+          if (over.signal.aborted) {
+            forget(access, session);
+            return yield* ended;
           }
-          sessions.set(connectionId, session);
+          if (isSignedOutNow) {
+            forget(access, session);
+            return yield* Effect.fail(appFailed("signed_out"));
+          }
+          access.session = session;
           return session;
         }),
       );
     });
 
-  const listTools = (connection: ConnectionRef): Effect.Effect<RemoteToolList, RemoteAppFailed> => {
+  /** What fails as another sign-in takes over says nothing about the app. */
+  const unlessReplaced =
+    ({ over }: Access, all: AbortSignal) =>
+    (failed: RemoteAppFailed) =>
+      over.signal.aborted && !all.aborted ? appFailed("other_sign_in") : failed;
+
+  const listTools = (
+    connection: ConnectionRef,
+  ): Effect.Effect<SignedInToolList, RemoteAppFailed> => {
     const { connectionId } = connection;
     return Effect.suspend(() => {
       if (isClosed(connectionId)) {
         return Effect.fail(appFailed("signed_out"));
       }
-      const life = lifeOf(connectionId);
-      const hadSession = sessions.has(connectionId);
+      const all = lifeOf(connectionId);
+      const hadSession = accesses.get(connectionId)?.session !== undefined;
       const attempt = Effect.gen(function* () {
-        const session = yield* sessionOf(connection, life);
+        const access = yield* accessOf(connection, all);
+        const life = access.over.signal;
+        const session = yield* sessionOf(access).pipe(Effect.mapError(unlessReplaced(access, all)));
+        const mark = session.toolsMark();
         return yield* Effect.tryPromise({
           try: (signal) => readTools(session, AbortSignal.any([signal, life])),
           catch: failedFrom,
-        }).pipe(Effect.tapError(() => Effect.sync(() => forget(connectionId, session))));
+        }).pipe(
+          Effect.tapError(() => Effect.sync(() => forget(access, session))),
+          Effect.mapError(unlessReplaced(access, all)),
+          Effect.map((list): SignedInToolList => ({
+            ...list,
+            signInId: access.signInId,
+            isStillSo: () => {
+              const now = session.toolsMark();
+              return mark === undefined && now === undefined
+                ? undefined
+                : access.session === session && now === mark;
+            },
+          })),
+        );
       });
       return attempt.pipe(
         // The app may have ended a session that was idle. Listing changes nothing, so ask again.
         Effect.catchTag("RemoteAppFailed", (failed) =>
-          hadSession &&
-          !life.aborted &&
-          (failed.reason === "refused" || failed.reason === "unreachable")
+          !all.aborted &&
+          (failed.reason === "other_sign_in" ||
+            (hadSession && (failed.reason === "refused" || failed.reason === "unreachable")))
             ? attempt
             : Effect.fail(failed),
         ),
@@ -428,16 +547,16 @@ export const makeRemoteCalls = (options: {
 
   const attemptCall = async (
     call: RemoteToolCall,
+    access: Access,
     session: McpSession,
-    life: AbortSignal,
     signal: AbortSignal,
   ): Promise<Attempt> => {
-    const progress = newProgress();
+    const progress = newProgress(call.mayLeave);
     try {
       const response = responseOfAnswer(
         await sendToolCall({
           session,
-          ...signedFetch(call.connection, session.serverUrl, life),
+          ...signedFetch(access),
           tool: call.tool,
           arguments: call.arguments,
           progress,
@@ -464,10 +583,15 @@ export const makeRemoteCalls = (options: {
         };
       }
       if (!progress.mayHaveRun) {
+        // `mayLeave` said no, which is no trouble of the app's.
+        const isHeldBack = error instanceof RemoteRequestError && error.problem === "stopped";
         return {
           kind: "not_run",
           isSessionOver: false,
-          response: signal.aborted ? stoppedBeforeSending : responseOfFailure(failedFrom(error)),
+          response:
+            signal.aborted || isHeldBack
+              ? stoppedBeforeSending
+              : responseOfFailure(failedFrom(error)),
         };
       }
     }
@@ -500,25 +624,39 @@ export const makeRemoteCalls = (options: {
       if (stopped.aborted) {
         return stoppedBeforeSending;
       }
-      const attempt = Effect.gen(function* () {
-        const session = yield* Effect.raceFirst(
-          sessionOf(call.connection, life),
+      const unlessStopped = <A>(work: Effect.Effect<A, RemoteAppFailed>) =>
+        Effect.raceFirst(
+          work,
           untilAborted(stopped).pipe(Effect.andThen(Effect.fail(appFailed("unreachable")))),
+        ).pipe(
+          Effect.mapError((failed) =>
+            stopped.aborted ? stoppedBeforeSending : responseOfFailure(failed),
+          ),
+        );
+      // Once for all attempts: after its end, the same sign-in would be opened anew.
+      const access = yield* unlessStopped(accessOf(call.connection, life));
+      if (call.signInId !== access.signInId) {
+        return responseOfFailure(appFailed("other_sign_in"));
+      }
+      const attempt = Effect.gen(function* () {
+        const session = yield* unlessStopped(
+          sessionOf(access).pipe(Effect.mapError(unlessReplaced(access, life))),
         );
         const ended = yield* Effect.promise((signal) =>
-          attemptCall(call, session, life, AbortSignal.any([signal, stopped])),
+          attemptCall(
+            call,
+            access,
+            session,
+            AbortSignal.any([signal, stopped, access.over.signal]),
+          ),
         );
-        if (ended.kind === "not_run" && ended.isSessionOver) {
-          forget(call.connection.connectionId, session);
+        if (ended.kind === "not_run" && (ended.isSessionOver || isSignedOut(ended.response))) {
+          forget(access, session);
         }
         return ended;
       }).pipe(
-        Effect.catchTag("RemoteAppFailed", (failed) =>
-          Effect.succeed<Attempt>({
-            kind: "not_run",
-            isSessionOver: false,
-            response: stopped.aborted ? stoppedBeforeSending : responseOfFailure(failed),
-          }),
+        Effect.catch((response) =>
+          Effect.succeed<Attempt>({ kind: "not_run", isSessionOver: false, response }),
         ),
       );
 
@@ -545,10 +683,12 @@ export const makeRemoteCalls = (options: {
             "outcome_unknown",
             "The app answered with more than Zeke can take. What you asked for may have happened, so check before you try again.",
           );
-    });
+    }).pipe(Effect.catch((response) => Effect.succeed(response)));
 
   const endAll = Effect.suspend(() =>
-    Effect.forEach(new Set([...lives.keys(), ...sessions.keys()]), end, { discard: true }),
+    Effect.forEach(new Set([...lives.keys(), ...accesses.keys()]), (id) => end(id), {
+      discard: true,
+    }),
   );
 
   return { listTools, callTool, end, endAll, whileClosed, isClosed, lifeOf };

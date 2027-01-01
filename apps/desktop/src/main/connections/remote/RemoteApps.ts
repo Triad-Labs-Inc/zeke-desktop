@@ -1,7 +1,7 @@
 import type { ConnectionToolResponse } from "@zeke/shared";
 import { connectionLimits } from "@zeke/shared/connectionRules";
 import { Clock, Context, Effect, Layer, Schema } from "effect";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { SystemBrowser } from "../../accounts/Accounts.ts";
 import {
   clientFor,
@@ -15,7 +15,7 @@ import { type AddressRules, systemResolve } from "./remoteAddress.ts";
 import {
   makeRemoteCalls,
   type RemoteToolCall,
-  type RemoteToolList,
+  type SignedInToolList,
   untilAborted,
 } from "./remoteCalls.ts";
 import { makeRemoteFetcher } from "./remoteFetch.ts";
@@ -104,7 +104,9 @@ export interface RemoteAppsService {
     readonly connection: ConnectionRef;
     readonly serverUrl: string;
   }) => Effect.Effect<void, RemoteSignInFailed>;
-  readonly listTools: (connection: ConnectionRef) => Effect.Effect<RemoteToolList, RemoteAppFailed>;
+  readonly listTools: (
+    connection: ConnectionRef,
+  ) => Effect.Effect<SignedInToolList, RemoteAppFailed>;
   /** Never fails: what went wrong is an answer for the agent. */
   readonly callTool: (call: RemoteToolCall) => Effect.Effect<ConnectionToolResponse>;
   /**
@@ -112,8 +114,11 @@ export interface RemoteAppsService {
    * the background, which changes nothing here if it fails.
    */
   readonly disconnect: (connection: ConnectionRef) => Effect.Effect<void, SignInKeeperFailed>;
-  /** Stops all that is under way, a sign-in too, and keeps the sign-in it has. The next use starts afresh. */
-  readonly stop: (connection: ConnectionRef) => Effect.Effect<void>;
+  /**
+   * Stops all that is under way, a sign-in too, and keeps the sign-in it has. The next use starts
+   * afresh. With `keeping`, only what other sign-ins than that one began.
+   */
+  readonly stop: (connection: ConnectionRef, keeping?: string) => Effect.Effect<void>;
   /** Tells the app, in the background, to forget a sign-in that no connection has any more. */
   readonly revoke: (signIn: RemoteSignIn) => Effect.Effect<void>;
 }
@@ -214,7 +219,7 @@ const makeRemoteApps = (settings: RemoteAppsSettings) =>
           inBrowser(serverUrl),
           untilAborted(life).pipe(Effect.andThen(Effect.fail(signInFailed("replaced")))),
         );
-        const signedIn: RemoteSignIn = { serverUrl, oauth };
+        const signedIn: RemoteSignIn = { signInId: randomUUID(), serverUrl, oauth };
         // What still ran with the old sign-in ends, and the next call uses the new one.
         return yield* place.save(signedIn, life, calls.end(connection.connectionId)).pipe(
           Effect.catchTags({
@@ -235,7 +240,7 @@ const makeRemoteApps = (settings: RemoteAppsSettings) =>
       listTools: calls.listTools,
       callTool: calls.callTool,
       disconnect,
-      stop: ({ connectionId }) => calls.end(connectionId),
+      stop: ({ connectionId }, keeping) => calls.end(connectionId, keeping),
       revoke: ({ oauth }) => Effect.forkIn(tryToRevoke(fetcher, oauth), scope).pipe(Effect.asVoid),
     });
   });

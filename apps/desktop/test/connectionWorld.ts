@@ -148,10 +148,14 @@ export const makeOutside = () => {
     reply: undefined as ((call: SentCall) => UpstreamAnswer) | undefined,
     /** Runs while a call is on its way to the app, before it leaves. */
     onItsWay: undefined as (() => Promise<unknown>) | undefined,
+    /** The last list that came, or `null` once the app told of a change since. */
+    lastList: undefined as ReadonlyArray<OfferedTool> | null | undefined,
     activity: new Map<string, ConnectionActivityEntry & { readonly workspaceId: string }>(),
     /** Runs between a check and the call it lets through. */
     beforeSending: undefined as (() => void) | undefined,
     listings: 0,
+    /** Run each time an app is asked for its tools, before it answers. */
+    onListing: undefined as (() => Promise<unknown>) | undefined,
     /** Set, the app takes for ever to say which tools it has. */
     isListingStuck: false,
     stuckSignal: undefined as AbortSignal | undefined,
@@ -201,6 +205,7 @@ export const makeOutside = () => {
     upstream: {
       listTools: async ({ connectionId }, signal) => {
         state.listings += 1;
+        await state.onListing?.();
         if (state.isListingStuck) {
           state.stuckSignal = signal;
           await new Promise(() => {});
@@ -211,7 +216,7 @@ export const makeOutside = () => {
       },
       callTool: async ({ mayLeave, ...call }, signal) => {
         await state.onItsWay?.();
-        if (!mayLeave()) return { kind: "not_sent", error: "unavailable" };
+        if (!mayLeave(state.lastList)) return { kind: "not_sent", error: "unavailable" };
         return new Promise((resolve, reject) => {
           const sent: SentCall = {
             ...call,
@@ -238,6 +243,7 @@ export const makeOutside = () => {
             state.activity.set(activityId, { ...entry, outcome, finishedAt });
         }),
     },
+    workspaces: { opened: () => Effect.void, closing: () => Effect.void },
   };
   /** Changes an app as the person does in Settings, and tells whoever follows. */
   const change = (connectionId: string, more: Partial<ConnectedApp> | null) => {

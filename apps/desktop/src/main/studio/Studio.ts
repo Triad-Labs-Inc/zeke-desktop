@@ -931,6 +931,7 @@ const makeStudio = Effect.gen(function* () {
       }
       knownOpenScopes.set(sKey, scope);
       scopeNotices.delete(sKey);
+      if (config.connections !== undefined) yield* config.connections.workspaces.opened(scope);
       // Before anything below can ask for work on the scope's files, which waits for it.
       yield* startRecovery(
         scope,
@@ -968,6 +969,7 @@ const makeStudio = Effect.gen(function* () {
       questionFeed.scopeClosed(scope);
       talkFeed.scopeClosed(scope);
       limitHolds.scopeClosed(scope);
+      if (config.connections !== undefined) yield* config.connections.workspaces.closing(scope);
       yield* store.closeScope(scope);
     });
 

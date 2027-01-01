@@ -18,7 +18,12 @@ import {
 import { Data, Effect } from "effect";
 import { createHash } from "node:crypto";
 import type { StudioStoreService } from "../studio/store/StudioStore.ts";
-import type { ConnectedApp, ConnectionDirectoryPort, UpstreamPort } from "./connectionPorts.ts";
+import type {
+  ConnectedApp,
+  ConnectionDirectoryPort,
+  ToolListUse,
+  UpstreamPort,
+} from "./connectionPorts.ts";
 import {
   listConnectionTools,
   nameConnectionTools,
@@ -67,6 +72,12 @@ export type CheckedCall =
       /** Missing when it never got as far as a tool the run may know of. */
       readonly called?: CalledTool;
     };
+
+/** What the app answered was old by then, so nothing is known yet. */
+interface CheckAgain {
+  readonly kind: "again";
+  readonly called: CalledTool;
+}
 
 export interface ConnectionChecksDeps {
   readonly store: Pick<StudioStoreService, "getChat" | "getRun">;
@@ -202,7 +213,8 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
         const ids = new Set(
           [next.chat.parentChatId, starter?.chatId ?? null].filter((id) => id !== null),
         );
-        if (isByAgent && ids.size === 0) {
+        // It may be under another thread by now, which says nothing about the one it came from.
+        if (isByAgent && starter === undefined) {
           isStarterGone = true;
           if (isByAgents) narrowTo("supervised");
         }
@@ -342,10 +354,10 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
       return { kind: "known" as const, called, decide };
     }).pipe(inTime);
 
-  const listTools = (scope: StudioScope, { connectionId }: ConnectedApp) =>
+  const listTools = (scope: StudioScope, { connectionId }: ConnectedApp, use: ToolListUse) =>
     Effect.tryPromise({
       try: (signal) =>
-        deps.upstream.listTools({ accountId: scope.accountId, connectionId }, signal),
+        deps.upstream.listTools({ accountId: scope.accountId, connectionId }, signal, use),
       catch: () => new AppUnreachable(),
     }).pipe(
       Effect.timeoutOrElse({
@@ -365,7 +377,12 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
         Effect.orElseSucceed(() => cantCheck),
       ),
 
-    check: (caller: CheckedRun, agentToolName: string): Effect.Effect<CheckedCall> =>
+    /** `since` is when the call began: no list of tools from before lets it through. */
+    check: (
+      caller: CheckedRun,
+      agentToolName: string,
+      since: number,
+    ): Effect.Effect<CheckedCall | CheckAgain> =>
       Effect.gen(function* () {
         const known = yield* checkKnown(caller, agentToolName);
         if (known.kind !== "known") return known;
@@ -373,10 +390,11 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
         const before = known.decide("known");
         if (before.kind === "refused") return before;
         const { app, tool } = known.called;
-        const state = yield* listTools(caller.scope, app).pipe(
-          Effect.map((offered) => stateNow(offered, tool) ?? "gone"),
+        const state = yield* listTools(caller.scope, app, { since }).pipe(
+          Effect.map((offered) => (offered === null ? "old" : (stateNow(offered, tool) ?? "gone"))),
           Effect.orElseSucceed(() => "unreachable" as const),
         );
+        if (state === "old") return { kind: "again" as const, called: known.called };
         if (state === "gone" || state === "unreachable") {
           return {
             kind: "refused" as const,
@@ -406,7 +424,7 @@ export const makeConnectionChecks = (deps: ConnectionChecksDeps) => {
           (app) =>
             Effect.gen(function* () {
               if (!(yield* inTime(isInProject(scope, standing, app)))) return [];
-              const offered = yield* listTools(scope, app);
+              const offered = (yield* listTools(scope, app, "show")) ?? [];
               return [{ connectionId: app.connectionId, rules: app.rules, offered }];
             }).pipe(Effect.orElseSucceed(() => [])),
           { concurrency: 8 },

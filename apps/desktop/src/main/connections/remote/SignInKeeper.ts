@@ -7,6 +7,8 @@ import { Context, type Effect, Schema } from "effect";
 
 /** Everything needed to use, renew and end one sign-in. All of it stays in main. */
 export const RemoteSignIn = Schema.Struct({
+  /** Of this time the person signed in. A renewal keeps it. */
+  signInId: Schema.String,
   serverUrl: Schema.String,
   /** `null` for an app that asks for no sign-in. */
   oauth: Schema.NullOr(

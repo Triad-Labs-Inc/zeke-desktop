@@ -1,4 +1,8 @@
-import type { ConnectionAccessRule, ConnectionToolGroup } from "@zeke/shared/connectionRules";
+import {
+  type ConnectionAccessRule,
+  type ConnectionToolGroup,
+  withGroupRule,
+} from "@zeke/shared/connectionRules";
 import { useCallback, useMemo, useRef, useState } from "react";
 import type {
   ConnectionEncoded,
@@ -25,16 +29,7 @@ export const withRuleChange = (
       tools: tools.map((tool) => (tool.name === name ? { ...tool, state: "known" } : tool)),
     };
   }
-  const inGroup = new Set(
-    tools.filter((tool) => tool.group === change.group).map((tool) => tool.name),
-  );
-  return {
-    ...connection,
-    rules: {
-      groups: { ...rules.groups, [change.group]: change.rule },
-      tools: Object.fromEntries(Object.entries(rules.tools).filter(([name]) => !inGroup.has(name))),
-    },
-  };
+  return { ...connection, rules: withGroupRule(rules, tools, change) };
 };
 
 const seen = ({ name, fingerprint }: ConnectionToolEncoded) => ({ name, fingerprint });
@@ -52,6 +47,12 @@ export interface ConnectionChanges {
   readonly setTool: (tool: ConnectionToolEncoded, rule: ConnectionAccessRule) => void;
   /** Whether main keeps all the changes under way, once it has answered them; `null` with none. */
   readonly saved: () => Promise<boolean> | null;
+  /** For a change that shows only once it is saved; answers why it was not. */
+  readonly save: (
+    call: () => Promise<ConnectionsAnswer<ConnectionEncoded>>,
+  ) => Promise<string | null>;
+  /** Shows `message` as the notice, for a refusal that nothing else shows. */
+  readonly say: (message: string) => void;
   /** Runs `call` after every call before it, so no answer is older than the one it follows. */
   readonly inTurn: <Value>(call: () => Promise<Value>) => Promise<Value>;
 }
@@ -65,6 +66,7 @@ export function useConnectionChanges({
   connection,
   onSaved,
   onEnded,
+  onRefusedLate,
 }: {
   scope: ConnectionsScope;
   /** As main last answered. */
@@ -72,6 +74,8 @@ export function useConnectionChanges({
   onSaved: (connection: ConnectionEncoded) => void;
   /** It is not connected any more. */
   onEnded: () => void;
+  /** Main refused a change after what shows it was left. */
+  onRefusedLate: (message: string) => void;
 }): ConnectionChanges {
   const [pending, setPending] = useState<
     ReadonlyArray<(connection: ConnectionEncoded) => ConnectionEncoded>
@@ -79,6 +83,7 @@ export function useConnectionChanges({
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useMounted();
   const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const lastChange = useRef<Promise<unknown>>(Promise.resolve());
   const refusals = useRef(0);
   const underWay = useRef(0);
 
@@ -88,20 +93,32 @@ export function useConnectionChanges({
     return next;
   }, []);
 
+  const ask = useCallback(
+    (call: () => Promise<ConnectionsAnswer<ConnectionEncoded>>) => {
+      underWay.current += 1;
+      const asked = inTurn(async () => {
+        const answer = await answerOf(call(), noAnswer.notSaved);
+        underWay.current -= 1;
+        if (answer.status !== "done") {
+          refusals.current += 1;
+        }
+        return answer;
+      });
+      lastChange.current = asked;
+      return asked;
+    },
+    [inTurn],
+  );
+
   const change = useCallback<ConnectionChanges["change"]>(
     async (apply, call) => {
       setNotice(null);
       setPending((current) => [...current, apply]);
-      underWay.current += 1;
-      const answer = await inTurn(async () => {
-        const given = await answerOf(call(), noAnswer.notSaved);
-        underWay.current -= 1;
-        if (given.status !== "done") {
-          refusals.current += 1;
-        }
-        return given;
-      });
+      const answer = await ask(call);
       if (!mounted.current) {
+        if ("message" in answer) {
+          onRefusedLate(answer.message);
+        }
         return;
       }
       setPending((current) => current.filter((one) => one !== apply));
@@ -123,7 +140,28 @@ export function useConnectionChanges({
       }
       answer satisfies never;
     },
-    [inTurn, mounted, onEnded, onSaved],
+    [ask, mounted, onEnded, onRefusedLate, onSaved],
+  );
+
+  const save = useCallback<ConnectionChanges["save"]>(
+    async (call) => {
+      const answer = await ask(call);
+      if ("message" in answer) {
+        if (!mounted.current) {
+          onRefusedLate(answer.message);
+        }
+        return answer.message;
+      }
+      if (mounted.current) {
+        if (answer.status === "done") {
+          onSaved(answer.value);
+        } else {
+          onEnded();
+        }
+      }
+      return null;
+    },
+    [ask, mounted, onEnded, onRefusedLate, onSaved],
   );
 
   const saved = useCallback(() => {
@@ -133,7 +171,7 @@ export function useConnectionChanges({
     const before = refusals.current;
     const wait = async () => {
       while (underWay.current > 0) {
-        await queue.current;
+        await lastChange.current;
       }
       return refusals.current === before;
     };
@@ -178,6 +216,8 @@ export function useConnectionChanges({
     setGroup,
     setTool,
     saved,
+    save,
+    say: setNotice,
     inTurn,
   };
 }

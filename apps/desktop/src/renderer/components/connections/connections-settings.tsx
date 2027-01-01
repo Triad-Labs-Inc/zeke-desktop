@@ -1,8 +1,10 @@
 import { GlobeIcon } from "lucide-react";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import type { DirectoryApp } from "../../../connectionDirectory.ts";
+import type { ConnectionSummary } from "../../../connectionsIpc.ts";
 import type { ConnectionsController, ConnectionsScope } from "../../lib/useConnections.ts";
 import { useOnline } from "../../lib/useOnline.ts";
+import type { LateRefusal } from "../../lib/useLateRefusal.ts";
 import { Notice } from "../notice.tsx";
 import { Button } from "../ui/button.tsx";
 import { SearchInput } from "../ui/search-input.tsx";
@@ -11,32 +13,44 @@ import { AddLinkedApp } from "./add-linked-app.tsx";
 import { AppDetails } from "./app-details.tsx";
 import { ConnectDialog, type ConnectSubject } from "./connect-dialog.tsx";
 import { ConnectedApps } from "./connected-apps.tsx";
+import { ConnectionPage } from "./connection-page.tsx";
 import { FactRow, RowsCard } from "./connection-parts.tsx";
+import type { WorkspaceChoice } from "./connection-workspaces-dialog.tsx";
 import { ConnectionsHeading } from "./connections-heading.tsx";
 import { DiscoverApps } from "./discover-apps.tsx";
 
 type Tab = "discover" | "connected";
 
 /** What takes the place of the tabs. */
-type Page = { readonly kind: "app"; readonly appId: string } | { readonly kind: "add" };
+type Page =
+  | { readonly kind: "app"; readonly appId: string }
+  | { readonly kind: "connection"; readonly connectionId: string }
+  | { readonly kind: "add" };
 
 /**
  * Settings' Connections (boards 1, 3 to 6 and 21): the apps to find and the
- * ones connected, with one app's page or "Add an app" in their place. Loaded
+ * ones connected, with one of either or "Add an app" in their place. Loaded
  * with the section, and keyed by the account and workspace.
  */
 export default function ConnectionsSettings({
   controller,
+  lateRefusal,
   scope,
+  workspaces,
   titleId,
   title,
 }: {
   controller: ConnectionsController;
+  lateRefusal: LateRefusal;
   scope: ConnectionsScope;
+  /** The account's workspaces, where a connection can work. */
+  workspaces: ReadonlyArray<WorkspaceChoice>;
   titleId: string;
   title: RefObject<HTMLHeadingElement | null>;
 }) {
   const { overview, readAt, error, reload } = controller;
+  const { say: sayLate, clear: clearLate } = lateRefusal;
+  useEffect(clearLate, [clearLate]);
   const [tab, setTab] = useState<Tab>("discover");
   const [query, setQuery] = useState("");
   // What was searched for on one tab can hide what the other is opened for.
@@ -52,7 +66,15 @@ export default function ConnectionsSettings({
   const isOnline = useOnline();
 
   // A page and the tabs each take the other's place, and the focus with it.
-  const shownPage = page === null ? null : page.kind === "app" ? page.appId : page.kind;
+  // The page of something that is not there any more is the tabs again.
+  const app =
+    page?.kind === "app" ? overview?.apps.find((one) => one.appId === page.appId) : undefined;
+  const connection =
+    page?.kind === "connection"
+      ? overview?.connections.find((one) => one.connectionId === page.connectionId)
+      : undefined;
+  const shownPage =
+    page?.kind === "add" ? page.kind : (app?.appId ?? connection?.connectionId ?? null);
   const previousPage = useRef(shownPage);
   useEffect(() => {
     const previous = previousPage.current;
@@ -77,42 +99,59 @@ export default function ConnectionsSettings({
   }, [title]);
 
   const open = (next: Page) => {
+    clearLate();
     setNews(null);
     setPage(next);
   };
+  const openConnection = (connectionId: string) => open({ kind: "connection", connectionId });
   const addLink = () => open({ kind: "add" });
   const back = () => setPage(null);
-  const connect = (app: DirectoryApp, opener: HTMLElement) => {
+  const connect = ({ name, appId, canLimitToReading }: DirectoryApp, opener: HTMLElement) => {
     setNews(null);
     setSubject({
-      name: app.name,
-      appId: app.appId,
-      canLimitToReading: app.canLimitToReading,
+      name,
+      appId,
+      canLimitToReading,
       connectionId: null,
       opener,
     });
   };
+  const signIn = ({ connectionId, name, appId }: ConnectionSummary, opener: HTMLElement) => {
+    setNews(null);
+    setSubject({ name, appId, canLimitToReading: false, connectionId, opener });
+  };
   const onConnected = useCallback(() => void reload(), [reload]);
+  const onEnded = useCallback(
+    (message: string) => {
+      setNews(message);
+      setPage(null);
+      void reload();
+    },
+    [reload],
+  );
   const dialog = (
     <ConnectDialog
       subject={subject}
       scope={scope}
       fallbackFocus={title}
       onConnected={onConnected}
-      onClose={() => setSubject(null)}
+      onRefusedLate={sayLate}
+      onClose={() => {
+        setSubject(null);
+        // What was chosen in its last step shows on the page behind it.
+        void reload();
+      }}
     />
   );
 
-  const app =
-    page?.kind === "app" ? overview?.apps.find((one) => one.appId === page.appId) : undefined;
   if (page?.kind === "add") {
     return (
       <AddLinkedApp
         scope={scope}
         titleId={titleId}
         title={title}
-        onAdded={(connection) => {
-          setNews(`${connection.name} is connected.`);
+        onAdded={({ name }) => {
+          setNews(`${name} is connected.`);
           showTab("connected");
           setPage(null);
           void reload();
@@ -131,6 +170,27 @@ export default function ConnectionsSettings({
           title={title}
           onConnect={(opener) => connect(app, opener)}
           onBack={back}
+        />
+        {dialog}
+      </>
+    );
+  }
+
+  if (connection !== undefined) {
+    return (
+      <>
+        <ConnectionPage
+          key={connection.connectionId}
+          summary={connection}
+          scope={scope}
+          workspaces={workspaces}
+          onRefusedLate={sayLate}
+          readAt={readAt}
+          titleId={titleId}
+          title={title}
+          onSignIn={(opener) => signIn(connection, opener)}
+          onBack={back}
+          onEnded={onEnded}
         />
         {dialog}
       </>
@@ -196,6 +256,7 @@ export default function ConnectionsSettings({
               overview={overview}
               query={query}
               onOpen={(appId) => open({ kind: "app", appId })}
+              onOpenConnection={openConnection}
               onConnect={connect}
               onAddLink={addLink}
             />
@@ -209,6 +270,10 @@ export default function ConnectionsSettings({
               connections={overview.connections}
               now={readAt}
               query={query}
+              scope={scope}
+              onOpen={openConnection}
+              onSignIn={signIn}
+              onTried={reload}
               onDiscover={() => showTab("discover")}
               onAddLink={addLink}
             />

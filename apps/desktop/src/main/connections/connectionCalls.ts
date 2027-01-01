@@ -34,6 +34,8 @@ import {
   runIsOver,
 } from "./connectionChecks.ts";
 import type { ConnectionPorts, PortError, UpstreamAnswer } from "./connectionPorts.ts";
+import { isStillOffered } from "./connectionTools.ts";
+import { nextMoment } from "./keptTools.ts";
 
 /**
  * Every call of an agent to a connected app: checked, asked about if need be, checked again and
@@ -91,6 +93,11 @@ const maxShownArgumentsBytes = 64 * 1024;
 const maxKeptAnswerBytes = 64 * 1024;
 /** How often a call is checked again because something changed on its way to the app. */
 const maxTimesHeldBack = 5;
+/**
+ * How often one is checked at all, with a fresh start after the person's yes. The check itself can
+ * bring the next change, when the app has other tools each time it is asked.
+ */
+const maxChecks = 10;
 
 const isArguments = (value: unknown): value is Readonly<Record<string, unknown>> => {
   if (typeof value !== "object" || value === null) return false;
@@ -312,6 +319,8 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       let asked: { readonly approvalId: string; readonly called: CalledTool } | undefined;
       let isApproved = false;
       let timesHeldBack = 0;
+      let checksLeft = maxChecks;
+      let since = nextMoment();
 
       const record = (outcome: ConnectionActivityOutcome, finishedAt: string | null) => {
         if (called === undefined) return Effect.void;
@@ -406,11 +415,14 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
       const send = (about: CalledTool, checkedAt: number) =>
         Effect.promise(async (signal): Promise<UpstreamAnswer | undefined> => {
           let isHeldBack = false;
-          const mayLeave = () => {
+          const mayLeave: Parameters<typeof upstream.callTool>[0]["mayLeave"] = (offered) => {
+            const isSame =
+              offered === undefined || (offered !== null && isStillOffered(offered, about.tool));
             // One that goes out again, as with a new token, may have nobody left who wants it, or a
             // newer one beside it.
             const isWanted = !call.isDelivered && (call.sent === undefined || call.waiting > 0);
-            isHeldBack = signal.aborted || checkedAt !== changes || isOver() || !isWanted;
+            isHeldBack =
+              signal.aborted || !isSame || checkedAt !== changes || isOver() || !isWanted;
             if (!isHeldBack) call.sent = about;
             return !isHeldBack;
           };
@@ -470,9 +482,12 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
             return runIsOver;
           }
           const checkedAt = changes;
-          const checked = yield* checks.check(caller, call.agentToolName);
-          if (checkedAt !== changes) continue;
+          checksLeft -= 1;
+          const checked = yield* checks.check(caller, call.agentToolName, since);
+          const isOld = checkedAt !== changes || checked.kind === "again";
+          if (isOld && checksLeft > 0) continue;
           called = asked?.called ?? (checked.kind === "cleared" ? checked : checked.called);
+          if (isOld) return yield* turnDown(notMade);
           if (checked.kind === "refused") return yield* turnDown(checked.refusal);
           const { app, tool, provider, decision } = checked;
           if (asked !== undefined && !isSameTool(checked, asked.called)) {
@@ -492,6 +507,8 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
             const answer = yield* ask({ app, tool, provider }, decision.needsFullAccessConsent);
             if (answer === "approved") {
               isApproved = true;
+              checksLeft = maxChecks;
+              since = nextMoment();
               continue;
             }
             yield* end(answer === "denied" ? "declined" : "expired");
@@ -515,7 +532,7 @@ export const makeConnectionCalls = (deps: ConnectionCallsDeps) =>
             yield* end(outcomeOf(answer), answer);
             return responseTo(answer, checked);
           }
-          if (call.waiting === 0) {
+          if (call.waiting === 0 || checksLeft <= 0) {
             yield* end("expired");
             return notMade;
           }

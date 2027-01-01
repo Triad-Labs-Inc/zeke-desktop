@@ -4,6 +4,7 @@ import { Context, Effect, Layer } from "effect";
 import { homedir } from "node:os";
 import path from "node:path";
 import { electronSystemBrowser } from "../accounts/electronServices.ts";
+import { StudioConnections } from "../connections/connectionPorts.ts";
 import { DocSocket } from "../docs/DocSocket.ts";
 import { openNetWebSocket } from "../docs/netWebSocket.ts";
 import { electronPlaceListener } from "../electronPlaceListener.ts";
@@ -193,15 +194,18 @@ export const studioServiceLayer = (options: {
     Layer.provide([
       store,
       supervisor,
-      Layer.succeed(
+      Layer.effect(
         StudioConfig,
-        StudioConfig.of({
-          enabled: options.bootstrap.enabled,
-          modelCache,
-          indexWorkerFactory: makeElectronIndexWorkerFactory(indexWorkerPath),
-          sheetsWorkerFactory: makeElectronSheetsWorkerFactory(sheetsWorkerPath),
-          boardPreviewRenderer: createElectronBoardPreviewRenderer(options.boardPreviewPageUrl),
-        }),
+        Effect.map(StudioConnections, ({ ports }) =>
+          StudioConfig.of({
+            enabled: options.bootstrap.enabled,
+            modelCache,
+            indexWorkerFactory: makeElectronIndexWorkerFactory(indexWorkerPath),
+            sheetsWorkerFactory: makeElectronSheetsWorkerFactory(sheetsWorkerPath),
+            boardPreviewRenderer: createElectronBoardPreviewRenderer(options.boardPreviewPageUrl),
+            ...(ports === undefined ? {} : { connections: ports }),
+          }),
+        ),
       ),
       electronStudioListener(options.appPageUrl),
       electronSystemBrowser,

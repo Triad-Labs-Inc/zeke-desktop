@@ -30,6 +30,15 @@ export {
 } from "./connectionVault.ts";
 export type { ConnectionCatalogTool } from "./connectionVault.ts";
 
+/**
+ * Who makes a change to the store. `note`: it is nothing that anybody goes by, such as when an app
+ * was last used, so nobody hears of it.
+ */
+export const ChangeMadeBy = Context.Reference<"note" | "other">(
+  "@zeke/desktop/ConnectionChangeMadeBy",
+  { defaultValue: () => "other" },
+);
+
 export class ConnectionNotFound extends Schema.TaggedError<
   ConnectionNotFound,
   { readonly brand: unique symbol }
@@ -110,8 +119,14 @@ export interface ConnectionStoreService {
     connectionId: string,
     change: (current: Connection) => ConnectionChange,
   ): Effect.Effect<Connection, ConnectionInvalid | ConnectionNotFound | ConnectionStoreFailed>;
-  /** Removing one that is gone is fine. */
-  remove(accountId: string, connectionId: string): Effect.Effect<void, ConnectionStoreFailed>;
+  /** Answers the sign-in it had, for the app to forget, or `undefined` when it was gone already. */
+  remove(
+    accountId: string,
+    connectionId: string,
+  ): Effect.Effect<
+    { readonly signIn: ConnectionSecrets | null } | undefined,
+    ConnectionStoreFailed
+  >;
   readSignIn(
     accountId: string,
     connectionId: string,
@@ -390,11 +405,15 @@ const makeConnectionStore = Effect.gen(function* () {
 
     remove: (accountId, connectionId) =>
       modify(accountId, (held) => {
-        const next = held.filter(({ saved }) => saved.connectionId !== connectionId);
+        const removed = held.find(({ saved }) => saved.connectionId === connectionId);
         return Effect.succeed(
-          next.length === held.length
+          removed === undefined
             ? { result: undefined }
-            : { result: undefined, next, told: [{ kind: "removed", accountId, connectionId }] },
+            : {
+                result: { signIn: removed.signIn },
+                next: held.filter((one) => one !== removed),
+                told: [{ kind: "removed", accountId, connectionId }],
+              },
         );
       }),
 
