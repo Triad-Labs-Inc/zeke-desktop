@@ -725,6 +725,17 @@
     @apply border-border outline-ring;
   }
 
+  html,
+  body {
+    /*
+     * The window never scrolls the document viewport; each pane scrolls
+     * inside its own container. Clipping prevents `scrollIntoView` or
+     * `.focus()` from scrolling the document when an off-screen element
+     * overflows.
+     */
+    overflow: clip;
+  }
+
   body {
     @apply bg-background font-sans text-foreground;
     font-size: 14px;
