@@ -91,7 +91,7 @@ export function PagedDirectory({
       <nav
         aria-label={title}
         className={cn(
-          "flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]",
+          "relative flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]",
           !embedded && "px-2 pb-3",
         )}
       >

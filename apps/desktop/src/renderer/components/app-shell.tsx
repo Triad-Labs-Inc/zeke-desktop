@@ -317,7 +317,13 @@ export function AppShell() {
           slack={slack}
           fallbackFocus={() => workspaceSidebar.current}
         >
-          <div className="flex h-screen flex-col overflow-hidden">
+          {/*
+           * `overflow-clip` (not `overflow-hidden`) keeps the window frame from
+           * becoming a scroll container that `scrollIntoView` or `.focus()` can
+           * scroll programmatically; `relative` contains direct-child `sr-only`
+           * nodes (such as `ArrangingProvider`'s live region) inside it.
+           */}
+          <div data-app-shell="" className="relative flex h-screen flex-col overflow-clip">
             <TitleBar
               workspaces={workspaces}
               channels={channels}

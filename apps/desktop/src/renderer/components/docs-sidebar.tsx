@@ -455,7 +455,7 @@ export function DocsSidebar({
       )}
       <nav
         aria-label="Spaces"
-        className="-mt-2 flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
+        className="relative -mt-2 flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
       >
         <DocsSidebarTopRows
           accountId={entry.accountId}

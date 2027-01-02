@@ -510,7 +510,7 @@ function HomeChatsNav({
       ) : null}
       <nav
         aria-label="Workspace pages"
-        className="flex min-h-0 flex-col overflow-y-auto [scrollbar-gutter:stable]"
+        className="relative flex min-h-0 flex-col overflow-y-auto [scrollbar-gutter:stable]"
       >
         <ul className="flex flex-col gap-0.5">
           <DraftsRow entry={entry} shown={shown} pages={pages} drafts={drafts} />

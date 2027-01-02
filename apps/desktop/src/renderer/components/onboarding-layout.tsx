@@ -25,7 +25,7 @@ export function OnboardingLayout({
   children: ReactNode;
 }) {
   return (
-    <div className="relative flex h-screen flex-col bg-onboarding-canvas text-foreground">
+    <div className="relative flex h-screen flex-col overflow-clip bg-onboarding-canvas text-foreground">
       <div aria-hidden="true" className="window-drag h-10 shrink-0" />
       <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-14">
         <div

@@ -36,7 +36,15 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -1028,6 +1036,123 @@ const checkStudioSlidesPreview = async () => {
   );
 };
 
+/**
+ * Verifies in a real Chromium `BrowserWindow` with the built renderer CSS that
+ * `AppShell`'s `overflow-clip` + `html, body { overflow: clip }` and positioned
+ * scrollers keep `scrollIntoView({ block: "center" })` on a bottom-aligned
+ * message from scrolling the app shell or document viewport.
+ */
+const checkShellDoesNotScroll = async () => {
+  const builtIndexHtml = path.join(desktopFolder, "out/renderer/index.html");
+  if (!requireBuilt && !existsSync(builtIndexHtml)) {
+    return;
+  }
+  check(existsSync(builtIndexHtml), "out/renderer/index.html exists for shell scroll check");
+  const html = readFileSync(builtIndexHtml, "utf8");
+  const cssMatch = html.match(/<link[^>]+rel="stylesheet"[^>]+href="([^"]+)"/);
+  check(cssMatch !== null, "out/renderer/index.html links a built stylesheet");
+  const cssPath = path.join(desktopFolder, "out/renderer", cssMatch[1].replace(/^\.\//, ""));
+  check(existsSync(cssPath), `built stylesheet exists (${cssMatch[1]})`);
+  const css = readFileSync(cssPath, "utf8");
+
+  const cards = Array.from(
+    { length: 30 },
+    (_, i) =>
+      `<li style="height:80px"><button type="button"><span class="sr-only">Unread, item ${i}</span>Item ${i}</button></li>`,
+  ).join("");
+  const page = `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <div id="shell" data-app-shell="" class="relative flex h-screen flex-col overflow-clip">
+      <header class="h-10 shrink-0">Title</header>
+      <div class="relative flex min-h-0 flex-1">
+        <div class="relative flex w-72 shrink-0 flex-col">
+          <section class="flex min-h-0 flex-1 flex-col">
+            <nav id="inbox-nav" class="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+              <ul class="flex flex-col gap-1">${cards}</ul>
+            </nav>
+          </section>
+        </div>
+        <main class="flex min-h-0 flex-1 flex-col">
+          <section id="message-list" class="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <div class="mt-auto py-4">
+              <div id="target-msg" style="height:48px">Bottom message</div>
+            </div>
+          </section>
+          <div class="h-32 shrink-0">Composer</div>
+        </main>
+      </div>
+      <p class="sr-only">Arranging status</p>
+    </div>
+  </body>
+</html>`;
+
+  const server = createServer((req, res) => {
+    if (req.url === "/app.css") {
+      res.writeHead(200, { "content-type": "text/css; charset=utf-8" });
+      res.end(css);
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(page);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  const { app, BrowserWindow } = await import("electron");
+  await app.whenReady();
+  const window = new BrowserWindow({ show: false, width: 1200, height: 800 });
+  try {
+    await window.loadURL(`http://127.0.0.1:${port}/`);
+    /** @type {{ shellScrollHeight: number, shellClientHeight: number, shellScrollTop: number, docScrollTop: number, windowScrollY: number, overflowShellScrollTop: number, overflowDocScrollTop: number, overflowWindowScrollY: number }} */
+    const result = await window.webContents.executeJavaScript(`(() => {
+      const shell = document.getElementById("shell");
+      const target = document.getElementById("target-msg");
+      target.scrollIntoView({ block: "center" });
+      const first = {
+        shellScrollHeight: shell.scrollHeight,
+        shellClientHeight: shell.clientHeight,
+        shellScrollTop: shell.scrollTop,
+        docScrollTop: document.documentElement.scrollTop,
+        windowScrollY: window.scrollY,
+      };
+      // Also verify clipping holds even if a future descendant overflows below the shell.
+      const leak = document.createElement("div");
+      leak.style.cssText = "position:absolute;top:2400px;height:40px;width:40px";
+      shell.appendChild(leak);
+      target.scrollIntoView({ block: "center" });
+      return {
+        ...first,
+        overflowShellScrollTop: shell.scrollTop,
+        overflowDocScrollTop: document.documentElement.scrollTop,
+        overflowWindowScrollY: window.scrollY,
+      };
+    })()`);
+    check(
+      result.shellScrollHeight === result.shellClientHeight,
+      `positioned sidebar scroller keeps shell scrollHeight (${result.shellScrollHeight}) equal to clientHeight (${result.shellClientHeight})`,
+    );
+    check(
+      result.shellScrollTop === 0 && result.docScrollTop === 0 && result.windowScrollY === 0,
+      "scrollIntoView({ block: 'center' }) on a bottom message keeps shell and document scroll at 0",
+    );
+    check(
+      result.overflowShellScrollTop === 0 &&
+        result.overflowDocScrollTop === 0 &&
+        result.overflowWindowScrollY === 0,
+      "overflow-clip on AppShell and html/body prevents programmatic scroll even with an overflowing descendant",
+    );
+  } finally {
+    window.destroy();
+    server.closeAllConnections();
+    server.close();
+  }
+};
+
 /** Inside Electron: runs every check, and exits with their outcome. */
 const runChecks = async () => {
   if (process.versions.electron === undefined) {
@@ -1051,6 +1176,7 @@ const runChecks = async () => {
       await checkSheetsUtilityProcess();
       await checkIndexUtilityProcess(folder);
       await checkCopyImageAt();
+      await checkShellDoesNotScroll();
       await checkStudioSlidesPreview();
     }
   } finally {
