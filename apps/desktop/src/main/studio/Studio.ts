@@ -1,6 +1,7 @@
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus } from "@zeke/shared/studioPrLoop";
 import type { StudioSpaceEdit } from "@zeke/shared/studioSpaceEdits";
+import type { StudioPassageSend } from "@zeke/shared/studioPassages";
 import type { StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import {
   type RunnerProviderCapability,
@@ -24,6 +25,7 @@ import type {
   StudioAnswerQuestionRequest,
   StudioAnswerQuestionResult,
   StudioAnswerSendRequest,
+  StudioSendPassageRequest,
   StudioAnswerSpaceEditRequest,
   StudioCancelRunRequest,
   StudioChangedEvent,
@@ -125,6 +127,7 @@ import { makeSpaceDocViews } from "./studioSpaceDocViews.ts";
 import { makeStudioSpaceEditing } from "./studioSpaceEditing.ts";
 import { StudioSpaceWriting } from "./StudioSpaceWriting.ts";
 import { StudioWorkspace } from "./StudioWorkspace.ts";
+import { makeStudioPassageSending } from "./studioPassageSending.ts";
 import { makeStudioWorkspaceSending } from "./studioWorkspaceSending.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
@@ -357,6 +360,10 @@ export interface StudioService
   readonly answerSend: (
     request: StudioAnswerSendRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly send: StudioWorkspaceSend }>>;
+  /** Sends one passage of a reply to a channel or direct message, as the person. */
+  readonly sendPassage: (
+    request: StudioSendPassageRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly send: StudioPassageSend }>>;
   readonly answerSpaceEdit: (
     request: StudioAnswerSpaceEditRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly edit: StudioSpaceEdit }>>;
@@ -753,6 +760,14 @@ const makeStudio = Effect.gen(function* () {
     changed: (scope, send) =>
       projection.emitChatPatchesOrInvalidate(scope, send.chatId, [
         { kind: "workspace_send_changed", chatId: send.chatId, send },
+      ]),
+  });
+  const passageSending = makeStudioPassageSending({
+    ...asPerson,
+    sending,
+    sent: (scope, send) =>
+      projection.emitChatPatchesOrInvalidate(scope, send.chatId, [
+        { kind: "passage_sent", chatId: send.chatId, send },
       ]),
   });
   const spaceDocViews = makeSpaceDocViews();
@@ -2216,6 +2231,20 @@ const makeStudio = Effect.gen(function* () {
         const answer = yield* runStoreAnswer(
           active.data,
           workspaceSending.answerAsPerson(active.data, { sendId, action }),
+        );
+        return answer.ok ? answer.data : answer;
+      }),
+
+    // As `answerSend`, which holds nothing locked while the server is asked either.
+    sendPassage: (request) =>
+      Effect.gen(function* () {
+        const active = yield* withActiveScope(request.expectedScope, (scope) =>
+          Effect.succeed({ ok: true as const, data: scope }),
+        );
+        if (!active.ok) return active;
+        const answer = yield* runStoreAnswer(
+          active.data,
+          passageSending.sendPassage(active.data, request),
         );
         return answer.ok ? answer.data : answer;
       }),

@@ -330,6 +330,8 @@ const makeStudioStore = (options: StudioStoreLayerOptions) =>
       askToSend: lift((db) => db.askToSend),
       updateWorkspaceSend: lift((db) => db.updateWorkspaceSend),
       settleWorkspaceSend: lift((db) => db.settleWorkspaceSend),
+      recordPassageSend: lift((db) => db.recordPassageSend),
+      listPassageSends: lift((db) => db.listPassageSends),
       noteTaggedDoc: lift((db) => db.noteTaggedDoc),
       listTaggedDocs: lift((db) => db.listTaggedDocs),
       getSpaceEdit: lift((db) => db.getSpaceEdit),

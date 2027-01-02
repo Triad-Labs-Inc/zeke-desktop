@@ -224,6 +224,7 @@ describe("where Studio has it from", () => {
       open: null,
       openMessage: null,
       retryPeople: null,
+      sendSource: null,
     });
   });
 

@@ -902,3 +902,8 @@
     background: color-mix(in srgb, var(--slide-selection) 24%, transparent);
   }
 }
+
+/* A passage quoted in Studio's message box, where it was said (`studio-passage-bar.tsx`). */
+::highlight(studio-quoted) {
+  background-color: var(--accent);
+}

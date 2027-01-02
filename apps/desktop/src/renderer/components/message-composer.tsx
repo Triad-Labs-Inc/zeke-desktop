@@ -941,7 +941,11 @@ function ComposerBox({
                 recent={choices.recentEmoji}
                 onPick={insertEmoji}
               />
-              <MentionButton textarea={textarea} picker={picker} disabled={sending} />
+              <MentionButton
+                textareaNow={() => textarea.current}
+                pickerNow={() => picker}
+                disabled={sending}
+              />
             </div>
             {edit === undefined ? (
               <div className="flex items-center gap-1">

@@ -72,7 +72,9 @@ export const StudioMessageBox = memo(function StudioMessageBox() {
     focusFrom.current = null;
     if (isSettled || from === null || from !== chatId || !isFocusNowhere()) return;
     boxBackAt.current = performance.now();
-    const box = area.current?.querySelector("textarea");
+    const box = area.current?.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message Studio"]',
+    );
     box?.focus();
     box?.setSelectionRange(box.value.length, box.value.length);
   }, [isSettled, chatId]);

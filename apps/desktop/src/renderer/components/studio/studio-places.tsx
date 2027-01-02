@@ -62,6 +62,11 @@ export function StudioPlacesSource({
     [viewerId, spaceList, docList, shownChannels, people],
   );
 
+  const sendSource = useMemo(
+    () => ({ viewerId, channels: knownChannelsOf(shownChannels), people: people ?? nothing }),
+    [viewerId, shownChannels, people],
+  );
+
   const controllers = useRef({ docs, pages });
   const readPeople = useRef(() => {});
   const isReadingPeople = useRef(false);
@@ -103,8 +108,9 @@ export function StudioPlacesSource({
       open,
       openMessage: (opening) => controllers.current.pages.openMessage(opening),
       retryPeople: () => readPeople.current(),
+      sendSource,
     });
-  }, [places]);
+  }, [places, sendSource]);
   // A layout effect, so that it runs before another workspace's component hands over its own.
   useLayoutEffect(() => clearStudioPlaces, []);
   return null;

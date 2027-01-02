@@ -407,10 +407,13 @@ describe("Commit & PR panel", () => {
     await user.click(await screen.findByRole("button", { name: "Commit & PR" }));
     const panel = await screen.findByRole("complementary", { name: "Commit and PR" });
     await user.click(await within(panel).findByRole("button", { name: "Address feedback" }));
-    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Studio" });
-    await waitFor(() => expect(box.value).toContain("Please address the feedback on PR #7."));
-    expect(box.value).toContain("> typecheck");
-    expect(box.value).toContain("greptile-apps[bot] on src/sidebar.tsx:12");
+    await screen.findByDisplayValue(/Please address the feedback on PR #7\./u);
+    // What others wrote stands in it as quotes.
+    const quotes = [...document.querySelectorAll("[data-studio-quote]")].map(
+      ({ textContent }) => textContent,
+    );
+    expect(quotes[0]).toBe("typecheck");
+    expect(quotes[1]).toContain("greptile-apps[bot] on src/sidebar.tsx:12");
     expect(screen.queryByRole("complementary", { name: "Commit and PR" })).toBeNull();
   });
 

@@ -393,6 +393,7 @@ export const applyScopePatches = (
       case "thread_question_changed":
       case "thread_question_removed":
       case "workspace_send_changed":
+      case "passage_sent":
       case "thread_message_sent":
         break;
     }
@@ -709,6 +710,7 @@ export const applyChatPatches = (
   let questions = page.questions;
   let sentThreadMessages = page.sentThreadMessages;
   let workspaceSends = page.workspaceSends;
+  let passageSends = page.passageSends;
   let spaceEdits = page.spaceEdits;
 
   for (const patch of patches) {
@@ -755,6 +757,11 @@ export const applyChatPatches = (
       case "thread_message_sent":
         sentThreadMessages = upsertSentMessage(sentThreadMessages ?? [], patch.message);
         break;
+      case "passage_sent": {
+        const { send } = patch;
+        passageSends = [...(passageSends ?? []).filter(({ id }) => id !== send.id), send];
+        break;
+      }
       case "workspace_send_changed": {
         const { send } = patch;
         const isKnown = workspaceSends?.some(({ id }) => id === send.id) === true;
@@ -818,6 +825,7 @@ export const applyChatPatches = (
     ...(questions !== undefined ? { questions } : {}),
     ...(sentThreadMessages !== undefined ? { sentThreadMessages } : {}),
     ...(workspaceSends !== undefined ? { workspaceSends } : {}),
+    ...(passageSends !== undefined ? { passageSends } : {}),
     ...(spaceEdits !== undefined ? { spaceEdits } : {}),
   };
 };

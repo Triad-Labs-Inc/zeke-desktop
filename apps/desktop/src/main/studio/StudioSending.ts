@@ -3,7 +3,7 @@ import { Context, type Effect, Schema } from "effect";
 import type { NotificationContent } from "@zeke/shared/notificationRules";
 
 /**
- * The one way a Studio agent's message leaves for the workspace, apart from what reads it
+ * The one way a message leaves Studio for the workspace, an agent's or the person's own, apart from what reads it
  * (`StudioWorkspace.ts`), which cannot change anything. It only carries: who may send what,
  * where, and whether the person is asked first is `studioWorkspaceSending.ts`'s to decide.
  */
@@ -29,7 +29,8 @@ export interface OutgoingMessage {
   readonly text: string;
   readonly parentMessageId: string | null;
   readonly alsoInChannel: boolean;
-  readonly sentByAgent: string;
+  /** `null` when the person sends it themselves. */
+  readonly sentByAgent: string | null;
 }
 
 export interface SharingCompanies {

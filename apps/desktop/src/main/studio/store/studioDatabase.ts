@@ -86,6 +86,7 @@ import {
 } from "./studioConnectionOps.ts";
 import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
 import { makeEditedFileOps } from "./studioEditedFileOps.ts";
+import { makePassageSendOps } from "./studioPassageSendOps.ts";
 import { makePublishOps, type RecordPublishedCopyInput } from "./studioPublishOps.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
 import { makeReportOps } from "./studioReportOps.ts";
@@ -601,6 +602,7 @@ export const openStudioDatabase = (
       askQuestionInTx: questions.helpers.askQuestionInTx,
       addThreadMessageInTx: threadMessages.helpers.addThreadMessageInTx,
     });
+    const passageSends = makePassageSendOps({ db: database, dbPath, runOp });
     const spaceEdits = makeSpaceEditOps({
       db: database,
       dbPath,
@@ -681,6 +683,7 @@ export const openStudioDatabase = (
       ...threadSearch.ops,
       ...questions.ops,
       ...workspaceSends,
+      ...passageSends,
       ...spaceEdits,
       ...threadMail,
       ...threadTalks.ops,

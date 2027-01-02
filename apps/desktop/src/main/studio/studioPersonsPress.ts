@@ -25,7 +25,7 @@ export const isOver = (
   error instanceof StudioInvalidTransitionError || error instanceof StudioNotFoundError;
 
 export const fail = (
-  error: "not_found" | "invalid_state" | "invalid_request" | "not_signed_in",
+  error: "not_found" | "invalid_state" | "invalid_request" | "not_signed_in" | "outcome_unknown",
   message: string,
 ): StudioAnswer<never> => ({ ok: false, error, message });
 

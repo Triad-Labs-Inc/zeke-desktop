@@ -15,6 +15,7 @@ import {
   type StudioMentionBox,
   studioBoxChips,
   studioBoxOf,
+  studioDraftAround,
   studioDraftOf,
   studioPicksAfterChange,
   withStudioPickAt,
@@ -37,6 +38,8 @@ export interface StudioMentions {
   /** What the message box shows for the draft. */
   readonly text: string;
   readonly changeText: (text: string) => void;
+  /** The draft before and after the caret, or the end of what is selected, for something put there. */
+  readonly draftAround: () => readonly [string, string];
   readonly chips: ReadonlyArray<ComposerChip>;
   /** The chips' keys and clipboard. */
   readonly controls: ComposerChipsControls;
@@ -270,6 +273,10 @@ export function useStudioMentions({
   return {
     text,
     changeText,
+    draftAround: () => {
+      const { text: now } = boxNow.current;
+      return studioDraftAround(boxNow.current, textarea.current?.selectionEnd ?? now.length);
+    },
     chips,
     controls,
     menu,

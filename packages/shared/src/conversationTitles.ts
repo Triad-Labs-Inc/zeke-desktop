@@ -53,6 +53,23 @@ export const conversationTitleOf = (
   viewerId: string,
 ): string => conversationTitle(conversation.people, viewerId, conversation.slackPeople);
 
+/** Whether everyone else in it left the workspace, so the server takes nothing for it. */
+export const isDesertedConversation = (
+  {
+    people,
+    slackPeople = [],
+    isNotes,
+  }: {
+    readonly people: ReadonlyArray<{ readonly userId: string; readonly isInWorkspace: boolean }>;
+    readonly slackPeople?: ReadonlyArray<unknown> | undefined;
+    readonly isNotes: boolean;
+  },
+  viewerId: string,
+): boolean =>
+  !isNotes &&
+  slackPeople.length === 0 &&
+  people.every(({ userId, isInWorkspace }) => userId === viewerId || !isInWorkspace);
+
 /**
  * The distinct external company names of a conversation's Slack-only
  * participants, joined with ", ", or `null` when none are external with a

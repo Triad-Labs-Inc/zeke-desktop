@@ -1,5 +1,5 @@
 import { AtSignIcon } from "lucide-react";
-import { type RefObject, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { spacedChannelName } from "@zeke/shared/channelNames";
 import { slackPictureUrl } from "@zeke/shared/slackPictures";
 import { type EmojiChoices, emojiTrigger } from "../lib/emojiSuggestions.ts";
@@ -273,18 +273,21 @@ function SlackCandidateLabel({
   );
 }
 
+export type MentionPickerOpener = Pick<TriggerMenuController, "open">;
+
 /**
- * "@", last in the box's bottom row: opens the picker (`picker`) as typing
+ * "@", last in the box's bottom row: opens the picker as typing
  * "@" would. A press keeps the caret in the text, where "@" goes.
  */
 export function MentionButton({
-  textarea,
-  picker,
+  textareaNow,
+  pickerNow,
   disabled,
   label = "Mention someone",
 }: {
-  textarea: RefObject<HTMLTextAreaElement | null>;
-  picker: TriggerMenuController;
+  /** The text it writes in, asked for at each press: a box may have several. */
+  textareaNow: () => HTMLTextAreaElement | null;
+  pickerNow: () => MentionPickerOpener | undefined;
   disabled: boolean;
   label?: string;
 }) {
@@ -300,8 +303,8 @@ export function MentionButton({
             disabled={disabled}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
-              textarea.current?.focus();
-              void picker.open({ trigger: "@" });
+              textareaNow()?.focus();
+              void pickerNow()?.open({ trigger: "@" });
             }}
           />
         }

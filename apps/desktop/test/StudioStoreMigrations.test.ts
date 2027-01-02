@@ -377,8 +377,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 25);
-            assert.strictEqual(studioSchemaVersion, 25);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 26);
+            assert.strictEqual(studioSchemaVersion, 26);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect
@@ -979,7 +979,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
       const inspect = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 25);
+        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 26);
         assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
       } finally {
         inspect.close();
@@ -1054,7 +1054,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
       const inspect = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 25);
+        assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 26);
         assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
         const after = inspect.prepare("SELECT rowid, * FROM space_edits ORDER BY rowid").all();
         // Opening the scope may settle what a crash left on its way; nothing else is another.
