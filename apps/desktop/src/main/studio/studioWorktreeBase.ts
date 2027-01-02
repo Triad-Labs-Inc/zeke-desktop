@@ -201,7 +201,10 @@ export const hasWorktreeBase = (args: {
     return heads.ok ? firstOutputLine(heads) !== "" : "unknown";
   });
 
-export const makeStudioWorktreeBases = (options?: { readonly timeoutMillis?: number }) => {
+export const makeStudioWorktreeBases = (options?: {
+  readonly timeoutMillis?: number;
+  readonly onJoin?: () => void;
+}) => {
   const inFlight = new Map<string, SharedFetch>();
 
   /** Joins the same fetch in progress or starts one; the last thread to stop waiting stops it. */
@@ -219,6 +222,7 @@ export const makeStudioWorktreeBases = (options?: { readonly timeoutMillis?: num
         const joined = inFlight.get(key);
         if (joined !== undefined) {
           joined.waiting += 1;
+          options?.onJoin?.();
           return joined;
         }
         const shared: SharedFetch = { result: Deferred.makeUnsafe(), fiber: null, waiting: 1 };

@@ -273,11 +273,16 @@ describe.skipIf(gitBinary === null)("studioWorktreeBase: what a new worktree sta
       const repo = makeGitRepo();
       addRemoteAhead(repo);
       const remote = makeRemoteHang(repo);
-      const patient = makeStudioWorktreeBases();
+      let joined = 0;
+      const patient = makeStudioWorktreeBases({
+        onJoin: () => {
+          joined += 1;
+        },
+      });
       const first = yield* Effect.forkChild(resolveBase(repo, "main", patient));
       yield* waitForEffect(() => Effect.sync(() => remote.calls().length === 1));
       const second = yield* Effect.forkChild(resolveBase(repo, "main", patient));
-      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 200)));
+      yield* waitForEffect(() => Effect.sync(() => joined === 1));
       const [waiting] = remote.calls();
       assert.lengthOf(remote.calls(), 1);
       assert.strictEqual(waiting?.terminalPrompt, "0");

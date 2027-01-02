@@ -184,8 +184,12 @@ describe("Suggesting apps for the project somebody works in", () => {
       Effect.gen(function* () {
         const linear = connectionDirectory.filter(({ appId }) => appId === "linear");
         const suggest = suggestConnections(store, noGuard, scopeA, linear);
+        const earlier = new Date(Date.now() - 60_000).toISOString();
         const other = yield* makeProject(store, "Hiring");
-        yield* startTestRun(store, scopeA, other.chatId, "other", issues(1, 2, 3));
+        // Strictly older than Checkout so fast runs never tie on the same millisecond.
+        yield* startTestRun(store, scopeA, other.chatId, "other", issues(1, 2, 3), {
+          createdAt: earlier,
+        });
         const { chatId, projectId } = yield* makeProject(store, "Checkout");
 
         // One link, and somebody else's words quoted under it.
