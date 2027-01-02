@@ -1108,8 +1108,8 @@ const checkShellDoesNotScroll = async () => {
   const window = new BrowserWindow({ show: false, width: 1200, height: 800 });
   try {
     await window.loadURL(`http://127.0.0.1:${port}/`);
-    /** @type {{ shellScrollHeight: number, shellClientHeight: number, shellScrollTop: number, docScrollTop: number, windowScrollY: number, overflowShellScrollTop: number, overflowDocScrollTop: number, overflowWindowScrollY: number }} */
-    const result = await window.webContents.executeJavaScript(`(() => {
+    /** @type {unknown} */
+    const rawResult = await window.webContents.executeJavaScript(`(() => {
       const shell = document.getElementById("shell");
       const target = document.getElementById("target-msg");
       target.scrollIntoView({ block: "center" });
@@ -1132,9 +1132,13 @@ const checkShellDoesNotScroll = async () => {
         overflowWindowScrollY: window.scrollY,
       };
     })()`);
+    if (typeof rawResult !== "object" || rawResult === null) {
+      throw new Error("Check failed: shell scroll check did not return measurements.");
+    }
+    const result = /** @type {Record<string, unknown>} */ (rawResult);
     check(
       result.shellScrollHeight === result.shellClientHeight,
-      `positioned sidebar scroller keeps shell scrollHeight (${result.shellScrollHeight}) equal to clientHeight (${result.shellClientHeight})`,
+      `positioned sidebar scroller keeps shell scrollHeight (${Number(result.shellScrollHeight)}) equal to clientHeight (${Number(result.shellClientHeight)})`,
     );
     check(
       result.shellScrollTop === 0 && result.docScrollTop === 0 && result.windowScrollY === 0,
