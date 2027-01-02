@@ -10,7 +10,8 @@ export interface StudioMessagePart {
   readonly text: string;
 }
 
-const fence = /^ {0,3}(`{3,}(?!.*`)|~{3,})(.*)$/u;
+// Not `.`, which stops at the `\r` of a line that ends in `\r\n`.
+const fence = /^ {0,3}(`{3,}(?![^\n]*`)|~{3,})([^\n]*)/u;
 const quoteLine = /^ {0,3}>/u;
 
 /** The fence a code block is open with after `line`, or `null` outside of one. */

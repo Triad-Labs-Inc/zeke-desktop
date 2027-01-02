@@ -29,6 +29,9 @@ describe("a Studio message with quotes", () => {
   it("leaves a `>` in code alone", () => {
     const code = "```\n> not a quote\n```";
     expect(said(code)).toEqual([code]);
+    const windows = code.replaceAll("\n", "\r\n");
+    expect(said(windows)).toEqual([windows]);
+    expect(said(`${windows}\r\n> Quoted`)).toHaveLength(3);
   });
 
   it.each([
