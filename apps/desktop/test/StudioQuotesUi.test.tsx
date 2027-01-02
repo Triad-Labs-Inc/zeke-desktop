@@ -13,11 +13,7 @@ import { clearStudioQuoteBox, studioQuoteBox } from "../src/renderer/lib/studioQ
 import { resetStudioPassageTriesForTests } from "../src/renderer/lib/studioPassageTries.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import type { ChannelEntry } from "../src/renderer/lib/useChannels.ts";
-import type {
-  StudioChatPage,
-  StudioSendPassageRequest,
-  StudioZekeApi,
-} from "../src/studioIpc.ts";
+import type { StudioChatPage, StudioSendPassageRequest, StudioZekeApi } from "../src/studioIpc.ts";
 import { emptyStudioSnapshot } from "./fakeStudio.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 import { makeBaseTarget } from "./studioRunnerTestHelpers.ts";
