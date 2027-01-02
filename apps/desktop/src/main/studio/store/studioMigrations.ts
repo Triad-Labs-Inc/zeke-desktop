@@ -953,6 +953,22 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       ) STRICT, WITHOUT ROWID;
     `);
   },
+  // 26: The passages of replies the person sent to a channel or direct message.
+  (database) => {
+    database.exec(`
+      CREATE TABLE passage_sends (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        source_message_id TEXT NOT NULL,
+        place_kind TEXT NOT NULL CHECK (place_kind IN ('channel', 'dm')),
+        place_name TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        sent_at TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX passage_sends_chat_idx ON passage_sends (chat_id, sent_at);
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -1277,6 +1293,16 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "finished_at",
   ],
   connection_activity_gone: ["approval_id", "gone_at"],
+  passage_sends: [
+    "id",
+    "chat_id",
+    "source_message_id",
+    "place_kind",
+    "place_name",
+    "channel_id",
+    "message_id",
+    "sent_at",
+  ],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -1311,6 +1337,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   connection_thread_allowances: 24,
   connection_activity: 24,
   connection_activity_gone: 25,
+  passage_sends: 26,
 };
 
 /**

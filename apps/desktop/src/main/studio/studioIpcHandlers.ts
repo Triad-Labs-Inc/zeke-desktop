@@ -60,6 +60,7 @@ import { isNewStudioRepositoryName } from "@zeke/shared/studioState";
 import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
 import { messageMaxLength } from "@zeke/shared/messageText";
 import type { StudioSpaceEdit } from "@zeke/shared/studioSpaceEdits";
+import { type StudioPassageSend, studioPassageMaxLength } from "@zeke/shared/studioPassages";
 import type { StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
 import { downloadFormats } from "../../downloadFormats.ts";
@@ -316,6 +317,29 @@ const decodeAnswerSend = Schema.decodeUnknownOption(
       }),
       Schema.Struct({ kind: Schema.Literal("decline") }),
     ]),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeSendPassage = Schema.decodeUnknownOption(
+  Schema.Struct({
+    id: Schema.String.check(Schema.isUUID()),
+    chatId: SafeStudioChatId,
+    messageId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+    passage: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(studioPassageMaxLength)),
+    // Too long is for main to say, beside the message.
+    words: Schema.String.check(Schema.isMaxLength(messageMaxLength * 4)),
+    to: Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literals(["channel", "dm"]),
+        channelId: Schema.String.check(Schema.isUUID()),
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("person"),
+        userId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+      }),
+    ]),
+    placeName: Schema.String.check(Schema.isMaxLength(2_000)),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -947,6 +971,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.answerStudioSend]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly send: StudioWorkspaceSend }>>;
+  readonly [StudioIpcChannel.sendStudioPassage]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly send: StudioPassageSend }>>;
   readonly [StudioIpcChannel.answerStudioSpaceEdit]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly edit: StudioSpaceEdit }>>;
@@ -1326,6 +1353,10 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeAnswerSend,
       "answer about a message",
       (req) => studio.answerSend(req),
+    ),
+
+    [StudioIpcChannel.sendStudioPassage]: onValid(decodeSendPassage, "passage to send", (req) =>
+      studio.sendPassage(req),
     ),
 
     [StudioIpcChannel.answerStudioSpaceEdit]: onValid(

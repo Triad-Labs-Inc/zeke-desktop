@@ -222,14 +222,36 @@ export const studioBoxOf = (draft: string): StudioMentionBox => {
 
 /** The draft that `text` and its picks stand for: every chip as its link, all else as typed. */
 export const studioDraftOf = (text: string, picked: ReadonlyArray<NamedPerson>): string => {
+  return draftOfSlice(text, studioBoxChips(text, picked), 0, text.length);
+};
+
+/** The draft from `start` to `end` of `text`; a chip cut by either is only its words. */
+const draftOfSlice = (
+  text: string,
+  chips: ReadonlyArray<ComposerChip>,
+  start: number,
+  end: number,
+): string => {
   let draft = "";
-  let from = 0;
-  for (const { start, end, userId } of studioBoxChips(text, picked)) {
-    const target = studioMentionTargetOf(userId);
-    const mention =
-      target === undefined ? undefined : studioMentionText(target, text.slice(start + 1, end));
-    draft += text.slice(from, start) + (mention ?? text.slice(start, end));
-    from = end;
+  let from = start;
+  for (const chip of chips) {
+    if (chip.start < start || chip.end > end) continue;
+    const target = studioMentionTargetOf(chip.userId);
+    const name = text.slice(chip.start + 1, chip.end);
+    draft +=
+      text.slice(from, chip.start) +
+      ((target === undefined ? undefined : studioMentionText(target, name)) ?? `@${name}`);
+    from = chip.end;
   }
-  return draft + text.slice(from);
+  return draft + text.slice(from, end);
+};
+
+/** The draft before `start` and after `end`, each mention still its own. */
+export const studioDraftAround = (
+  { text, picked }: Pick<StudioMentionBox, "text" | "picked">,
+  start: number,
+  end: number,
+): readonly [string, string] => {
+  const chips = studioBoxChips(text, picked);
+  return [draftOfSlice(text, chips, 0, start), draftOfSlice(text, chips, end, text.length)];
 };

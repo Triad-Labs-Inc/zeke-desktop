@@ -67,7 +67,7 @@ export const studioSendingLayer = Layer.effect(
           lookup.found
             ? request(lookup.session.token, workspaceId).pipe(
                 Effect.tapError((failure) =>
-                  Effect.logWarning(`Sending for an agent failed: ${describeFailure(failure)}`),
+                  Effect.logWarning(`Sending from Studio failed: ${describeFailure(failure)}`),
                 ),
                 Effect.mapError(failedWith),
               )
@@ -106,7 +106,7 @@ export const studioSendingLayer = Layer.effect(
           server.sendMessage(token, id, channelId, {
             clientMessageId,
             text,
-            sentByAgent: message.sentByAgent,
+            ...(message.sentByAgent === null ? {} : { sentByAgent: message.sentByAgent }),
             ...(parentMessageId === null ? {} : { parentMessageId }),
             ...(message.alsoInChannel ? { alsoInChannel: true } : {}),
           }),

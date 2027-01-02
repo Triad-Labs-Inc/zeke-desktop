@@ -61,6 +61,7 @@ import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import type { GeneratedUiAnswers } from "@zeke/shared/generatedUi";
 import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
 import type { StudioSpaceEdit } from "@zeke/shared/studioSpaceEdits";
+import type { StudioPassageSend } from "@zeke/shared/studioPassages";
 import type { StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import type { StudioPausedTalk, StudioTalkDecision } from "@zeke/shared/studioThreadTalks";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
@@ -97,6 +98,7 @@ export const StudioIpcChannel = {
   continueStudioChatWithMail: "studio:continue-with-mail",
   answerStudioQuestion: "studio:answer-question",
   answerStudioSend: "studio:answer-send",
+  sendStudioPassage: "studio:send-passage",
   answerStudioSpaceEdit: "studio:answer-space-edit",
   decideStudioTalk: "studio:decide-talk",
   getStudioCapabilities: "studio:get-capabilities",
@@ -204,6 +206,7 @@ export const studioChannels = [
   StudioIpcChannel.continueStudioChatWithMail,
   StudioIpcChannel.answerStudioQuestion,
   StudioIpcChannel.answerStudioSend,
+  StudioIpcChannel.sendStudioPassage,
   StudioIpcChannel.answerStudioSpaceEdit,
   StudioIpcChannel.decideStudioTalk,
   StudioIpcChannel.getStudioCapabilities,
@@ -408,6 +411,25 @@ export interface StudioAnswerSendRequest {
   readonly expectedScope?: StudioScope;
 }
 
+/** One passage of a reply the person sends to a channel or direct message. */
+export interface StudioSendPassageRequest {
+  /** A UUID, the same for every try. */
+  readonly id: string;
+  readonly chatId: string;
+  /** The reply it is from. */
+  readonly messageId: string;
+  readonly passage: string;
+  /** What the person adds, or `""`. */
+  readonly words: string;
+  readonly to:
+    | { readonly kind: "channel" | "dm"; readonly channelId: string }
+    /** Somebody they may have no direct message with yet. */
+    | { readonly kind: "person"; readonly userId: string };
+  /** What the window calls it, for the line that says it was sent. */
+  readonly placeName: string;
+  readonly expectedScope?: StudioScope;
+}
+
 /** The person's word on a change an agent wants to make to a doc in a Space. */
 export interface StudioAnswerSpaceEditRequest {
   readonly editId: string;
@@ -511,6 +533,8 @@ export interface StudioChatPage {
    * One it asked for is about the question with the same id.
    */
   readonly workspaceSends?: ReadonlyArray<StudioWorkspaceSend>;
+  /** The passages of its replies the person sent, oldest first. */
+  readonly passageSends?: ReadonlyArray<StudioPassageSend>;
   /**
    * What its agent changed in Spaces' docs, asked the person to allow, or could not, oldest first.
    * One it asked for is about the question with the same id.
@@ -599,6 +623,12 @@ export type StudioPatch =
       readonly kind: "workspace_send_changed";
       readonly chatId: string;
       readonly send: StudioWorkspaceSend;
+    }
+  | {
+      /** The person sent a passage of one of its replies. */
+      readonly kind: "passage_sent";
+      readonly chatId: string;
+      readonly send: StudioPassageSend;
     }
   | {
       /** A change to a doc in a Space was asked for, made, declined or refused. */
@@ -1650,6 +1680,9 @@ export interface StudioZekeApi {
   readonly answerStudioSend: (
     request: StudioAnswerSendRequest,
   ) => Promise<StudioAnswer<{ readonly send: StudioWorkspaceSend }>>;
+  readonly sendStudioPassage: (
+    request: StudioSendPassageRequest,
+  ) => Promise<StudioAnswer<{ readonly send: StudioPassageSend }>>;
   readonly answerStudioSpaceEdit: (
     request: StudioAnswerSpaceEditRequest,
   ) => Promise<StudioAnswer<{ readonly edit: StudioSpaceEdit }>>;

@@ -16,6 +16,7 @@ import { studioBoardJobWords } from "@zeke/shared/studioBoardJobs";
 import { isStudioBoardPath } from "@zeke/shared/studioBoards";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { tellingRunOf } from "@zeke/shared/studioThreadProgress";
+import type { StudioPassageSend } from "@zeke/shared/studioPassages";
 import type { StudioSpaceEdit } from "@zeke/shared/studioSpaceEdits";
 import type { StudioWorkspaceSend } from "@zeke/shared/studioWorkspaceSends";
 import { ArrowDownIcon, Loader2Icon } from "lucide-react";
@@ -80,6 +81,10 @@ import { StudioEditedSpaces } from "./studio-space-edit.tsx";
 import { StudioSentToWorkspace } from "./studio-workspace-send.tsx";
 import { StudioCopyWords } from "./studio-copy-words.tsx";
 import { StudioReplyProse } from "./studio-reply-prose.tsx";
+import { studioMessageParts } from "../../lib/studioQuoteParts.ts";
+import { StudioPassageBar } from "./studio-passage-bar.tsx";
+import { StudioQuoteCard } from "./studio-quote-card.tsx";
+import { StudioSentPassages } from "./studio-send-passage.tsx";
 import { StudioFoldedText } from "./studio-folded-text.tsx";
 import { StudioAppApprovals } from "./studio-app-approvals.tsx";
 import { StudioInterruptedBanner } from "./studio-approval-card.tsx";
@@ -199,7 +204,7 @@ const hasUnsavedWords = (): boolean => {
     (field instanceof HTMLTextAreaElement ||
       (field instanceof HTMLInputElement && !["checkbox", "radio"].includes(field.type))) &&
     field.value !== "" &&
-    field.getAttribute("aria-label") !== "Message Studio";
+    field.getAttribute("aria-label")?.startsWith("Message Studio") !== true;
   return isTypingElsewhere || document.querySelector("[data-studio-unsaved]") !== null;
 };
 
@@ -435,6 +440,7 @@ const StudioTimelineMessage = memo(function StudioTimelineMessage({
   sentMail,
   sends,
   spaceEdits,
+  passageSends,
   stoppedCount,
   answersShown,
   isAnswerWaiting,
@@ -474,6 +480,8 @@ const StudioTimelineMessage = memo(function StudioTimelineMessage({
   readonly sends: ReadonlyArray<StudioWorkspaceSend> | undefined;
   /** What the run changed in Spaces without asking, or could not. */
   readonly spaceEdits: ReadonlyArray<StudioSpaceEdit> | undefined;
+  /** The passages of it the person sent to channels and direct messages. */
+  readonly passageSends: ReadonlyArray<StudioPassageSend> | undefined;
   readonly stoppedCount: number;
   readonly answersShown: ReadonlySet<string>;
   readonly isAnswerWaiting: boolean;
@@ -549,17 +557,24 @@ const StudioTimelineMessage = memo(function StudioTimelineMessage({
           <div className="group/copy flex flex-col items-end">
             <div className="max-w-[min(520px,90%)] min-w-0 rounded-2xl bg-muted px-4.5 py-3 text-reading text-foreground">
               {hasWords ? (
-                <div data-studio-copied="">
-                  <StudioFoldedText
-                    id={message.messageId}
-                    text={message.content}
-                    what="your message"
-                    lines={8}
-                    showCopyButton
-                    surface="muted"
-                    onOpenLink={openStudioLink}
-                    resolveLocalLink={resolveLocalLink}
-                  />
+                <div data-studio-copied="" className="flex min-w-0 flex-col gap-3">
+                  {studioMessageParts(message.content).map(({ kind, text }, index, { length }) =>
+                    text.trim() === "" ? null : kind === "quote" ? (
+                      <StudioQuoteCard key={index} text={text} surface="bubble" />
+                    ) : (
+                      <StudioFoldedText
+                        key={index}
+                        id={length === 1 ? message.messageId : `${message.messageId}:${index}`}
+                        text={text}
+                        what="your message"
+                        lines={8}
+                        showCopyButton
+                        surface="muted"
+                        onOpenLink={openStudioLink}
+                        resolveLocalLink={resolveLocalLink}
+                      />
+                    ),
+                  )}
                 </div>
               ) : null}
               {message.board === undefined ? null : (
@@ -658,6 +673,7 @@ const StudioTimelineMessage = memo(function StudioTimelineMessage({
           <StudioStoppedMail count={stoppedCount} />
         </>
       ) : null}
+      {passageSends === undefined ? null : <StudioSentPassages sends={passageSends} />}
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2.5 empty:hidden">
         {run !== undefined ? <StudioUndoTurn run={run} /> : null}
         {/* Last, so "Copied" moves nothing. */}
@@ -688,6 +704,7 @@ function StudioMessageTimeline({
   sentThreadMessages,
   workspaceSends,
   spaceEdits,
+  passageSends,
   brief,
   capabilities,
   composerTarget,
@@ -711,6 +728,7 @@ function StudioMessageTimeline({
   readonly sentThreadMessages: StudioChatPage["sentThreadMessages"];
   readonly workspaceSends: StudioChatPage["workspaceSends"];
   readonly spaceEdits: StudioChatPage["spaceEdits"];
+  readonly passageSends: StudioChatPage["passageSends"];
   readonly brief: StudioChatPage["brief"];
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly composerTarget: RunTarget;
@@ -760,6 +778,10 @@ function StudioMessageTimeline({
         ({ runId }) => runId,
       ),
     [spaceEdits],
+  );
+  const passageSendsByMessage = useMemo(
+    () => Map.groupBy(passageSends ?? [], ({ sourceMessageId }) => sourceMessageId),
+    [passageSends],
   );
 
   const assistantMessageRunIds = useMemo(() => {
@@ -849,6 +871,7 @@ function StudioMessageTimeline({
         sentMail={sentMailByRun.get(runId)}
         sends={sendsByRun.get(runId)}
         spaceEdits={spaceEditsByRun.get(runId)}
+        passageSends={passageSendsByMessage.get(messageId)}
         stoppedCount={stoppedMessagesByRun?.[runId] ?? 0}
         answersShown={asked.answerIds}
         isAnswerWaiting={asked.isAnswerWaiting}
@@ -1132,6 +1155,7 @@ function StudioChatViewportInner({
                 sentThreadMessages={page.sentThreadMessages}
                 workspaceSends={page.workspaceSends}
                 spaceEdits={page.spaceEdits}
+                passageSends={page.passageSends}
                 brief={page.brief}
                 capabilities={capabilities}
                 composerTarget={composerTarget}
@@ -1146,6 +1170,10 @@ function StudioChatViewportInner({
           </div>
         )}
       </div>
+
+      {showsTimeline && selectedChatId !== null ? (
+        <StudioPassageBar chatId={selectedChatId} viewport={scrollRef} content={contentRef} />
+      ) : null}
 
       {showJumpToLatest && liveRun !== undefined ? (
         <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex short:bottom-1 justify-center px-4">

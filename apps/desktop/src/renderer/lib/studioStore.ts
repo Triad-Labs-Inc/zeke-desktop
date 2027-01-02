@@ -1813,6 +1813,23 @@ export const createStudioStore = (
           : { kind: "left" };
       },
 
+      sendPassage: async (request) => {
+        const api = getApi();
+        const { scope, scopeGeneration } = get();
+        if (api === undefined || scope === null) {
+          return { kind: "left" };
+        }
+        const answer = await api
+          .sendStudioPassage({ ...request, expectedScope: scope })
+          .catch(() => ({ ok: false as const, message: "Couldn’t send it. Try again." }));
+        if (answer.ok) {
+          return { kind: "saved" };
+        }
+        return get().scopeGeneration === scopeGeneration
+          ? { kind: "failed", reason: answer.message }
+          : { kind: "left" };
+      },
+
       answerSpaceEdit: async (editId, action) => {
         const api = getApi();
         const { scope, scopeGeneration } = get();

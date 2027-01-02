@@ -15,18 +15,17 @@ import { buildRunTarget, supportedPermissionModesFor } from "../../lib/studioMod
 import { isStudioTalkPaused } from "../../lib/studioSentMail.ts";
 import { draftKeyOf, useStudioStore } from "../../lib/studioStore.ts";
 import { studioRunsInTurn } from "../../lib/studioThreadStop.ts";
-import { studioChipLook } from "../../lib/studioMentionBox.ts";
-import { useStudioMentions } from "../../lib/useStudioMentions.ts";
+import { showStudioPassage } from "../../lib/studioPassages.ts";
+import { studioMessageParts } from "../../lib/studioQuoteParts.ts";
+import { useStudioQuoteParts } from "../../lib/useStudioQuoteParts.ts";
 import { cn } from "../../lib/utils.ts";
-import { chipTextAreaClass, ComposerChips } from "../composer-chips.tsx";
 import { MentionButton } from "../mention-picker.tsx";
 import { Button } from "../ui/button.tsx";
-import { Textarea } from "../ui/textarea.tsx";
-import { TriggerMenu, TriggerMenuInput } from "../ui/trigger-menu.tsx";
 import { StudioAppPicker } from "./studio-app-picker.tsx";
 import { studioCardClass } from "./studio-card.tsx";
 import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
 import { StudioThreadPlace } from "./studio-codebase-picker.tsx";
+import { StudioDraftText } from "./studio-draft-text.tsx";
 import { StudioPendingAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioPausedTalks } from "./studio-sent-mail.tsx";
 import { StudioHeldMailNotice } from "./studio-thread-mail.tsx";
@@ -35,27 +34,26 @@ import {
   studioQuestionNoteId,
   StudioQuestionsInsideNotice,
 } from "./studio-question-notices.tsx";
-import { StudioMentionList } from "./studio-mention-list.tsx";
 import { StudioModelPicker } from "./studio-model-picker.tsx";
 import { StudioPermissionControl } from "./studio-permission-control.tsx";
+import { StudioQuoteCard } from "./studio-quote-card.tsx";
 import { StudioStoppedNotice, useStudioThreadStop } from "./studio-stop.tsx";
 
 const postStopGuardMillis = 500;
 const draftDebounceMillis = 400;
+/** Less than two lines of the text. */
+const oneLinePx = 40;
 /** Send, Stop and Queue: one round shape. Off, it stays a filled circle, in the muted colours. */
 const roundActionClass = cn(
   "size-7.5 rounded-full px-0",
   "data-disabled:bg-muted data-disabled:text-muted-foreground data-disabled:opacity-100",
 );
-/** The text's own type and room, which the chips drawn under it must share. */
-const draftTextClass = "px-1 py-0 text-reading";
-const noSlackPeople: ReadonlySet<string> = new Set();
 const emptyPendingAttachments: ReadonlyArray<StudioAttachmentRef> = [];
 
 /**
  * Studio's message box.
  * - A plain `<textarea>`, never `contenteditable`, so undo, IME composition and
- *   the clipboard stay the system's own.
+ *   the clipboard stay the system's own. Quoted passages stand between several of them.
  * - Narrow store selectors: streaming text must not re-render it.
  * - Its own `@container`: in a narrow pane the words give way before a control
  *   does, and the model's name last of all.
@@ -127,7 +125,6 @@ export const StudioComposer = memo(function StudioComposer() {
   }, [justEndedRunId]);
   const [dragActive, setDragActive] = useState(false);
   const composingRef = useRef(false);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stopGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevChatIdRef = useRef<string | null>(selectedChatId);
@@ -205,17 +202,17 @@ export const StudioComposer = memo(function StudioComposer() {
   };
 
   const [box, setBox] = useState<HTMLDivElement | null>(null);
-  const mentions = useStudioMentions({
-    textarea: textareaRef,
+  const message = useStudioQuoteParts({
     draftKey,
     draft,
     setDraft: (next) => {
       actions.setDraft(selectedChatId, next);
       scheduleDraftFlush(selectedChatId);
     },
-    isComposing: () => composingRef.current,
   });
-  const { chips, controls } = mentions;
+  const { parts } = message;
+  const hasQuotes = parts.length > 1;
+  const partsRef = useRef<HTMLDivElement>(null);
 
   const hasDraft = draft.trim().length > 0;
   const canSend =
@@ -251,9 +248,43 @@ export const StudioComposer = memo(function StudioComposer() {
     await threadStop.stop();
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    // The list has its keys first: Enter picks, and Escape closes it without stopping the task.
-    if (controls.onKeyDown(event) || mentions.menu.isOpen()) {
+  const focusRemoveButton = (quoteId: string) =>
+    partsRef.current
+      ?.querySelector<HTMLButtonElement>(`[data-studio-remove-quote="${quoteId}"]`)
+      ?.focus();
+
+  /** The keys that go from one text to the next, and to the quote above. */
+  const stepsOut = (event: KeyboardEvent<HTMLTextAreaElement>, partId: string): boolean => {
+    const { key, currentTarget: textarea } = event;
+    const { selectionStart: caret, selectionEnd, value } = textarea;
+    if (
+      !hasQuotes ||
+      composingRef.current ||
+      caret !== selectionEnd ||
+      event.shiftKey ||
+      event.altKey ||
+      event.metaKey ||
+      event.ctrlKey
+    ) {
+      return false;
+    }
+    if (key === "Backspace" && caret === 0) {
+      const quoteId = message.quoteAbove(partId);
+      if (quoteId === undefined) return false;
+      focusRemoveButton(quoteId);
+      return true;
+    }
+    const isOneLine = textarea.clientHeight < oneLinePx;
+    if (key === "ArrowUp" && (caret === 0 || isOneLine)) return message.step(partId, -1);
+    if (key === "ArrowDown" && (caret === value.length || isOneLine)) {
+      return message.step(partId, 1);
+    }
+    return false;
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>, partId: string) => {
+    if (stepsOut(event, partId)) {
+      event.preventDefault();
       return;
     }
     if (event.key === "Escape" && activeRunId !== null) {
@@ -285,12 +316,19 @@ export const StudioComposer = memo(function StudioComposer() {
       !(target instanceof Element) ||
       // A menu's presses arrive here too, through React, though it is drawn elsewhere.
       !event.currentTarget.contains(target) ||
-      target.closest("button, textarea") !== null
+      target.closest("button, textarea, [data-studio-quote]") !== null
     ) {
       return;
     }
     event.preventDefault();
-    textareaRef.current?.focus();
+    const fields = [...(partsRef.current?.querySelectorAll("textarea") ?? [])];
+    const distanceOf = (field: HTMLElement) => {
+      const { top, bottom } = field.getBoundingClientRect();
+      return Math.max(top - event.clientY, event.clientY - bottom, 0);
+    };
+    // Also how a place is reached that takes no room yet, above the first quote or between two.
+    const [nearest] = fields.toSorted((a, b) => distanceOf(a) - distanceOf(b));
+    nearest?.focus();
   };
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
@@ -370,66 +408,71 @@ export const StudioComposer = memo(function StudioComposer() {
             }
           />
 
-          <TriggerMenu
-            controller={mentions.menu}
-            triggers={mentions.triggers}
-            onSelect={mentions.onSelect}
-            onOpenChange={mentions.onOpenChange}
+          <div
+            ref={partsRef}
+            className={cn(
+              "-mx-1",
+              hasQuotes && "max-h-80 overflow-y-auto short:max-h-28 [scrollbar-width:thin]",
+            )}
           >
-            <div className="relative -mx-1">
-              {chips.length === 0 ? null : (
-                <ComposerChips
-                  text={mentions.text}
-                  chips={chips}
-                  selected={controls.selectedChip}
-                  readerId=""
-                  slackPeople={noSlackPeople}
-                  lookOf={studioChipLook}
-                  textClass={draftTextClass}
-                  textarea={textareaRef}
-                />
-              )}
-              <TriggerMenuInput
-                render={
-                  <Textarea
-                    ref={textareaRef}
-                    aria-label="Message Studio"
-                    aria-describedby={
-                      openQuestionId === undefined ? undefined : studioQuestionNoteId
-                    }
-                    data-chip-selected={controls.selectedChip === undefined ? undefined : ""}
-                    rows={1}
-                    value={mentions.text}
-                    // Not `onChange`: the hooks above draw between the event's listeners, and React would
-                    // put the old text back before it heard of the new one.
-                    onValueChange={mentions.changeText}
-                    onCompositionStart={() => {
-                      composingRef.current = true;
-                    }}
-                    onCompositionEnd={() => {
-                      composingRef.current = false;
-                    }}
-                    onFocus={mentions.readMissing}
-                    onKeyDown={handleKeyDown}
-                    onCopy={controls.onCopy}
-                    onCut={controls.onCut}
-                    onPaste={controls.onPaste}
-                    placeholder={
-                      selectedChatId === null
+            {parts.map((part, index) => {
+              const isLast = index === parts.length - 1;
+              return part.kind === "quote" ? (
+                <div key={part.id} className={cn("mx-1 mb-3", index > 1 && "mt-3")}>
+                  <StudioQuoteCard
+                    text={part.text}
+                    onShow={() => showStudioPassage(part.text, part.source)}
+                  >
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label="Remove quote"
+                      title="Remove quote"
+                      data-studio-remove-quote={part.id}
+                      onClick={() => message.remove(part.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Backspace" || event.key === "Delete") {
+                          event.preventDefault();
+                          message.remove(part.id);
+                        } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                          event.preventDefault();
+                          message.step(part.id, event.key === "ArrowUp" ? -1 : 1);
+                        }
+                      }}
+                      className="-my-1 -mr-1.5 text-muted-foreground"
+                    >
+                      <XIcon aria-hidden="true" />
+                    </Button>
+                  </StudioQuoteCard>
+                </div>
+              ) : (
+                <StudioDraftText
+                  key={part.id}
+                  draftKey={draftKey}
+                  draft={part.text}
+                  setDraft={(next) => message.changeText(part.id, next)}
+                  // Whoever looks for the message box finds the text at its end.
+                  label={isLast ? "Message Studio" : "Message Studio, before a quote"}
+                  placeholder={
+                    hasQuotes
+                      ? undefined
+                      : selectedChatId === null
                         ? "Ask Studio to research, draft, or build…"
                         : "Message this thread…"
-                    }
-                    className={cn(
-                      "relative block max-h-60 min-h-6 short:max-h-18 overflow-y-auto rounded-none border-0 bg-transparent field-sizing-content focus-visible:ring-0 dark:bg-transparent",
-                      draftTextClass,
-                      chips.length > 0 && chipTextAreaClass,
-                    )}
-                  />
-                }
-              />
-            </div>
-            <StudioMentionList held={mentions.held} anchor={box} />
-          </TriggerMenu>
+                  }
+                  describedBy={openQuestionId === undefined ? undefined : studioQuestionNoteId}
+                  isOnly={!hasQuotes}
+                  isLast={isLast}
+                  composing={composingRef}
+                  anchor={box}
+                  register={(field) => message.register(part.id, field)}
+                  onFocus={() => message.focused(part.id)}
+                  onKeyDown={(event) => handleKeyDown(event, part.id)}
+                />
+              );
+            })}
+          </div>
 
           <div className="flex items-center gap-1.5 @max-2xs:flex-wrap">
             <Button
@@ -448,8 +491,8 @@ export const StudioComposer = memo(function StudioComposer() {
             </Button>
             {/* Beside a task at work too, as the next message can be written meanwhile. */}
             <MentionButton
-              textarea={textareaRef}
-              picker={mentions.menu}
+              textareaNow={() => message.fieldNow()?.textarea.current ?? null}
+              pickerNow={() => message.fieldNow()?.menu}
               disabled={sending}
               label="Mention something"
             />
@@ -548,7 +591,11 @@ function StudioQueuedNextStrip({
       return "Messages from other threads";
     }
     const content = messages?.find((message) => message.messageId === run.userMessageId)?.content;
-    const oneLine = withPlainStudioMentions(content ?? "")
+    const parts = studioMessageParts(content ?? "");
+    const words = parts.filter(({ kind, text }) => kind === "text" && text.trim() !== "");
+    const oneLine = withPlainStudioMentions(
+      (words.length > 0 ? words : parts).map(({ text }) => text).join(" "),
+    )
       .replace(/\s+/gu, " ")
       .trim();
     if (oneLine.length === 0) {

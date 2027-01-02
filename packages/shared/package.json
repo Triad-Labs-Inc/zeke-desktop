@@ -134,6 +134,7 @@
     "./studioThreadProgress": "./src/studioThreadProgress.ts",
     "./studioThreadTalks": "./src/studioThreadTalks.ts",
     "./studioSpaceEdits": "./src/studioSpaceEdits.ts",
+    "./studioPassages": "./src/studioPassages.ts",
     "./studioWorkspaceSends": "./src/studioWorkspaceSends.ts",
     "./studioTitles": "./src/studioTitles.ts",
     "./threadSummaries": "./src/threadSummaries.ts",

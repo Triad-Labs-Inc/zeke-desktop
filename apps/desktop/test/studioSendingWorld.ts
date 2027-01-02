@@ -309,7 +309,7 @@ export const makeSendingWorld = () => {
           messageOf(uuid(100 + messages.size), message.channelId, message.text, {
             clientMessageId: message.clientMessageId,
             author: { _tag: "Person", userId: "acct-a", name: "Ada", image: null },
-            sentByAgent: message.sentByAgent,
+            ...(message.sentByAgent === null ? {} : { sentByAgent: message.sentByAgent }),
             reply:
               message.parentMessageId === null
                 ? null

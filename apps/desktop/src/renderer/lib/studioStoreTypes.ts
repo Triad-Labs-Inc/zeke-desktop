@@ -74,6 +74,7 @@ import type {
   StudioUpdateSettingsRequest,
   StudioZekeApi,
   StudioAnswerSendRequest,
+  StudioSendPassageRequest,
   StudioAnswerSpaceEditRequest,
   StudioQuestionReply,
 } from "../../studioIpc.ts";
@@ -456,6 +457,10 @@ export interface StudioStoreActions {
   readonly answerSend: (
     sendId: string,
     action: StudioAnswerSendRequest["action"],
+  ) => Promise<StudioQuestionOutcome>;
+  /** Sends one passage of a reply to a channel or direct message. */
+  readonly sendPassage: (
+    request: Omit<StudioSendPassageRequest, "expectedScope">,
   ) => Promise<StudioQuestionOutcome>;
   /** And for a change an agent wants to make to a doc in a Space. */
   readonly answerSpaceEdit: (

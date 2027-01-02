@@ -390,6 +390,13 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         })
       );
     },
+    sendStudioPassage: (request) => {
+      record("sendStudioPassage", request);
+      return (
+        options.studioHandlers?.sendStudioPassage?.(request) ??
+        Promise.resolve({ ok: false, error: "not_found", message: "This reply is no longer in Studio." })
+      );
+    },
     answerStudioSpaceEdit: (request) => {
       record("answerStudioSpaceEdit", request);
       return (
