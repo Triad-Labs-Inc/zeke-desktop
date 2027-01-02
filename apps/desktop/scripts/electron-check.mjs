@@ -1132,22 +1132,34 @@ const checkShellDoesNotScroll = async () => {
         overflowWindowScrollY: window.scrollY,
       };
     })()`);
-    if (typeof rawResult !== "object" || rawResult === null) {
+    if (
+      typeof rawResult !== "object" ||
+      rawResult === null ||
+      !("shellScrollHeight" in rawResult) ||
+      !("shellClientHeight" in rawResult) ||
+      !("shellScrollTop" in rawResult) ||
+      !("docScrollTop" in rawResult) ||
+      !("windowScrollY" in rawResult) ||
+      !("overflowShellScrollTop" in rawResult) ||
+      !("overflowDocScrollTop" in rawResult) ||
+      !("overflowWindowScrollY" in rawResult)
+    ) {
       throw new Error("Check failed: shell scroll check did not return measurements.");
     }
-    const result = /** @type {Record<string, unknown>} */ (rawResult);
     check(
-      result.shellScrollHeight === result.shellClientHeight,
-      `positioned sidebar scroller keeps shell scrollHeight (${Number(result.shellScrollHeight)}) equal to clientHeight (${Number(result.shellClientHeight)})`,
+      rawResult.shellScrollHeight === rawResult.shellClientHeight,
+      `positioned sidebar scroller keeps shell scrollHeight (${Number(rawResult.shellScrollHeight)}) equal to clientHeight (${Number(rawResult.shellClientHeight)})`,
     );
     check(
-      result.shellScrollTop === 0 && result.docScrollTop === 0 && result.windowScrollY === 0,
+      rawResult.shellScrollTop === 0 &&
+        rawResult.docScrollTop === 0 &&
+        rawResult.windowScrollY === 0,
       "scrollIntoView({ block: 'center' }) on a bottom message keeps shell and document scroll at 0",
     );
     check(
-      result.overflowShellScrollTop === 0 &&
-        result.overflowDocScrollTop === 0 &&
-        result.overflowWindowScrollY === 0,
+      rawResult.overflowShellScrollTop === 0 &&
+        rawResult.overflowDocScrollTop === 0 &&
+        rawResult.overflowWindowScrollY === 0,
       "overflow-clip on AppShell and html/body prevents programmatic scroll even with an overflowing descendant",
     );
   } finally {
