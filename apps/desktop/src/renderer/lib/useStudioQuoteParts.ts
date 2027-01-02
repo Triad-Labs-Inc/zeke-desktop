@@ -6,7 +6,7 @@ import {
   type StudioPassage,
   studioQuoteBox,
 } from "./studioQuoteBox.ts";
-import { studioDraftOfParts, studioMessageParts } from "./studioQuoteParts.ts";
+import { placeOutsideCode, studioDraftOfParts, studioMessageParts } from "./studioQuoteParts.ts";
 
 /** One text area of the message box, as the rest of the box needs it. */
 export interface StudioDraftField {
@@ -114,7 +114,10 @@ export const useStudioQuoteParts = ({
     const part = parts[at];
     const field = part === undefined ? undefined : fields.current.get(part.id);
     if (part === undefined || field === undefined) return;
-    const [before, after] = field.draftAround();
+    const around = field.draftAround();
+    const whole = around.join("");
+    const place = placeOutsideCode(whole, around[0].length);
+    const [before, after] = [whole.slice(0, place), whole.slice(place)];
     const under: StudioBoxPart = {
       id: newId(),
       kind: "text",

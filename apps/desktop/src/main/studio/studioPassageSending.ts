@@ -100,14 +100,17 @@ export const makeStudioPassageSending = ({
             sentByAgent: null,
           })
           .pipe(
-            // Without an answer, now or before, it may have arrived all the same.
+            // Without an answer, now or before, it may have arrived all the same. That it is not
+            // there yet settles nothing for one still on its way.
             Effect.catchIf(
               ({ reason }) => reason === "unknown" || request.mayHaveArrived,
               (failure) =>
                 sending.findSent(scope, channelId, id).pipe(
                   Effect.mapError(() => nobodyKnows),
                   Effect.flatMap((found) =>
-                    found === null ? Effect.fail(failure) : Effect.succeed(found),
+                    found === null
+                      ? Effect.fail(failure.reason === "unknown" ? nobodyKnows : failure)
+                      : Effect.succeed(found),
                   ),
                 ),
             ),

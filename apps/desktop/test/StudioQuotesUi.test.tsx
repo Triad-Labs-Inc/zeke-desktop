@@ -238,6 +238,15 @@ describe("quoting a reply in Studio", () => {
     expect(draft()).toBe("Before \n\n> Nothing else.\n\nafter");
   });
 
+  it("goes under the code block the caret is in", async () => {
+    await open({ chat: { draftText: "```\none\ntwo\n```" } });
+    const field = texts()[0]!;
+    field.focus();
+    field.setSelectionRange(7, 7);
+    quote("Nothing else.");
+    expect(draft()).toBe("```\none\ntwo\n```\n\n> Nothing else.");
+  });
+
   it("never takes the place of words that are still selected in the box", async () => {
     await open();
     const user = userEvent.setup();
@@ -492,6 +501,26 @@ describe("sending a passage to a channel", () => {
     await user.click(within(second).getByRole("button", { name: "Send" }));
     expect(requests.map(({ id }) => id)).toEqual([requests[0]!.id, requests[0]!.id]);
     expect(requests.map(({ mayHaveArrived }) => mayHaveArrived)).toEqual([false, true]);
+  });
+
+  it("keeps the message as it was when it is refused, and the first may still arrive", async () => {
+    const answers = [
+      { ok: false, error: "outcome_unknown", message: "" },
+      { ok: false, error: "invalid_state", message: "That channel is archived." },
+    ] as const;
+    let asked = 0;
+    await open({ send: () => Promise.resolve(answers[Math.min(asked++, 1)]!) });
+    const user = userEvent.setup();
+    const dialog = openDialog();
+    await user.click(await within(dialog).findByRole("option", { name: /design/u }));
+    await user.click(within(dialog).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(dialog.textContent).toContain("it may have been sent"));
+    await user.click(within(dialog).getByRole("button", { name: "Send" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "That channel is archived.",
+    );
+    const words = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+    expect(words.readOnly).toBe(true);
   });
 
   it("says when nothing matches", async () => {

@@ -132,11 +132,12 @@ export function StudioSendPassageDialog({
       placeName: choice.name,
     });
     if (outcome.kind === "saved") keep(null);
-    else if (outcome.kind === "failed" && !outcome.isUnsure) {
-      keep({ id, words: sentWords, isUnsure: false });
+    else if (outcome.kind === "failed") {
+      // A refusal now says nothing of an earlier try that may still arrive.
+      keep({ id, words: sentWords, isUnsure: outcome.isUnsure || unsure !== undefined });
     }
     setIsSending(false);
-    if (outcome.kind === "failed") setFailure(outcome.reason);
+    if (outcome.kind === "failed") setFailure(outcome.isUnsure ? null : outcome.reason);
     else onClose(outcome.kind === "saved" ? choice : null);
   };
 
@@ -262,7 +263,7 @@ export function StudioSendPassageDialog({
             </div>
           </>
         )}
-        {unsure !== undefined && !isSending ? (
+        {failure === null && unsure !== undefined && !isSending ? (
           <p role="status" className="text-detail wrap-anywhere text-muted-foreground">
             Zeke got no answer the last time, so it may have been sent. Send it again to be sure: it
             never arrives twice.

@@ -150,7 +150,8 @@ describe("sending a passage of a reply", () => {
       Effect.gen(function* () {
         world.state.next.push(noAnswer);
         const unreachable = yield* send();
-        assert.deepInclude(unreachable, { ok: false, message: "Couldn’t send it. Try again." });
+        // It may still be on its way, though the server has nothing of it yet.
+        assert.deepInclude(unreachable, { ok: false, error: "outcome_unknown" });
         world.state.next.push(
           new WorkspaceSendFailed({ reason: "refused", message: "That channel is archived." }),
         );
