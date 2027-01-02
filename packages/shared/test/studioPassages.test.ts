@@ -5,6 +5,7 @@ import { passageMessageText, quotedLines } from "../src/studioPassages.ts";
 describe("a passage of a reply", () => {
   it("is quoted line by line", () => {
     expect(quotedLines("One\n\nTwo")).toBe("> One\n>\n> Two");
+    expect(quotedLines("One\r\nTwo\u2028Three")).toBe("> One\n> Two\n> Three");
   });
 
   it("is posted under the person's words, with whose it is", () => {

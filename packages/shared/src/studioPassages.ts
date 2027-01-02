@@ -11,9 +11,14 @@ import type { StudioSendPlace } from "./studioWorkspaceSends.ts";
 /** The longest passage that is quoted or sent. */
 export const studioPassageMaxLength = 8_000;
 
-/** `text` as a Markdown quote. */
+/**
+ * `text` as a Markdown quote, every line of it marked: what is not counts as the person's own words
+ * (`studioPersonsWords.ts`, `studioDmGrants.ts`).
+ */
 export const quotedLines = (text: string): string =>
   text
+    // A message box turns each of these into a line of its own.
+    .replace(/\r\n?|[\v\f\u0085\u2028\u2029]/gu, "\n")
     .split("\n")
     .map((line) => (line.trim() === "" ? ">" : `> ${line}`))
     .join("\n");
