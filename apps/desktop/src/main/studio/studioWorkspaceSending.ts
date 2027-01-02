@@ -10,7 +10,7 @@ import {
   zekeToolTimeoutMillis,
 } from "@zeke/shared";
 import { conversationsIn } from "@zeke/shared/agentWorkspaceReading";
-import { conversationTitleOf } from "@zeke/shared/conversationTitles";
+import { conversationTitleOf, isDesertedConversation } from "@zeke/shared/conversationTitles";
 import { mentionClaimsOf, plainMessageText } from "@zeke/shared/mentionClaims";
 import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import { messageMaxLength, messageTextProblem } from "@zeke/shared/messageText";
@@ -236,12 +236,6 @@ const dmPlace = (scope: StudioScope, conversation: Conversation) => {
 const wordsOf = ({ text, deletedAt = null }: Message, sent: string): string =>
   deletedAt === null ? text : sent;
 
-/** Everyone else in it left the workspace, so the server takes nothing for it. */
-const isDeserted = ({ people, slackPeople = [], isNotes }: Conversation, viewerId: string) =>
-  !isNotes &&
-  slackPeople.length === 0 &&
-  people.every(({ userId, isInWorkspace }) => userId === viewerId || !isInWorkspace);
-
 const messageTarget = ({ place, messageId }: SavedWorkspaceSend) => ({
   kind: "message" as const,
   channelId: place.channelId ?? "",
@@ -347,7 +341,7 @@ export const makeStudioWorkspaceSending = (deps: StudioWorkspaceSendingDeps) => 
         isInSlack = (channel.slack ?? null) !== null && channel.slack?.synced !== false;
         place = yield* channelPlace(scope, channel);
       } else if (conversation !== undefined) {
-        if (isDeserted(conversation, scope.accountId)) {
+        if (isDesertedConversation(conversation, scope.accountId)) {
           return no("not_allowed", "That person has left the workspace.", cannotPost);
         }
         isInSlack = (conversation.slack ?? null) !== null && conversation.slack?.outbound !== false;

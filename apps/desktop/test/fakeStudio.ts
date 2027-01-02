@@ -394,7 +394,11 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       record("sendStudioPassage", request);
       return (
         options.studioHandlers?.sendStudioPassage?.(request) ??
-        Promise.resolve({ ok: false, error: "not_found", message: "This reply is no longer in Studio." })
+        Promise.resolve({
+          ok: false,
+          error: "not_found",
+          message: "This reply is no longer in Studio.",
+        })
       );
     },
     answerStudioSpaceEdit: (request) => {

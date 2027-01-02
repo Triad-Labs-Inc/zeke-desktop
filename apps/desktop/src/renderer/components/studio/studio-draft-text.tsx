@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { type KeyboardEvent, useEffect, useLayoutEffect, useRef } from "react";
 import { studioChipLook } from "../../lib/studioMentionBox.ts";
 import { useStudioMentions } from "../../lib/useStudioMentions.ts";
 import type { StudioDraftField } from "../../lib/useStudioQuoteParts.ts";
@@ -22,7 +22,8 @@ export function StudioDraftText({
   describedBy,
   isOnly,
   isLast,
-  composing,
+  isComposing,
+  setIsComposing,
   anchor,
   register,
   onFocus,
@@ -38,7 +39,8 @@ export function StudioDraftText({
   readonly isOnly: boolean;
   readonly isLast: boolean;
   /** Whether an IME is at work in the box. */
-  readonly composing: RefObject<boolean>;
+  readonly isComposing: () => boolean;
+  readonly setIsComposing: (isComposing: boolean) => void;
   readonly anchor: HTMLElement | null;
   readonly register: (field: StudioDraftField) => () => void;
   readonly onFocus: () => void;
@@ -51,13 +53,13 @@ export function StudioDraftText({
     draftKey,
     draft,
     setDraft,
-    isComposing: () => composing.current,
+    isComposing,
   });
   const { chips, controls, menu } = mentions;
 
-  const latest = useRef({ register, draftAround: mentions.draftAround });
+  const latest = useRef({ register, setIsComposing, draftAround: mentions.draftAround });
   useLayoutEffect(() => {
-    latest.current = { register, draftAround: mentions.draftAround };
+    latest.current = { register, setIsComposing, draftAround: mentions.draftAround };
   });
   useLayoutEffect(
     () =>
@@ -69,12 +71,7 @@ export function StudioDraftText({
     [menu],
   );
   // One that goes in the middle of a word written with an IME ends it.
-  useEffect(
-    () => () => {
-      composing.current = false;
-    },
-    [composing],
-  );
+  useEffect(() => () => latest.current.setIsComposing(false), []);
 
   return (
     <TriggerMenu
@@ -108,12 +105,8 @@ export function StudioDraftText({
               // Not `onChange`: the hooks above draw between the event's listeners, and React would
               // put the old text back before it heard of the new one.
               onValueChange={mentions.changeText}
-              onCompositionStart={() => {
-                composing.current = true;
-              }}
-              onCompositionEnd={() => {
-                composing.current = false;
-              }}
+              onCompositionStart={() => setIsComposing(true)}
+              onCompositionEnd={() => setIsComposing(false)}
               onFocus={() => {
                 onFocus();
                 mentions.readMissing();

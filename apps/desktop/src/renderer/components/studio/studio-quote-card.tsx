@@ -9,6 +9,7 @@ export function StudioQuoteCard({
   surface = "card",
   onShow,
   children,
+  wordsId,
 }: {
   readonly text: string;
   /** What it lies on: the person's own bubble is grey already. */
@@ -17,6 +18,8 @@ export function StudioQuoteCard({
   readonly onShow?: () => void;
   /** At its end, such as what removes it. */
   readonly children?: ReactNode;
+  /** Its words, for what describes a control by them. */
+  readonly wordsId?: string;
 }) {
   const words = useRef<HTMLQuoteElement>(null);
   const [isLong, setIsLong] = useState(false);
@@ -30,7 +33,7 @@ export function StudioQuoteCard({
     const observer = new ResizeObserver(measure);
     observer.observe(box);
     return () => observer.disconnect();
-  }, [text, isOpen]);
+  }, [isOpen]);
   return (
     <div
       data-studio-quote=""
@@ -44,27 +47,31 @@ export function StudioQuoteCard({
           <TextQuoteIcon aria-hidden="true" className="size-3.5" />
         </span>
       ) : (
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-xs"
           aria-label="Show where it was said"
+          aria-describedby={wordsId}
           title="Show where it was said"
           onClick={onShow}
-          className="flex h-5 shrink-0 items-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="-mx-[5px] -my-0.5 shrink-0 text-muted-foreground"
         >
-          <TextQuoteIcon aria-hidden="true" className="size-3.5" />
-        </button>
+          <TextQuoteIcon aria-hidden="true" />
+        </Button>
       )}
       <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
-        <blockquote
-          ref={words}
-          dir="auto"
-          className={cn(
-            "max-w-full min-w-0 wrap-anywhere whitespace-pre-wrap",
-            !isOpen && "line-clamp-3",
-          )}
-        >
-          {text}
-        </blockquote>
+        {/* As drawn Markdown, so that Copy message takes it along. */}
+        <div data-markdown="" className="max-w-full min-w-0">
+          <blockquote
+            ref={words}
+            id={wordsId}
+            dir="auto"
+            className={cn("wrap-anywhere whitespace-pre-wrap", !isOpen && "line-clamp-3")}
+          >
+            {text}
+          </blockquote>
+        </div>
         {isLong ? (
           <Button
             type="button"

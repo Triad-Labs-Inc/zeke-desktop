@@ -1,4 +1,4 @@
-import { conversationCompanyOf } from "@zeke/shared/conversationTitles";
+import { conversationCompanyOf, isDesertedConversation } from "@zeke/shared/conversationTitles";
 import { isConversation, otherOfOneToOne } from "./conversations.ts";
 import { matchRank, rowNameOf } from "./quickSwitcher.ts";
 import type { ChannelEntry } from "./useChannels.ts";
@@ -28,11 +28,7 @@ const channelChoice = (channel: ChannelEntry, viewerId: string): StudioSendChoic
   const base = { key: channel.id, id: channel.id, name: rowNameOf(channel, viewerId) };
   if (isConversation(channel)) {
     const { people, slackPeople = [], isNotes, slack } = channel.conversation;
-    const isDeserted =
-      !isNotes &&
-      slackPeople.length === 0 &&
-      people.every(({ userId, isInWorkspace }) => userId === viewerId || !isInWorkspace);
-    if (isDeserted) return null;
+    if (isDesertedConversation(channel.conversation, viewerId)) return null;
     const count = people.length + slackPeople.length;
     const isExternal = slack?.external === true || slackPeople.some(({ external }) => external);
     const company = conversationCompanyOf(slackPeople) ?? (isExternal ? "another company" : null);
@@ -42,7 +38,11 @@ const channelChoice = (channel: ChannelEntry, viewerId: string): StudioSendChoic
       kind: "dm",
       detail:
         withCompany ??
-        (isNotes ? "Your notes" : count > 2 ? countOf(count, "person", "people") : "Direct message"),
+        (isNotes
+          ? "Your notes"
+          : count > 2
+            ? countOf(count, "person", "people")
+            : "Direct message"),
       audience: isNotes
         ? "Only you will see this."
         : count > 2
@@ -136,7 +136,9 @@ export const offeredSendChoices = (
   return {
     label: null,
     choices: choices
-      .filter(({ kind }) => (sigil === "#" ? kind === "channel" : sigil !== "@" || kind !== "channel"))
+      .filter(({ kind }) =>
+        sigil === "#" ? kind === "channel" : sigil !== "@" || kind !== "channel",
+      )
       .map((choice) => ({ choice, rank: matchRank(choice.name, words) }))
       .filter(({ rank }) => rank > 0)
       .toSorted(

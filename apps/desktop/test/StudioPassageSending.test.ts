@@ -62,6 +62,7 @@ const inApp = <A, E>(work: (app: App) => Effect.Effect<A, E, Studio | StudioStor
           passage: "Six had paid.",
           words: "Look",
           to: { kind: "channel", channelId: ids.launch },
+          mayHaveArrived: false,
           placeName: "launch",
           expectedScope: scopeA,
           ...more,
@@ -117,6 +118,28 @@ describe("sending a passage of a reply", () => {
         assert.isTrue((yield* send()).ok);
         assert.isTrue((yield* send()).ok);
         assert.strictEqual(world.sent().length, 1);
+        assert.lengthOf(yield* noted, 1);
+      }),
+    ),
+  );
+
+  it.effect("never calls one not sent that may have arrived", () =>
+    inApp(({ world, send, noted }) =>
+      Effect.gen(function* () {
+        world.state.next.push("lost");
+        world.state.readsFail = "unknown";
+        assert.deepInclude(yield* send(), { ok: false, error: "outcome_unknown" });
+        // Meanwhile they may not post there any more, which says nothing of the first try.
+        const refused = new WorkspaceSendFailed({ reason: "refused", message: "No." });
+        world.state.next.push(refused);
+        assert.deepInclude(yield* send({ mayHaveArrived: true }), {
+          ok: false,
+          error: "outcome_unknown",
+        });
+        world.state.next.push(refused);
+        world.state.readsFail = undefined;
+        assert.isTrue((yield* send({ mayHaveArrived: true })).ok);
+        assert.lengthOf(world.sent(), 1);
         assert.lengthOf(yield* noted, 1);
       }),
     ),

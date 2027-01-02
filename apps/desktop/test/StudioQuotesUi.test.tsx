@@ -1,16 +1,23 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import type { StudioChat, StudioScope } from "@zeke/shared";
+import type { StudioChat, StudioLibraryFile, StudioScope } from "@zeke/shared";
 import type { StudioPassageSend } from "@zeke/shared/studioPassages";
+import { studioMentionText } from "@zeke/shared/studioMentions";
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
+import { markdownHtml } from "../src/renderer/lib/markdownHtml.ts";
 import { clearStudioPlaces, studioPlaces } from "../src/renderer/lib/studioPlaces.ts";
 import { clearStudioQuoteBox, studioQuoteBox } from "../src/renderer/lib/studioQuoteBox.ts";
+import { resetStudioPassageTriesForTests } from "../src/renderer/lib/studioPassageTries.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import type { ChannelEntry } from "../src/renderer/lib/useChannels.ts";
-import type { StudioChatPage, StudioZekeApi } from "../src/studioIpc.ts";
+import type {
+  StudioChatPage,
+  StudioSendPassageRequest,
+  StudioZekeApi,
+} from "../src/studioIpc.ts";
 import { emptyStudioSnapshot } from "./fakeStudio.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 import { makeBaseTarget } from "./studioRunnerTestHelpers.ts";
@@ -22,7 +29,7 @@ beforeEach(() => {
   // jsdom lays nothing out, so a range has no place.
   Range.prototype.getBoundingClientRect = () => new DOMRect(0, 0, 100, 20);
   Range.prototype.getClientRects = () =>
-    [new DOMRect(0, 0, 100, 20)] as unknown as ReturnType<Range["getClientRects"]>;
+    Object.assign([new DOMRect(0, 0, 100, 20)], { item: () => null });
 });
 afterEach(() => {
   cleanup();
@@ -30,6 +37,7 @@ afterEach(() => {
   studioStore.getState().actions.resetForTests();
   clearStudioPlaces();
   clearStudioQuoteBox();
+  resetStudioPassageTriesForTests();
   window.localStorage.clear();
   Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
   Reflect.deleteProperty(Range.prototype, "getClientRects");
@@ -166,7 +174,9 @@ const open = async (
 const textNodes = (root: Node): Array<Text> => {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const found: Array<Text> = [];
-  while (walker.nextNode()) found.push(walker.currentNode as Text);
+  while (walker.nextNode()) {
+    if (walker.currentNode instanceof Text) found.push(walker.currentNode);
+  }
   return found;
 };
 const replies = () => screen.getAllByRole("article", { name: "Studio response" });
@@ -193,6 +203,13 @@ const press = (name: string) =>
 const quote = (from: string, to?: string) => {
   select(from, to);
   press("Quote");
+};
+const link = (index: number) =>
+  studioMentionText({ kind: "thread", id: chatId.replace(/1$/u, String(index)) }, "Plan")!;
+const openDialog = () => {
+  select("Nothing else.");
+  press("Send to channel");
+  return screen.getByRole("dialog", { name: "Send to channel" });
 };
 const texts = () => [
   ...document.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label^="Message Studio"]'),
@@ -225,6 +242,37 @@ describe("quoting a reply in Studio", () => {
     expect(draft()).toBe("Before \n\n> Nothing else.\n\nafter");
   });
 
+  it("never takes the place of words that are still selected in the box", async () => {
+    await open();
+    const user = userEvent.setup();
+    await user.click(texts()[0]!);
+    await user.keyboard("Keep this");
+    texts()[0]!.setSelectionRange(0, 9);
+    quote("Nothing else.");
+    expect(draft()).toBe("Keep this\n\n> Nothing else.");
+  });
+
+  it("goes between two mentions, and both stay links", async () => {
+    await open({ chat: { draftText: `See ${link(2)} and ${link(3)} now` } });
+    const field = texts()[0]!;
+    field.focus();
+    field.setSelectionRange(field.value.indexOf(" and"), field.value.indexOf(" and"));
+    quote("Nothing else.");
+    expect(draft()).toBe(`See ${link(2)}\n\n> Nothing else.\n\n and ${link(3)} now`);
+  });
+
+  it("moves between its texts with the arrows", async () => {
+    await open({ chat: { draftText: "Above\n\n> Six had paid.\n\nBelow" } });
+    const user = userEvent.setup();
+    const [above, below] = texts();
+    below!.focus();
+    below!.setSelectionRange(0, 0);
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(above);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(below);
+  });
+
   it("removes only the quote, from its × and by Backspace under it", async () => {
     await open();
     const user = userEvent.setup();
@@ -254,10 +302,13 @@ describe("quoting a reply in Studio", () => {
   it("shows the quotes of a saved draft, and of what was sent, as blocks", async () => {
     await open({ chat: { draftText: "> Six had paid.\n\nWho?" }, ask: "> Old one\n\nAnd this" });
     expect(texts().map(({ value }) => value)).toEqual(["", "Who?"]);
-    const blocks = [...document.querySelectorAll("[data-studio-quote]")];
+    const blocks = [...document.querySelectorAll<HTMLElement>("[data-studio-quote]")];
     expect(blocks.map((block) => block.textContent)).toEqual(["Old one", "Six had paid."]);
     // The one in the message box can go back to where it was said, and out.
-    expect(within(blocks[0] as HTMLElement).queryByRole("button")).toBeNull();
+    expect(within(blocks[0]!).queryByRole("button")).toBeNull();
+    // Copy message takes what is drawn as Markdown, and the quote is part of the message.
+    const copied = document.querySelectorAll("[data-studio-copied] [data-markdown]");
+    expect(markdownHtml(copied)).toContain("<blockquote>Old one</blockquote>");
   });
 
   it("keeps the focus once the message is sent", async () => {
@@ -285,6 +336,46 @@ describe("the bar over selected words", () => {
     expect(bar()).toBeNull();
   });
 
+  it("takes the words of a link to a file, and none of the app's own", async () => {
+    await open();
+    act(() => {
+      studioStore.setState((s) => {
+        const page = s.chatPages[chatId]!;
+        const messages = page.messages.map((each) =>
+          each.messageId === "reply-1"
+            ? {
+                ...each,
+                content: "See [report.xlsx](report.xlsx) first.\n\n```\ncode\n```\n\nEnd.",
+              }
+            : each,
+        );
+        const file: StudioLibraryFile = {
+          fileId: "f-1",
+          sourceChatId: chatId,
+          projectId: null,
+          sourceChatTitle: null,
+          origin: "generated",
+          relativePath: "report.xlsx",
+          storagePath: "/files/report.xlsx",
+          originalPath: null,
+          displayName: "report.xlsx",
+          mimeType: "application/vnd.ms-excel",
+          sizeBytes: 1,
+          latestVersionId: null,
+          createdAt: then,
+          updatedAt: then,
+          deletedAt: null,
+        };
+        return {
+          chatPages: { ...s.chatPages, [chatId]: { ...page, messages, libraryFiles: [file] } },
+        };
+      });
+    });
+    expect(within(replies()[0]!).getByRole("button", { name: "report.xlsx" })).toBeTruthy();
+    quote("See", "End.");
+    expect(draft()).toBe("> See report.xlsx first.\n> code\n> End.");
+  });
+
   it("keeps the lines of a passage over two paragraphs", async () => {
     await open();
     quote("Six", "Nothing else.");
@@ -300,6 +391,7 @@ describe("the bar over selected words", () => {
         new MouseEvent("pointermove", { bubbles: true, clientX: 5, clientY: 5 }),
       );
     });
+    await waitFor(() => expect(bar()).not.toBeNull());
     press("Remove quote");
     expect(draft()).toBe("");
   });
@@ -308,17 +400,14 @@ describe("the bar over selected words", () => {
     await open({ chat: { status: "archived" } });
     select("Nothing else.");
     await waitFor(() => expect(bar()).not.toBeNull());
-    expect(within(bar()!).getByRole("button", { name: "Send to channel", hidden: true })).toBeTruthy();
+    expect(
+      within(bar()!).getByRole("button", { name: "Send to channel", hidden: true }),
+    ).toBeTruthy();
     expect(within(bar()!).queryByRole("button", { name: "Quote", hidden: true })).toBeNull();
   });
 });
 
 describe("sending a passage to a channel", () => {
-  const openDialog = () => {
-    select("Nothing else.");
-    press("Send to channel");
-    return screen.getByRole("dialog", { name: "Send to channel" });
-  };
   const sent: StudioPassageSend = {
     id: "s-1",
     chatId,
@@ -332,7 +421,9 @@ describe("sending a passage to a channel", () => {
     const zeke = await open({ send: () => Promise.resolve({ ok: true, data: { send: sent } }) });
     const user = userEvent.setup();
     const dialog = openDialog();
-    expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(true);
+    expect(within(dialog).getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(
+      true,
+    );
     await user.click(await within(dialog).findByRole("option", { name: /design/u }));
     expect(dialog.textContent).toContain("28 members will see this.");
     await user.type(within(dialog).getByRole("textbox", { name: "Message" }), "Look");
@@ -353,13 +444,16 @@ describe("sending a passage to a channel", () => {
   });
 
   it("stays open when it fails, and tries again as the same message", async () => {
-    const zeke = await open({
-      send: () =>
-        Promise.resolve({
+    const ids: Array<string> = [];
+    await open({
+      send: ({ id }) => {
+        ids.push(id);
+        return Promise.resolve({
           ok: false,
           error: "invalid_state",
           message: "Couldn’t send it. Try again.",
-        }),
+        });
+      },
     });
     const user = userEvent.setup();
     const dialog = openDialog();
@@ -369,13 +463,39 @@ describe("sending a passage to a channel", () => {
     await user.click(send);
     expect((await within(dialog).findByRole("alert")).textContent).toContain("Try again.");
     await user.click(send);
-    await waitFor(() =>
-      expect(zeke.studioCalls.filter(({ name }) => name === "sendStudioPassage")).toHaveLength(2),
-    );
-    const ids = zeke.studioCalls.flatMap(({ name, args }) =>
-      name === "sendStudioPassage" ? [(args[0] as { readonly id: string }).id] : [],
-    );
+    await waitFor(() => expect(ids).toHaveLength(2));
     expect(ids[0]).toBe(ids[1]);
+  });
+
+  it("sends the very same message again when the first may have arrived, also from a new dialog", async () => {
+    const answers: Array<() => void> = [];
+    const requests: Array<StudioSendPassageRequest> = [];
+    await open({
+      send: (request) => {
+        requests.push(request);
+        return new Promise((resolve) => {
+          answers.push(() => resolve({ ok: false, error: "outcome_unknown", message: "" }));
+        });
+      },
+    });
+    const user = userEvent.setup();
+    const first = openDialog();
+    await user.click(await within(first).findByRole("option", { name: /design/u }));
+    await user.type(within(first).getByRole("textbox", { name: "Message" }), "Look");
+    await user.click(within(first).getByRole("button", { name: "Send" }));
+    // Closing it now would hide what becomes of it.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    await act(async () => answers[0]!());
+    await waitFor(() => expect(first.textContent).toContain("it may have been sent"));
+    await user.click(within(first).getByRole("button", { name: "Cancel" }));
+    const second = openDialog();
+    await user.click(await within(second).findByRole("option", { name: /design/u }));
+    const words = within(second).getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+    expect([words.value, words.readOnly]).toEqual(["Look", true]);
+    await user.click(within(second).getByRole("button", { name: "Send" }));
+    expect(requests.map(({ id }) => id)).toEqual([requests[0]!.id, requests[0]!.id]);
+    expect(requests.map(({ mayHaveArrived }) => mayHaveArrived)).toEqual([false, true]);
   });
 
   it("says when nothing matches", async () => {
@@ -397,7 +517,7 @@ describe("sending a passage to a channel", () => {
     });
     const list = within(replies()[0]!).getByRole("list", { name: "Passages you sent" });
     expect(list.textContent).toContain("Sent to # design");
-    fireEvent.click(within(list).getByRole("button", { name: "Open" }));
+    fireEvent.click(within(list).getByRole("button", { name: "Open the message in # design" }));
     expect(openMessage).toHaveBeenCalledWith({
       target: { channelId: design.id, messageId: "m-9", parentMessageId: null },
       isConversation: false,

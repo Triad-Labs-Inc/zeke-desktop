@@ -341,6 +341,11 @@ export type StudioQuestionOutcome =
   /** The window went to another workspace first, so a refusal says nothing about the answer. */
   | { readonly kind: "left" };
 
+/** `isUnsure`: nobody could say whether it arrived. */
+export type StudioPassageOutcome =
+  | Exclude<StudioQuestionOutcome, { readonly kind: "failed" }>
+  | { readonly kind: "failed"; readonly reason: string; readonly isUnsure: boolean };
+
 export interface StudioStoreActions {
   readonly setScope: (nextScope: StudioScope | null) => void;
   readonly setVisible: (visible: boolean) => void;
@@ -461,7 +466,7 @@ export interface StudioStoreActions {
   /** Sends one passage of a reply to a channel or direct message. */
   readonly sendPassage: (
     request: Omit<StudioSendPassageRequest, "expectedScope">,
-  ) => Promise<StudioQuestionOutcome>;
+  ) => Promise<StudioPassageOutcome>;
   /** And for a change an agent wants to make to a doc in a Space. */
   readonly answerSpaceEdit: (
     editId: string,

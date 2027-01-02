@@ -1,11 +1,19 @@
 import { HashIcon, TextQuoteIcon, XIcon } from "lucide-react";
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { studioPassageMaxLength } from "@zeke/shared/studioPassages";
 import { useStore } from "zustand";
 import { findPassage, selectedPassage } from "../../lib/studioPassages.ts";
 import { type StudioPassage, studioQuoteBox } from "../../lib/studioQuoteBox.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
+import { Toolbar, ToolbarButton, ToolbarSeparator } from "../ui/toolbar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip.tsx";
 import { StudioSendPassageDialog } from "./studio-send-passage.tsx";
 
@@ -17,6 +25,7 @@ const edgePx = 8;
 const narrowPx = 380;
 /** Time to get from a tinted passage to the bar over it. */
 const leaveMillis = 250;
+const lookAgainMillis = 1_000;
 
 interface Target {
   readonly passage: StudioPassage;
@@ -30,6 +39,10 @@ interface Place {
   readonly top: number;
   readonly isNarrow: boolean;
 }
+
+/** Ranges shrink to nothing as their text goes. */
+const isStillThere = (range: Range): boolean =>
+  !range.collapsed && range.startContainer.isConnected && range.endContainer.isConnected;
 
 const isIn = (range: Range, x: number, y: number): boolean =>
   [...range.getClientRects()].some(
@@ -57,6 +70,8 @@ export function StudioPassageBar({
   const [target, setTarget] = useState<Target | null>(null);
   const [place, setPlace] = useState<Place | null>(null);
   const [sending, setSending] = useState<StudioPassage | null>(null);
+  /** For a screen reader, which the line under the reply tells nothing. */
+  const [said, setSaid] = useState("");
   const bar = useRef<HTMLDivElement>(null);
   const quoted = useRef<ReadonlyArray<Target>>([]);
 
@@ -68,8 +83,12 @@ export function StudioPassageBar({
       return undefined;
     }
     let frame = 0;
+    let later: ReturnType<typeof setTimeout> | undefined;
     const paint = () => {
+      const before = new Map(quoted.current.map((each) => [each.quoteId, each]));
       quoted.current = quotes.flatMap(({ id, text, source }) => {
+        const known = before.get(id);
+        if (known !== undefined && isStillThere(known.range)) return [known];
         const found = findPassage(view, text, source);
         return found === null ? [] : [{ ...found, quoteId: id }];
       });
@@ -80,14 +99,23 @@ export function StudioPassageBar({
       );
     };
     paint();
-    // A reply drawn anew has other text nodes.
+    // A reply drawn anew has other text nodes. This runs at each step of one that streams, so a
+    // passage that is nowhere is looked for only now and then.
     const observer = new MutationObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(paint);
+      if (quoted.current.some(({ range }) => !isStillThere(range))) {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(paint);
+      } else if (quoted.current.length < quotes.length && later === undefined) {
+        later = setTimeout(() => {
+          later = undefined;
+          paint();
+        }, lookAgainMillis);
+      }
     });
     observer.observe(area, { childList: true, subtree: true, characterData: true });
     return () => {
       cancelAnimationFrame(frame);
+      clearTimeout(later);
       observer.disconnect();
       if (typeof Highlight !== "undefined") CSS.highlights.delete(quotedHighlight);
     };
@@ -118,8 +146,15 @@ export function StudioPassageBar({
     const onSelectionChange = () => {
       if (!isPressed) readSelection();
     };
+    let moved = 0;
     const onMove = (event: PointerEvent) => {
-      if (isPressed || quoted.current.length === 0) return;
+      if (quoted.current.length === 0) return;
+      // Where words are is asked of the layout, so once for each frame at most.
+      cancelAnimationFrame(moved);
+      moved = requestAnimationFrame(() => pointAt(event));
+    };
+    const pointAt = (event: PointerEvent) => {
+      if (isPressed) return;
       const over = quoted.current.find(({ range }) => isIn(range, event.clientX, event.clientY));
       const isOnBar = event.target instanceof Node && bar.current?.contains(event.target) === true;
       if (over !== undefined || isOnBar) {
@@ -151,6 +186,7 @@ export function StudioPassageBar({
     host.addEventListener("pointermove", onMove);
     return () => {
       clearTimeout(leaving);
+      cancelAnimationFrame(moved);
       document.removeEventListener("pointerdown", onPress);
       document.removeEventListener("pointerup", onRelease);
       document.removeEventListener("pointercancel", onRelease);
@@ -187,12 +223,14 @@ export function StudioPassageBar({
     view.addEventListener("scroll", settle, { passive: true });
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(settle);
     observer?.observe(view);
+    // It is narrower without its words.
+    if (bar.current !== null) observer?.observe(bar.current);
     if (content.current !== null) observer?.observe(content.current);
     return () => {
       view.removeEventListener("scroll", settle);
       observer?.disconnect();
     };
-  }, [target, place?.isNarrow, viewport, content]);
+  }, [target, viewport, content]);
 
   const done = () => {
     setTarget(null);
@@ -203,16 +241,15 @@ export function StudioPassageBar({
   return (
     <>
       {target === null ? null : (
-        <div
+        <Toolbar
           ref={bar}
-          role="toolbar"
           aria-label="Selected words"
           data-studio-passage-bar=""
           // Keeps the words selected, and the caret where a quote goes.
           onMouseDown={(event) => event.preventDefault()}
           style={{ left: place?.left ?? 0, top: place?.top ?? 0 }}
           className={cn(
-            "absolute z-20 flex items-center gap-0.5 rounded-md border border-border bg-popover p-0.5 text-popover-foreground shadow-md",
+            "absolute z-20 rounded-md border border-border bg-popover p-0.5 text-popover-foreground shadow-md",
             place === null && "invisible",
           )}
         >
@@ -241,7 +278,7 @@ export function StudioPassageBar({
                   }}
                 />
               ) : null}
-              {add === null ? null : <span className="h-4 w-px bg-border" />}
+              {add === null ? null : <ToolbarSeparator />}
               <BarButton
                 label="Send to channel"
                 icon={<HashIcon aria-hidden="true" />}
@@ -253,13 +290,19 @@ export function StudioPassageBar({
               />
             </>
           )}
-        </div>
+        </Toolbar>
       )}
+      <p role="status" className="sr-only">
+        {said}
+      </p>
       {sending === null ? null : (
         <StudioSendPassageDialog
           chatId={chatId}
           passage={sending}
-          onClose={() => setSending(null)}
+          onClose={(sentTo) => {
+            setSending(null);
+            setSaid(sentTo === null ? "" : `Sent to ${sentTo.name}`);
+          }}
         />
       )}
     </>
@@ -273,28 +316,42 @@ function BarButton({
   onClick,
 }: {
   readonly label: string;
-  readonly icon: React.ReactNode;
+  readonly icon: ReactNode;
   readonly isNarrow: boolean;
   readonly onClick: () => void;
 }) {
   if (!isNarrow) {
     return (
-      <Button type="button" variant="ghost" size="sm" onClick={onClick} className="gap-1.5 px-2">
+      <ToolbarButton
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onClick}
+            className="gap-1.5 px-2"
+          />
+        }
+      >
         {icon}
         {label}
-      </Button>
+      </ToolbarButton>
     );
   }
   return (
     <Tooltip>
       <TooltipTrigger
         render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={label}
-            onClick={onClick}
+          <ToolbarButton
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={label}
+                onClick={onClick}
+              />
+            }
           />
         }
       >

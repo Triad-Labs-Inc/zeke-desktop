@@ -763,7 +763,7 @@ const makeStudio = Effect.gen(function* () {
       ]),
   });
   const passageSending = makeStudioPassageSending({
-    store,
+    ...asPerson,
     sending,
     sent: (scope, send) =>
       projection.emitChatPatchesOrInvalidate(scope, send.chatId, [
@@ -2235,7 +2235,7 @@ const makeStudio = Effect.gen(function* () {
         return answer.ok ? answer.data : answer;
       }),
 
-    // As `answerSend`.
+    // As `answerSend`, which holds nothing locked while the server is asked either.
     sendPassage: (request) =>
       Effect.gen(function* () {
         const active = yield* withActiveScope(request.expectedScope, (scope) =>

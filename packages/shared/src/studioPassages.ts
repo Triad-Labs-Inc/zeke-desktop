@@ -19,8 +19,9 @@ export const quotedLines = (text: string): string =>
     .join("\n");
 
 /**
- * `text` with what would mention somebody written out: an agent's words must not notify anyone
- * because a person passed them on. Backslashes before one are doubled, or they would undo it.
+ * `text` with what would mention somebody written out. An agent's words must not notify anyone
+ * because a person passed them on, and the person's own here come from a box that picks nobody,
+ * where such a token can only be pasted. Backslashes before one are doubled, or they would undo it.
  */
 const withoutMentions = (text: string): string =>
   text.replaceAll(/(\\*)<(?=[@!])/gu, (_match, slashes: string) => `${slashes}${slashes}\\<`);

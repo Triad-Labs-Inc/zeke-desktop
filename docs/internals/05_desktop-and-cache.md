@@ -426,6 +426,11 @@
   no permission to write to it: an agent may have written its title, so the quote check never counts
   a title as the person's wording.
   Spaces, their docs, channels, direct messages and people are named the same way.
+- **A quoted passage is `> ` lines in the draft**
+  ([studioQuoteParts.ts](../../apps/desktop/src/renderer/lib/studioQuoteParts.ts)), for the same
+  reason, so lines a person types that way become a quote too once the draft is read again. A passage
+  is read from the reply as drawn: words of the app's own inside `[data-studio-copied]` must carry
+  `data-not-copied`, or they are quoted as the agent's.
 - **Agents read channels, direct messages, Spaces and Personal only as the person can at that moment**
   ([studioWorkspaceReading.ts](../../apps/desktop/src/main/studio/studioWorkspaceReading.ts)): each
   call asks the server again, never the message cache, and the server alone is not enough, since it
@@ -460,6 +465,10 @@
   with the same id, so whatever closes questions closes it, and only Send and Decline settle it. Its
   text never counts as the person's own words, though they let it go out in their name. The agent's
   call must not wait for the scope's lock: deleting its thread holds that lock until the call is over.
+- **A passage of a reply that a person sends is their own message**
+  ([studioPassageSending.ts](../../apps/desktop/src/main/studio/studioPassageSending.ts)), so none of
+  the rules for what an agent sends apply. No turn waits for it, so it is not written down before it
+  leaves: the window keeps its id until the outcome is known, and a restart forgets it.
 - **Main keeps the rules for an agent's edit of a doc, in every permission mode**
   ([studioSpaceEditing.ts](../../apps/desktop/src/main/studio/studioSpaceEditing.ts)). Consent to
   edit with Full access is apart from the one for sending, or a thread that had Full access before

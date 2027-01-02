@@ -332,6 +332,8 @@ export type StudioErrorCode =
   | "not_found"
   | "idempotency_conflict"
   | "invalid_state"
+  /** It may have been done: nobody could say. */
+  | "outcome_unknown"
   | "storage_recovery_required"
   | "storage_error"
   | "internal_error";
@@ -425,6 +427,8 @@ export interface StudioSendPassageRequest {
     | { readonly kind: "channel" | "dm"; readonly channelId: string }
     /** Somebody they may have no direct message with yet. */
     | { readonly kind: "person"; readonly userId: string };
+  /** An earlier try got no answer. */
+  readonly mayHaveArrived: boolean;
   /** What the window calls it, for the line that says it was sent. */
   readonly placeName: string;
   readonly expectedScope?: StudioScope;

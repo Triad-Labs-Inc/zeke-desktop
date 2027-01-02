@@ -1821,12 +1821,12 @@ export const createStudioStore = (
         }
         const answer = await api
           .sendStudioPassage({ ...request, expectedScope: scope })
-          .catch(() => ({ ok: false as const, message: "Couldn’t send it. Try again." }));
+          .catch(() => ({ ok: false as const, error: "outcome_unknown" as const, message: "" }));
         if (answer.ok) {
           return { kind: "saved" };
         }
         return get().scopeGeneration === scopeGeneration
-          ? { kind: "failed", reason: answer.message }
+          ? { kind: "failed", reason: answer.message, isUnsure: answer.error === "outcome_unknown" }
           : { kind: "left" };
       },
 

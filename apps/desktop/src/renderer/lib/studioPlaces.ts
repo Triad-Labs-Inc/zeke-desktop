@@ -47,7 +47,13 @@ export interface StudioPlaces {
   readonly sendSource: StudioSendSource | null;
 }
 
-const none: StudioPlaces = { places: [], open: null, openMessage: null, retryPeople: null, sendSource: null };
+const none: StudioPlaces = {
+  places: [],
+  open: null,
+  openMessage: null,
+  retryPeople: null,
+  sendSource: null,
+};
 
 export const studioPlaces = createStore<StudioPlaces>(() => none);
 

@@ -57,6 +57,3 @@ export const studioDraftOfParts = (parts: ReadonlyArray<StudioMessagePart>): str
     .filter(({ text }, index) => text !== "" || (index === 0 && parts.length === 1))
     .map(({ kind, text }) => (kind === "quote" ? quotedLines(text) : text))
     .join("\n\n");
-
-export const hasStudioQuote = (parts: ReadonlyArray<StudioMessagePart>): boolean =>
-  parts.some(({ kind }) => kind === "quote");

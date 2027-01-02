@@ -12,7 +12,7 @@ import { studioDraftOfParts, studioMessageParts } from "./studioQuoteParts.ts";
 export interface StudioDraftField {
   readonly textarea: RefObject<HTMLTextAreaElement | null>;
   readonly menu: MentionPickerOpener;
-  /** The draft before and after what is selected in it. */
+  /** The draft before and after the caret in it. */
   readonly draftAround: () => readonly [string, string];
 }
 
@@ -160,32 +160,37 @@ export const useStudioQuoteParts = ({
     if (caret === null) return;
     caretNext.current = null;
     focusPart(caret.id, caret.fromEnd);
-  }, [now]);
+  });
 
   const calls = useRef({ add, remove });
   useLayoutEffect(() => {
     calls.current = { add, remove };
   });
-  const quotes = now.parts.flatMap(({ id, kind, text, source }): ReadonlyArray<StudioBoxQuote> =>
-    kind === "quote" ? [{ id, text, source }] : [],
-  );
-  const quotesKey = quotes.map(({ id }) => id).join(" ");
-  const quotesNow = useRef(quotes);
-  useLayoutEffect(() => {
-    quotesNow.current = quotes;
-  });
+  /** The quotes the reply was last told of: typing between them is no news to it. */
+  const told = useRef<string | null>(null);
   useEffect(() => {
+    const quotes = now.parts.flatMap(({ id, kind, text, source }): ReadonlyArray<StudioBoxQuote> =>
+      kind === "quote" ? [{ id, text, source }] : [],
+    );
+    const key = quotes.map(({ id }) => id).join(" ");
+    if (told.current === key) return;
+    told.current = key;
     studioQuoteBox.setState({
-      quotes: quotesNow.current,
+      quotes,
       add: (passage) => calls.current.add(passage),
       remove: (id) => calls.current.remove(id),
     });
-  }, [quotesKey]);
-  useEffect(() => clearStudioQuoteBox, []);
+  }, [now]);
+  useEffect(
+    () => () => {
+      told.current = null;
+      clearStudioQuoteBox();
+    },
+    [],
+  );
 
   return {
     parts: now.parts,
-    add,
     remove,
     fieldNow,
     changeText: (id: string, text: string) =>

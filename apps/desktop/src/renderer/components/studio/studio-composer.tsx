@@ -421,13 +421,15 @@ export const StudioComposer = memo(function StudioComposer() {
                 <div key={part.id} className={cn("mx-1 mb-3", index > 1 && "mt-3")}>
                   <StudioQuoteCard
                     text={part.text}
+                    wordsId={`${part.id}-words`}
                     onShow={() => showStudioPassage(part.text, part.source)}
                   >
                     <Button
                       type="button"
                       variant="ghost"
-                      size="icon-sm"
+                      size="icon-xs"
                       aria-label="Remove quote"
+                      aria-describedby={`${part.id}-words`}
                       title="Remove quote"
                       data-studio-remove-quote={part.id}
                       onClick={() => message.remove(part.id)}
@@ -440,7 +442,7 @@ export const StudioComposer = memo(function StudioComposer() {
                           message.step(part.id, event.key === "ArrowUp" ? -1 : 1);
                         }
                       }}
-                      className="-my-1 -mr-1.5 text-muted-foreground"
+                      className="-my-0.5 -mr-1 shrink-0 text-muted-foreground"
                     >
                       <XIcon aria-hidden="true" />
                     </Button>
@@ -453,7 +455,9 @@ export const StudioComposer = memo(function StudioComposer() {
                   draft={part.text}
                   setDraft={(next) => message.changeText(part.id, next)}
                   // Whoever looks for the message box finds the text at its end.
-                  label={isLast ? "Message Studio" : "Message Studio, before a quote"}
+                  label={
+                    isLast ? "Message Studio" : `Message Studio, before quote ${index / 2 + 1}`
+                  }
                   placeholder={
                     hasQuotes
                       ? undefined
@@ -464,7 +468,10 @@ export const StudioComposer = memo(function StudioComposer() {
                   describedBy={openQuestionId === undefined ? undefined : studioQuestionNoteId}
                   isOnly={!hasQuotes}
                   isLast={isLast}
-                  composing={composingRef}
+                  isComposing={() => composingRef.current}
+                  setIsComposing={(isComposing) => {
+                    composingRef.current = isComposing;
+                  }}
                   anchor={box}
                   register={(field) => message.register(part.id, field)}
                   onFocus={() => message.focused(part.id)}

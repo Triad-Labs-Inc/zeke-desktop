@@ -84,8 +84,10 @@ export const isStudioSendQuestion = (question: { readonly payload?: unknown }): 
   Reflect.get(question.payload, "app") === sendQuestionKind;
 
 /** "# launch" or "Priya Raman". */
-export const studioSendPlaceName = ({ kind, name }: StudioSendPlace): string =>
-  kind === "channel" ? `# ${name}` : name;
+export const studioSendPlaceName = ({
+  kind,
+  name,
+}: Pick<StudioSendPlace, "kind" | "name">): string => (kind === "channel" ? `# ${name}` : name);
 
 /** One that nobody can name, also beside others that have a name. */
 export const anotherCompany = "another company";

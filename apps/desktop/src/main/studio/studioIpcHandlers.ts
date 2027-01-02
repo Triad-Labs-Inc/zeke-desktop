@@ -339,6 +339,7 @@ const decodeSendPassage = Schema.decodeUnknownOption(
         userId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
       }),
     ]),
+    mayHaveArrived: Schema.Boolean,
     placeName: Schema.String.check(Schema.isMaxLength(2_000)),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),

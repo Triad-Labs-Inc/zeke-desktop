@@ -1,9 +1,16 @@
+import { studioSendPlaceName } from "@zeke/shared/studioWorkspaceSends";
 import type { StudioPassageSend } from "@zeke/shared/studioPassages";
 import { CheckIcon, UsersIcon, XIcon } from "lucide-react";
 import { useId, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { shortWhen } from "../../lib/messageGroups.ts";
+import {
+  keepStudioPassageTry,
+  type StudioPassageTry,
+  studioPassageTryOf,
+} from "../../lib/studioPassageTries.ts";
 import { readQuickSwitcherRecents } from "../../lib/quickSwitcherRecents.ts";
+import { studioMessageBox } from "../../lib/studioThreadStart.ts";
 import { studioPlaces } from "../../lib/studioPlaces.ts";
 import type { StudioPassage } from "../../lib/studioQuoteBox.ts";
 import {
@@ -62,7 +69,8 @@ export function StudioSendPassageDialog({
 }: {
   readonly chatId: string;
   readonly passage: StudioPassage;
-  readonly onClose: () => void;
+  /** With where it was sent, or `null`. */
+  readonly onClose: (sentTo: StudioSendChoice | null) => void;
 }) {
   const scope = useStudioStore((s) => s.scope);
   const sendPassage = useStudioStore((s) => s.actions.sendPassage);
@@ -79,12 +87,14 @@ export function StudioSendPassageDialog({
   const [words, setWords] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  /** By place: a try that got no answer may have arrived there, and must not arrive twice. */
-  const ids = useRef(new Map<string, string>());
   const message = useRef<HTMLTextAreaElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [toId, messageId] = [useId(), useId()];
   const offered = offeredSendChoices(choices, query, recentIds);
+  const before =
+    scope === null || choice === null ? undefined : studioPassageTryOf(scope, passage, choice);
+  /** A try that may have arrived: only the very same message can be sent again. */
+  const unsure = before?.isUnsure === true ? before : undefined;
 
   const pick = (key: string) => {
     const picked = choices.find((each) => each.key === key);
@@ -100,9 +110,12 @@ export function StudioSendPassageDialog({
     requestAnimationFrame(() => search.current?.focus());
   };
   const send = async () => {
-    if (choice === null || isSending) return;
-    const id = ids.current.get(choice.key) ?? crypto.randomUUID();
-    ids.current.set(choice.key, id);
+    if (scope === null || choice === null || isSending) return;
+    const id = before?.id ?? crypto.randomUUID();
+    const sentWords = unsure?.words ?? words;
+    const keep = (kept: StudioPassageTry | null) =>
+      keepStudioPassageTry(scope, passage, choice, kept);
+    keep({ id, words: sentWords, isUnsure: true });
     setIsSending(true);
     setFailure(null);
     const outcome = await sendPassage({
@@ -110,26 +123,36 @@ export function StudioSendPassageDialog({
       chatId,
       messageId: passage.messageId,
       passage: passage.text,
-      words,
+      words: sentWords,
+      mayHaveArrived: unsure !== undefined,
       to:
         choice.kind === "person"
           ? { kind: "person", userId: choice.id }
           : { kind: choice.kind, channelId: choice.id },
       placeName: choice.name,
     });
+    if (outcome.kind === "saved") keep(null);
+    else if (outcome.kind === "failed" && !outcome.isUnsure) {
+      keep({ id, words: sentWords, isUnsure: false });
+    }
     setIsSending(false);
     if (outcome.kind === "failed") setFailure(outcome.reason);
-    else onClose();
+    else onClose(outcome.kind === "saved" ? choice : null);
   };
 
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        // What is on its way can't be called back, and its outcome would show nowhere.
+        if (!open && !isSending) onClose(null);
       }}
     >
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
+      <DialogContent
+        // The button that opened it is gone by now.
+        finalFocus={() => studioMessageBox()}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+      >
         <DialogHeader>
           <DialogTitle>Send to channel</DialogTitle>
           <DialogDescription className="text-sm">
@@ -169,11 +192,7 @@ export function StudioSendPassageDialog({
                         className="gap-2"
                       >
                         <ChoiceMark choice={each} />
-                        <span
-                          dir="auto"
-                          title={each.name}
-                          className="min-w-0 truncate font-medium"
-                        >
+                        <span dir="auto" title={each.name} className="min-w-0 truncate font-medium">
                           {each.name}
                           {each.kind === "channel" && each.isPrivate ? (
                             <span className="sr-only">, private</span>
@@ -209,13 +228,13 @@ export function StudioSendPassageDialog({
                   <Button
                     type="button"
                     variant="ghost"
-                    size="icon-sm"
+                    size="icon-xs"
                     aria-label={`Send somewhere else than ${choice.name}`}
                     disabled={isSending}
                     onClick={unpick}
-                    className="size-5.5 text-muted-foreground"
+                    className="text-muted-foreground"
                   >
-                    <XIcon aria-hidden="true" className="size-3" />
+                    <XIcon aria-hidden="true" />
                   </Button>
                 </span>
               </div>
@@ -228,10 +247,10 @@ export function StudioSendPassageDialog({
                 id={messageId}
                 dir="auto"
                 autoResize
-                readOnly={isSending}
+                readOnly={isSending || unsure !== undefined}
                 placeholder="Add a message (optional)"
                 className="max-h-40 min-h-16"
-                value={words}
+                value={unsure?.words ?? words}
                 onValueChange={setWords}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.repeat) {
@@ -243,13 +262,23 @@ export function StudioSendPassageDialog({
             </div>
           </>
         )}
-        {failure === null ? null : (
+        {unsure !== undefined && !isSending ? (
+          <p role="status" className="text-detail wrap-anywhere text-muted-foreground">
+            Zeke got no answer the last time, so it may have been sent. Send it again to be sure: it
+            never arrives twice.
+          </p>
+        ) : failure === null ? null : (
           <p role="alert" className="text-detail wrap-anywhere text-destructive">
             {failure}
           </p>
         )}
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={isSending}
+            onClick={() => onClose(null)}
+          >
             Cancel
           </Button>
           <Button
@@ -277,7 +306,11 @@ function ExternalBadge() {
 }
 
 /** Under a reply: where its passages went. */
-export function StudioSentPassages({ sends }: { readonly sends: ReadonlyArray<StudioPassageSend> }) {
+export function StudioSentPassages({
+  sends,
+}: {
+  readonly sends: ReadonlyArray<StudioPassageSend>;
+}) {
   const now = new Date(useNow(60_000));
   const openMessage = useStore(studioPlaces, (s) => s.openMessage);
   return (
@@ -293,6 +326,7 @@ export function StudioSentPassages({ sends }: { readonly sends: ReadonlyArray<St
                   type="button"
                   variant="outline"
                   size="sm"
+                  aria-label={`Open the message in ${studioSendPlaceName(place)}`}
                   onClick={() =>
                     openMessage({
                       target: { channelId: place.channelId, messageId, parentMessageId: null },
@@ -305,7 +339,7 @@ export function StudioSentPassages({ sends }: { readonly sends: ReadonlyArray<St
               )
             }
           >
-            Sent to <bdi>{place.kind === "channel" ? `# ${place.name}` : place.name}</bdi>
+            Sent to <bdi>{studioSendPlaceName(place)}</bdi>
           </OutcomeRow>
         </li>
       ))}

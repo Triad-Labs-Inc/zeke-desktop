@@ -246,12 +246,11 @@ const draftOfSlice = (
   return draft + text.slice(from, end);
 };
 
-/** The draft before `start` and after `end`, each mention still its own. */
+/** The draft before and after a place in its box, each mention still its own. */
 export const studioDraftAround = (
   { text, picked }: Pick<StudioMentionBox, "text" | "picked">,
-  start: number,
-  end: number,
+  at: number,
 ): readonly [string, string] => {
   const chips = studioBoxChips(text, picked);
-  return [draftOfSlice(text, chips, 0, start), draftOfSlice(text, chips, end, text.length)];
+  return [draftOfSlice(text, chips, 0, at), draftOfSlice(text, chips, at, text.length)];
 };

@@ -9,8 +9,11 @@ import type { StudioPassage } from "./studioQuoteBox.ts";
 const replySelector = 'article[data-studio-part][aria-label="Studio response"]';
 /** An agent's words, between its steps. */
 const wordsSelector = "[data-studio-copied]";
+/**
+ * The app's own words among them. Not every button: a link to a file is one, with the agent's words.
+ */
 const leftOutSelector =
-  "button, input, textarea, select, [role=button], [hidden], [aria-hidden=true], [data-studio-live-line], script, style, svg, .sr-only";
+  "[data-not-copied], [data-code-copy], [data-studio-live-line], [aria-hidden=true], [hidden], svg";
 const blockSelector =
   "blockquote, dd, div, dl, dt, figure, h1, h2, h3, h4, h5, h6, hr, li, ol, p, pre, table, tr, ul";
 
@@ -82,31 +85,23 @@ export const selectedPassage = (
 ): { readonly passage: StudioPassage; readonly range: Range } | null => {
   if (selection === null || selection.isCollapsed || selection.rangeCount !== 1) return null;
   const range = selection.getRangeAt(0);
+  const reply = replyOf(range.startContainer);
+  if (reply === null || !viewport.contains(reply)) return null;
   // A triple click ends at the start of what comes next, maybe the next reply, and takes none of it.
-  const taken = [...viewport.querySelectorAll(replySelector)].flatMap((reply) => {
-    if (!range.intersectsNode(reply)) return [];
-    const read = readReply(reply);
-    const parts = read.chunks.flatMap((chunk) => partIn(range, chunk) ?? []);
-    const from = parts[0]?.from;
-    const to = parts.at(-1)?.to;
-    return from === undefined || to === undefined || read.text.slice(from, to).trim() === ""
-      ? []
-      : [{ reply, read, from, to }];
-  });
-  const [only] = taken;
-  if (only === undefined || taken.length > 1) return null;
-  const startsInside = replyOf(range.startContainer) === only.reply;
-  const endsInside =
-    replyOf(range.endContainer) === only.reply || range.endOffset === 0 || !startsInside;
-  if (!startsInside || !endsInside) return null;
-  const words = only.read.text.slice(only.from, only.to);
-  const at = only.from + (words.length - words.trimStart().length);
+  const beyond = range.cloneRange();
+  beyond.setStartAfter(reply);
+  if (!reply.contains(range.endContainer) && beyond.toString().trim() !== "") return null;
+  const read = readReply(reply);
+  const parts = read.chunks.flatMap((chunk) => partIn(range, chunk) ?? []);
+  const from = parts[0]?.from ?? 0;
+  const words = read.text.slice(from, parts.at(-1)?.to ?? 0);
   const text = words.trim();
-  const found = rangeOf(only.read, at, at + text.length);
+  const at = from + (words.length - words.trimStart().length);
+  const found = text === "" ? null : rangeOf(read, at, at + text.length);
   return found === null
     ? null
     : {
-        passage: { messageId: only.reply.getAttribute("data-studio-part") ?? "", text, at },
+        passage: { messageId: reply.getAttribute("data-studio-part") ?? "", text, at },
         range: found,
       };
 };
